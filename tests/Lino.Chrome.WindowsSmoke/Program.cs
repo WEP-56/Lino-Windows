@@ -396,10 +396,12 @@ static partial class Program
                     "space between navigation and the address capsule returns HTCAPTION");
             Check(rightEnd-right>6*dpi && Hit(source.Handle,new Point((right+rightEnd)/2,rowY))==2,
                 "space between menu and window buttons returns HTCAPTION");
-            Check(Hit(source.Handle,Center(command))==1 && Hit(source.Handle,Center(display))==1 &&
-                Hit(source.Handle,Center(nav.Children.OfType<Button>().First()))==1 &&
-                Hit(source.Handle,Center(nativeButtons[1]))==9,
-                "drag gaps do not steal browser input or Windows maximize");
+            var overflowHit=Hit(source.Handle,Center(command));
+            var addressHit=Hit(source.Handle,Center(display));
+            var navigationHit=Hit(source.Handle,Center(nav.Children.OfType<Button>().First()));
+            var maximizeHit=Hit(source.Handle,Center(nativeButtons[1]));
+            Check(overflowHit==1 && addressHit==1 && navigationHit==1 && maximizeHit==9,
+                $"drag gaps do not steal browser input or Windows maximize ({w.WindowState}: menu={overflowHit}, address={addressHit}, nav={navigationHit}, max={maximizeHit})");
         }
         VerifyDockedDragBand();
         var normalFrame=WindowBounds(source.Handle);

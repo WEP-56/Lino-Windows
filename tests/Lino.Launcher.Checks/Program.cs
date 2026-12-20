@@ -51,4 +51,27 @@ var p3 = Visit("https://hub.test/three", "Third", hoursAgo:48);
 Check(Rank("hub", p3, p1TitleClone, p1, p2, root).SequenceEqual([root,p1,p2]),
     "root is exempt from two-subpage cap and normalized same-host titles are deduplicated");
 Check(LauncherHistoryRanker.Rank([title, host],"",1,now).SequenceEqual([title]),"empty query preserves existing input order");
-Console.WriteLine($"{passed} production launcher checks passed.");
+var favicon = new FaviconReadState();
+Check(favicon.TryBegin("first",out long firstIcon) && !favicon.TryBegin("first",out _) &&
+    !favicon.TryBegin("first",out _) && favicon.Finish(firstIcon,[1,2],out bool refresh) && refresh,
+    "a favicon burst during a read schedules one trailing refresh");
+Check(favicon.TryBegin("first",out long reread) && !favicon.Finish(reread,[1,2],out refresh) && !refresh &&
+    favicon.TryBegin("first",out long changedPixels) && favicon.Finish(changedPixels,[2,3],out refresh) && !refresh,
+    "same-URI pixel changes are read and only changed pixels repaint");
+Check(favicon.TryBegin("other-uri",out long unchangedIcon) && !favicon.Finish(unchangedIcon,[2,3],out _),
+    "different favicon URI with identical bytes does not repaint the tab");
+Check(favicon.TryBegin("delayed-uri",out long delayedIcon) && !favicon.TryBegin("delayed-uri",out _) &&
+    favicon.Reset() && !favicon.Finish(delayedIcon,[3],out refresh) && !refresh &&
+    favicon.TryBegin("delayed-uri",out _),
+    "navigation clears old pixels and their trailing reads while allowing the same URI again");
+var anotherFavicon = new FaviconReadState();
+Check(anotherFavicon.TryBegin("delayed-uri",out long independentIcon) &&
+    !anotherFavicon.Finish(independentIcon,null,out _) && anotherFavicon.TryBegin("delayed-uri",out independentIcon),
+    "new renderers stay independent and temporary favicon read failures remain retryable");
+anotherFavicon.Abandon(independentIcon);
+Check(!anotherFavicon.Finish(independentIcon,[7],out _) &&
+    anotherFavicon.TryBegin("different-current-uri",out long replacementIcon) && anotherFavicon.Finish(replacementIcon,[8],out _) &&
+    anotherFavicon.TryBegin("",out long noIcon) && anotherFavicon.Finish(noIcon,[],out _) && !anotherFavicon.TryBegin("",out _),
+    "superseded reads are discarded and duplicate no-icon notifications do not repaint");
+
+Console.WriteLine($"{passed} launcher and favicon checks passed.");

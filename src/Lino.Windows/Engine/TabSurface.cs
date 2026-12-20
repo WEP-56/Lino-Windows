@@ -6,6 +6,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
+using Lino.Core;
 using Lino.Core.Privacy;
 using Lino.Windows.Privacy;
 using Microsoft.Web.WebView2.Core;
@@ -42,8 +43,8 @@ public sealed partial class TabSurface : ContentControl, IDisposable
         public ulong? MediaBlockedNavigation;
         public bool Loading, CanBack, CanForward, Closed, NativeInvalid, Wired, IsPopup;
         public EventHandler<CoreWebView2WebResourceRequestedEventArgs>? ResourceHandler;
-        public long IconGeneration;
-        public bool HasIcon, ContentExitRequested;
+        public readonly FaviconReadState Favicon = new();
+        public bool ContentExitRequested;
         public CoreWebView2? Core => Closed || NativeInvalid || !Wired ? null : View.CoreWebView2;
     }
 
@@ -223,8 +224,7 @@ public sealed partial class TabSurface : ContentControl, IDisposable
             ForgetMedia(page);
             page.Loading = true;
             page.Find.Reset();
-            page.IconGeneration++;
-            if (page.HasIcon) { page.HasIcon = false; FaviconChanged?.Invoke(page.TabId,[]); }
+            if (page.Favicon.Reset()) FaviconChanged?.Invoke(page.TabId,[]);
             Emit(page);
         };
         core.DOMContentLoaded += (_,e) => _ = ApplyCosmeticFilter(page,core,e.NavigationId);
@@ -320,16 +320,25 @@ public sealed partial class TabSurface : ContentControl, IDisposable
 
     async void LoadFavicon(Page page, CoreWebView2 core)
     {
-        if (page.Closed || FaviconChanged == null) return;
-        var generation = ++page.IconGeneration;
-        byte[] icon = [];
+        if (page.Closed || page.NativeInvalid || FaviconChanged == null) return;
+        long ticket = 0;
+        byte[]? icon = null;
         try
         {
-            if (!string.IsNullOrEmpty(core.FaviconUri))
+            // This token is never used to make a request or as a cache key across tabs.
+            string uri = core.FaviconUri ?? "";
+            if (!page.Favicon.TryBegin(uri, out ticket)) return;
+            if (uri.Length == 0) icon = [];
+            else
             {
                 const int maxBytes = 128 * 1024;
                 using var src = await core.GetFaviconAsync(CoreWebView2FaviconImageFormat.Png);
-                if (page.Closed || generation != page.IconGeneration) return;
+                if (page.Closed || page.NativeInvalid || !page.Favicon.IsCurrent(ticket)) return;
+                if (!StringComparer.Ordinal.Equals(uri, core.FaviconUri ?? ""))
+                {
+                    page.Favicon.Abandon(ticket);
+                    return;
+                }
                 if (src != null)
                 {
                     using var output = new MemoryStream();
@@ -337,14 +346,15 @@ public sealed partial class TabSurface : ContentControl, IDisposable
                     int n;
                     while ((n = src.Read(buffer,0,buffer.Length)) != 0 && output.Length + n <= maxBytes)
                         output.Write(buffer,0,n);
-                    if (n == 0) icon = output.ToArray();
+                    if (n == 0 && output.Length > 0) icon = output.ToArray();
                 }
             }
         }
         catch (Exception ex) when (ex is COMException or IOException or InvalidOperationException or NotImplementedException) { }
-        if (page.Closed || generation != page.IconGeneration) return;
-        page.HasIcon = icon.Length != 0;
-        FaviconChanged?.Invoke(page.TabId,icon);
+        if (page.Closed || page.NativeInvalid) return;
+        if (page.Favicon.Finish(ticket,icon,out bool refresh))
+            FaviconChanged?.Invoke(page.TabId,icon ?? []);
+        if (refresh && page.Favicon.IsLatest(ticket)) LoadFavicon(page,core);
     }
 
     static void ApplyResourceFilter(Page page, CoreWebView2 core)
