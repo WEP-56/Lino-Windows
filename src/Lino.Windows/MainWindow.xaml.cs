@@ -271,15 +271,17 @@ public partial class MainWindow : Window
                 PlacementTarget=button,Placement=PlacementMode.Custom,
                 CustomPopupPlacementCallback=LinoPopupChrome.Trail
             };
-            void Item(string icon,string title,Action action,string shortcut="")
+            MenuItem Item(string icon,string title,Action? action,string shortcut="",MenuItem? parent=null)
             {
                 var item=new MenuItem{Header=title};
                 if(shortcut.Length>0) item.InputGestureText=ShortcutBindings.Hint(settings.ShortcutOverrides,shortcut);
                 var glyph=Glyph(icon,15);
                 glyph.SetBinding(Control.ForegroundProperty,new System.Windows.Data.Binding(nameof(Control.Foreground)){Source=item});
                 item.Icon=glyph;
-                item.Click+=(_,_)=>action();
-                menu.Items.Add(item);
+                if(action is not null) item.Click+=(_,_)=>action();
+                if(parent is null) menu.Items.Add(item);
+                else parent.Items.Add(item);
+                return item;
             }
             Item("Add",L("New Tab","新建标签页"),OpenLauncher,"Ctrl+T");
             if(HasManagedPersistentLatch)
@@ -318,8 +320,17 @@ public partial class MainWindow : Window
             if(!privateMode)
             {
                 Item("Globe",L("Proxy for this Space…","此空间的代理…"),OpenSpaceProxy);
-                if(CanReserveManagedSpace(Space) && CurrentReservableManagedRoute(Space) is not null)
+                if(CanReserveManagedSpace(Space) && CurrentReservableManagedRoute(Space) is { } route)
+                {
                     Item("Globe",L("Reserve managed proxy and quit (experimental)…","预留托管代理并退出（实验性）…"),ReserveCurrentManagedSpace);
+                    var choices=ReservableManagedChains(route);
+                    if(choices.Count!=0)
+                    {
+                        var chains=Item("Globe",L("Reserve a saved two-hop proxy (experimental)","预留已保存的双跳代理（实验性）"),null);
+                        foreach(var choice in choices)
+                            Item("Globe",choice.Chain.Name,()=>ReserveCurrentManagedSpaceChain(choice),parent:chains);
+                    }
+                }
                 Item("Settings",L("Settings","设置"),OpenSettings,"Ctrl+Comma");
             }
             menu.IsOpen=true;

@@ -126,11 +126,14 @@ internal sealed class BrowserProfile : IDisposable
         try{Store.SaveSession(Session);}
         catch(BrowserStateConflictException){ReportConflict();}
     }
-    internal bool SaveManagedIntentForRestart(Guid spaceId,SavedProxyProfile route,bool disable,string? capturedIntent)
+    internal bool SaveManagedIntentForRestart(Guid spaceId,SavedProxyProfile route,bool disable,string? capturedIntent,
+        SavedHttpProxyChain? chain=null)
     {
+        if (disable && chain is not null) return false;
         Flush();
         if (disposed || stale) return false;
         if (disable) Store.DisableManagedSpaceOnRestart(Session,Settings,spaceId,capturedIntent,route);
+        else if (chain is not null) Store.ReserveManagedHttpChainOnRestart(Session,Settings,spaceId,chain);
         else Store.ReserveManagedSpaceOnRestart(Session,Settings,spaceId,route);
         // The normal close/OnExit flush must not attempt to rewrite the new
         // durable revision from the intentionally unchanged live snapshot.

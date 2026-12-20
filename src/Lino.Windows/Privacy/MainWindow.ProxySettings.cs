@@ -172,6 +172,23 @@ public partial class MainWindow
         return route?.Endpoint.StartsWith("http://",StringComparison.Ordinal)==true ? route : null;
     }
 
+    private sealed record ManagedChainChoice(SavedHttpProxyChain Chain,ManagedStartupRoute Route);
+
+    private IReadOnlyList<ManagedChainChoice> ReservableManagedChains(SavedProxyProfile current)
+    {
+        if (!ManagedPersistentHttpChainEnabled || settings.SavedHttpChains is not { } chains) return [];
+        var choices=new List<ManagedChainChoice>();
+        foreach(var chain in chains)
+            if(chain is not null && SavedHttpProxyChains.TryResolve(chain,settings.SavedProxies,chains,out var entry,out var exit) &&
+                entry==current)
+                choices.Add(new(chain,new(entry,exit)));
+        return choices;
+    }
+
+    private static string ManagedChainOrder(ManagedStartupRoute route) =>
+        L($"First proxy: {route.First.Name} ({route.First.Endpoint})\nExit proxy: {route.Second!.Name} ({route.Second.Endpoint})",
+            $"第一跳：{route.First.Name}（{route.First.Endpoint}）\n出口：{route.Second!.Name}（{route.Second.Endpoint}）");
+
     private SavedProxyProfile[] ManagedRecoveryRoutes() => settings.SavedProxies
         .GroupBy(route=>route.Id).Where(group=>group.Count()==1).Select(group=>group.Single())
         .Where(route=>
@@ -215,7 +232,7 @@ public partial class MainWindow
             "普通浏览已停用。请先在设置中添加固定代理，再恢复此空间。");
     }
 
-    private sealed record HeldManagedArchive(Guid SpaceId,SavedProxyProfile Route,string Path);
+    private sealed record HeldManagedArchive(Guid SpaceId,ManagedStartupRoute Route,string Path);
     private HeldManagedArchive? heldManagedArchive;
     private bool heldManagedStartBusy;
 
@@ -229,11 +246,15 @@ public partial class MainWindow
 
     private void ClearHeldManagedArchive() => heldManagedArchive=null;
 
-    private SavedProxyProfile? HeldManagedStartRoute(SpaceState space) =>
-        ManagedPersistentBrowserEnabled && !HasManagedPersistentLatch && CanChangeManagedSpaceIntent(space) &&
-        settings.OnboardingComplete && Active is not null && profile.IsCurrentForManagedStartup &&
-        !profile.HasRequestedSpaceEnvironment(space.Id)
-            ? ManagedSpaceIntent.ResolveExactSavedRoute(space.Preferences,settings.SavedProxies) : null;
+    private ManagedStartupRoute? HeldManagedStartRoute(SpaceState space)
+    {
+        if (!ManagedPersistentBrowserEnabled || HasManagedPersistentLatch || !CanChangeManagedSpaceIntent(space) ||
+            !settings.OnboardingComplete || Active is null || !profile.IsCurrentForManagedStartup ||
+            profile.HasRequestedSpaceEnvironment(space.Id)) return null;
+        try {return store.ReadManagedStartupRoutePlan(session,settings,space.Id,allowChain:ManagedPersistentHttpChainEnabled);}
+        catch (Exception ex) when (ex is InvalidOperationException or FormatException or SqliteException or System.Text.Json.JsonException)
+        {return null;}
+    }
 
     private void RefreshHeldManagedStart()
     {
@@ -244,7 +265,7 @@ public partial class MainWindow
         if (heldManagedArchive is { } selected && (selected.SpaceId!=Space.Id || selected.Route!=route)) ClearHeldManagedArchive();
         PickHeldManagedArchive.IsEnabled=!heldManagedStartBusy && route is not null;
         StartHeldManagedButton.IsEnabled=PickHeldManagedArchive.IsEnabled && heldManagedArchive is not null;
-        HeldManagedArchiveStatus.Text=heldManagedStartBusy
+        string archiveStatus=heldManagedStartBusy
             ? L("Starting the managed proxy…","正在启动托管代理…")
             : route is null
                 ? L("Starting is unavailable. This Space stays blocked. You can recover below or try again after restarting.",
@@ -253,6 +274,8 @@ public partial class MainWindow
                     ? L("Choose the official sing-box 1.14.7 Windows x64 ZIP. Lino does not download it or save your selection.",
                         "请选择官方 sing-box 1.14.7 Windows x64 ZIP。Lino 不会下载或保存本次选择。")
                     : L("Local ZIP selected. Lino will verify it before starting.","已选择本地 ZIP。Lino 会先校验再启动。");
+        HeldManagedArchiveStatus.Text=route?.Second is not null
+            ? ManagedChainOrder(route)+"\n\n"+archiveStatus : archiveStatus;
     }
 
     private void ChooseHeldManagedArchive()
@@ -319,6 +342,14 @@ public partial class MainWindow
         ConfirmManagedIntentAndQuit(space,route,disable:false,capturedIntent:null);
     }
 
+    private void ReserveCurrentManagedSpaceChain(ManagedChainChoice choice)
+    {
+        var space=Space;
+        if (!CanReserveManagedSpace(space) || CurrentReservableManagedRoute(space)!=choice.Route.First ||
+            !ReservableManagedChains(choice.Route.First).Contains(choice)) return;
+        ConfirmManagedIntentAndQuit(space,choice.Route.First,disable:false,capturedIntent:null,chainChoice:choice);
+    }
+
     private void DisableCurrentManagedSpace()
     {
         var space=Space;
@@ -328,13 +359,15 @@ public partial class MainWindow
         ConfirmManagedIntentAndQuit(space,choice.Route,disable:true,capturedIntent:capturedIntent);
     }
 
-    private void ConfirmManagedIntentAndQuit(SpaceState space,SavedProxyProfile route,bool disable,string? capturedIntent)
+    private void ConfirmManagedIntentAndQuit(SpaceState space,SavedProxyProfile route,bool disable,string? capturedIntent,
+        ManagedChainChoice? chainChoice=null)
     {
         if (managedIntentConfirmationOpen) return;
         bool InputsAreCurrent()=>!heldManagedStartBusy && CanChangeManagedSpaceIntent(space) && (disable
             ? space.Preferences.TryGetValue(ManagedSpaceIntent.Preference,out var intent) && intent==capturedIntent &&
               ManagedRecoveryRoutes().Contains(route)
-            : CanReserveManagedSpace(space) && CurrentReservableManagedRoute(space)==route);
+            : CanReserveManagedSpace(space) && CurrentReservableManagedRoute(space)==route &&
+              (chainChoice is null || ReservableManagedChains(route).Contains(chainChoice)));
         if (!InputsAreCurrent()) return;
         managedIntentConfirmationOpen=true;
         try
@@ -343,11 +376,14 @@ public partial class MainWindow
             var detail=disable
                 ? L($"After restarting, {space.Name} will use {route.Name} ({route.Endpoint}) for ordinary browsing. Disable the managed reservation and quit?",
                     $"重启后，{space.Name} 将通过 {route.Name}（{route.Endpoint}）进行普通浏览。要停用托管预留并退出吗？")
+                : chainChoice is not null
+                ? L($"Reserve the saved two-hop proxy {chainChoice.Chain.Name} (experimental) for {space.Name}? After restarting, this Space stays blocked until you start the frozen route.\n\n{ManagedChainOrder(chainChoice.Route)}\n\nReserve and quit?",
+                    $"要为 {space.Name} 预留已保存的双跳代理 {chainChoice.Chain.Name}（实验性）吗？重启后，此空间会保持暂停，直到你启动这条固定线路。\n\n{ManagedChainOrder(chainChoice.Route)}\n\n预留并退出？")
                 : L($"This experimental feature supports one existing Space and one saved HTTP proxy without authentication. After restarting, {space.Name} stays blocked until its managed proxy is started. Reserve {route.Name} ({route.Endpoint}) and quit?",
                     $"此实验功能只支持一个现有空间和一个无需认证的已保存 HTTP 代理。重启后，{space.Name} 在启动托管代理前将无法浏览。要预留 {route.Name}（{route.Endpoint}）并退出吗？");
             if (MessageBox.Show(this,detail,caption,MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes)
                 return;
-            if (!InputsAreCurrent() || !profile.SaveManagedIntentForRestart(space.Id,route,disable,capturedIntent))
+            if (!InputsAreCurrent() || !profile.SaveManagedIntentForRestart(space.Id,route,disable,capturedIntent,chainChoice?.Chain))
             {
                 ShowFailure();
                 return;

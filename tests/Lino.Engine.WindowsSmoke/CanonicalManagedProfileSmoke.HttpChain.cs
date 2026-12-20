@@ -196,6 +196,8 @@ internal static partial class CanonicalManagedProfileSmoke
             }
             finally {surface.PageChanged-=Observe;}
             typeof(MainWindow).GetMethod("SelectTab",hidden)!.Invoke(window,[original]);
+            if(!reject)
+                await CheckPendingChainPeersAsync(first,(IPEndPoint)second.LocalEndpoint,beforeStop:true,token);
             Console.WriteLine($"Canonical V3 phase: {scenario} confirmed; close the exact browser.");
         }
         finally
@@ -223,7 +225,42 @@ internal static partial class CanonicalManagedProfileSmoke
                 }
             }
         }
-        if(first.Pending() || second.Pending())
-            throw new InvalidOperationException("Unexpected canonical chain traffic remained after the exact scope retired.");
+        if(second.Pending())
+            throw new InvalidOperationException("Unexpected canonical exit socket remained after the exact scope retired.");
+        await CheckPendingChainPeersAsync(first,(IPEndPoint)second.LocalEndpoint,beforeStop:false,token);
+    }
+
+    private static async Task CheckPendingChainPeersAsync(TcpListener first,IPEndPoint second,bool beforeStop,CancellationToken token)
+    {
+        string phase=beforeStop?"pre-stop, armed":"after exact retirement";
+        int empty=0, exact=0;
+        for(int i=0;i<8 && first.Pending();i++)
+        {
+            using var peer=await first.AcceptTcpClientAsync(token);
+            using var limit=CancellationTokenSource.CreateLinkedTokenSource(token);
+            limit.CancelAfter(TimeSpan.FromSeconds(1));
+            var firstByte=new byte[1];
+            int received;
+            try {received=await peer.Client.ReceiveAsync(firstByte.AsMemory(),SocketFlags.Peek,limit.Token);}
+            catch(SocketException error) when(error.SocketErrorCode is SocketError.ConnectionReset or SocketError.ConnectionAborted)
+            {received=0;}
+            catch(OperationCanceledException error) when(!token.IsCancellationRequested)
+            {throw new InvalidOperationException($"Unclassified pending canonical entry socket ({phase}).",error);}
+            if(received==0) {empty++;continue;}
+            string header;
+            try {header=await WebViewFrontendGateSmoke.ReadHeaderAsync(peer.GetStream(),limit.Token);}
+            catch(Exception error) when(error is IOException or OperationCanceledException)
+            {throw new InvalidOperationException($"Partial application bytes on pending canonical entry socket ({phase}).",error);}
+            string request="CONNECT "+second;
+            bool exactOuter=header.StartsWith(request+" HTTP/1.1\r\n",StringComparison.Ordinal) ||
+                header.StartsWith(request+" HTTP/1.0\r\n",StringComparison.Ordinal);
+            if(!beforeStop || !exactOuter || peer.Available!=0)
+                throw new InvalidOperationException($"Unexpected nonempty canonical entry socket ({phase}; exact outer CONNECT={exactOuter}).");
+            // Proven received while still armed and addressed only to our
+            // synthetic exit. Close unanswered; never forward it to hop two.
+            exact++;
+        }
+        if(first.Pending()) throw new InvalidOperationException($"Canonical entry exceeded its bounded pending-socket check ({phase}).");
+        Console.WriteLine($"Canonical chain pending check ({phase}): empty={empty}, unanswered owned outer CONNECT={exact}.");
     }
 }
