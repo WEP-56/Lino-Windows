@@ -33,7 +33,7 @@ internal static class WebViewPinnedUtilitySmoke
         BrowserProcessExitWatch? exit=null;
         CoreWebView2? core=null;
         bool observing=false, armed=false;
-        int upstreamCount=0;
+        int upstreamCount=0, housekeeping=0, markerWindow=0, markerCount=0;
         var responseSent=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
         bool IsUtility(int pid)=>core!.Environment.GetProcessInfos().Count(p=>p.ProcessId==pid &&
@@ -70,8 +70,14 @@ internal static class WebViewPinnedUtilitySmoke
                 }
             },System.Windows.Threading.DispatcherPriority.Normal,inspection).Task.ConfigureAwait(false);
         });
-        var server=WebViewFrontendGateSmoke.ServeAsync(upstream,path,marker,
-            ()=>Interlocked.Increment(ref upstreamCount),responseSent,stopServer.Token);
+        var server=ServeMarkerAsync(upstream,path,marker,
+            ()=>{
+                Interlocked.Increment(ref upstreamCount);
+                return Volatile.Read(ref markerWindow)==1;
+            },()=>Interlocked.Increment(ref housekeeping),()=>{
+                if(Interlocked.Increment(ref markerCount)!=1)
+                    throw new InvalidOperationException("Duplicate synthetic marker request.");
+            },responseSent,stopServer.Token);
 
         void Revalidate(object? sender,object args)
         {
@@ -81,6 +87,8 @@ internal static class WebViewPinnedUtilitySmoke
         }
 
         bool opening=false;
+        int expiredBaseline=-1;
+        Exception? firstFailure=null;
         try
         {
             WebViewIsolation.RequireCompatibleConfiguration(fixedProxy:true);
@@ -146,21 +154,28 @@ internal static class WebViewPinnedUtilitySmoke
                 }
             }
 
-            if(!await WebViewFrontendGateSmoke.NavigateAsync(core,authority+path,marker,token))
-                throw new InvalidOperationException("The exact armed Utility did not reach the owned marker.");
+            AssertNoUpstream();
+            Volatile.Write(ref markerWindow,1);
+            var markerNavigation=WebViewFrontendGateSmoke.NavigateAsync(core,authority+path,marker,token);
+            if(await Task.WhenAny(markerNavigation,server)==server) await server;
+            if(!await markerNavigation)
+                throw new InvalidOperationException("The exact armed Utility did not navigate to the owned marker.");
             await responseSent.Task.WaitAsync(token);
-            if(Volatile.Read(ref upstreamCount)!=1) throw new InvalidOperationException("Exactly one marker request was expected.");
+            if(Volatile.Read(ref markerCount)!=1)
+                throw new InvalidOperationException("The exact armed Utility did not receive exactly one owned marker.");
             lock(gate) armed=false;
             relay.Deny();
+            Volatile.Write(ref markerWindow,0);
+            expiredBaseline=Volatile.Read(ref upstreamCount);
             if(await WebViewFrontendGateSmoke.NavigateAsync(core,authority+"/expired-"+Guid.NewGuid().ToString("N"),"expired",token) ||
-                Volatile.Read(ref upstreamCount)!=1 || upstream.Pending())
+                Volatile.Read(ref upstreamCount)!=expiredBaseline || upstream.Pending())
                 throw new InvalidOperationException("The retired test grant must not reach the owned upstream.");
         }
+        catch(Exception ex) {firstFailure=ex;throw;}
         finally
         {
             lock(gate) {armed=false;observing=false;}
             relay.Deny();
-            stopServer.Cancel();
             if(core is not null) core.Environment.ProcessInfosChanged-=Revalidate;
             try
             {
@@ -173,14 +188,24 @@ internal static class WebViewPinnedUtilitySmoke
                 }
                 else if(!opening) await relay.DisposeAsync();
             }
+            catch(Exception) when(firstFailure is not null)
+            {
+                Console.Error.WriteLine("The fixture also failed normal browser/relay cleanup.");
+            }
             finally
             {
+                stopServer.Cancel();
                 if(observed.Task.IsCompletedSuccessfully) observed.Task.Result.Dispose();
                 exit?.Dispose();
                 browser?.Dispose();
-                await WebViewFrontendGateSmoke.DrainServerAsync(server,stopServer.Token);
+                try {await WebViewFrontendGateSmoke.DrainServerAsync(server,stopServer.Token);}
+                catch(Exception) when(firstFailure is not null)
+                {Console.Error.WriteLine("The marker server also failed; see the original test error.");}
             }
         }
+        if(Volatile.Read(ref upstreamCount)!=expiredBaseline || upstream.Pending())
+            throw new InvalidOperationException("Unexpected post-expiry upstream connection during retirement.");
+        Console.WriteLine($"Rejected {Volatile.Read(ref housekeeping)} non-marker upstream request(s) in the armed marker phase.");
         Console.WriteLine("PASS same held port: unarmed Utility denied, armed foreign peer denied, exact pinned Utility returned owned marker; expired denied; normal retirement");
 
         void AssertNoUpstream()
@@ -188,6 +213,56 @@ internal static class WebViewPinnedUtilitySmoke
             if(Volatile.Read(ref upstreamCount)!=0 || upstream.Pending())
                 throw new InvalidOperationException("A denied probe unexpectedly reached the upstream.");
         }
+    }
+
+    private static async Task ServeMarkerAsync(TcpListener upstream,string path,string marker,
+        Func<bool> register,Action rejected,Action mark,TaskCompletionSource responseSent,CancellationToken token)
+    {
+        string host=WebViewFrontendGateSmoke.HostName;
+        string absolute=$"http://{host}{path}";
+        for(int accepted=0;accepted<24;accepted++)
+        {
+            using var socket=await upstream.AcceptTcpClientAsync(token);
+            if(!register())
+                throw new InvalidOperationException("Upstream connection arrived outside the armed marker phase.");
+            using var stream=socket.GetStream();
+            using var headerBudget=CancellationTokenSource.CreateLinkedTokenSource(token);
+            headerBudget.CancelAfter(TimeSpan.FromSeconds(2));
+            var headerToken=headerBudget.Token;
+            try
+            {
+                var first=await WebViewFrontendGateSmoke.ReadHeaderAsync(stream,headerToken);
+                if(RequestLineMatches(first,"CONNECT "+host+":80"))
+                {
+                    // Terminate locally. There is no DNS lookup or outbound dial.
+                    await stream.WriteAsync("HTTP/1.1 200 Connection Established\r\n\r\n"u8.ToArray(),headerToken);
+                    var tunneled=await WebViewFrontendGateSmoke.ReadHeaderAsync(stream,headerToken);
+                    if(!RequestLineMatches(tunneled,"GET "+path) && !RequestLineMatches(tunneled,"GET "+absolute))
+                    {rejected();continue;}
+                }
+                else if(!RequestLineMatches(first,"GET "+absolute))
+                {rejected();continue;}
+            }
+            catch(IOException) {rejected();continue;}
+            catch(OperationCanceledException) when(!token.IsCancellationRequested) {rejected();continue;}
+
+            mark();
+            string body=$"<html><title>{marker}</title></html>";
+            byte[] response=System.Text.Encoding.ASCII.GetBytes(
+                $"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n{body}");
+            await stream.WriteAsync(response,token);
+            responseSent.TrySetResult();
+            try {await stream.ReadAsync(new byte[1],token);}
+            catch(IOException) { }
+        }
+        throw new InvalidOperationException("The armed marker phase exceeded its bounded connection budget.");
+    }
+
+    private static bool RequestLineMatches(string header,string expected)
+    {
+        int end=header.IndexOf("\r\n",StringComparison.Ordinal);
+        return end>=0 && (header.AsSpan(0,end).SequenceEqual((expected+" HTTP/1.1").AsSpan()) ||
+            header.AsSpan(0,end).SequenceEqual((expected+" HTTP/1.0").AsSpan()));
     }
 
     private static Process StartForeign(int port)

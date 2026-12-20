@@ -205,7 +205,7 @@ internal static class WebViewFrontendGateSmoke
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
     }
 
-    private static async Task<string> ReadHeaderAsync(Stream stream,CancellationToken token)
+    internal static async Task<string> ReadHeaderAsync(Stream stream,CancellationToken token)
     {
         var buffer=new byte[4096];
         for (int i=0;i<buffer.Length;i++)
