@@ -22,9 +22,11 @@ public partial class MainWindow
         CancellationToken cancellationToken)
     {
         VerifyAccess();
+        using var credentials=selection.Credentials;
         bool SelectionIsLive()=>settings.SavedProxies.Count(p=>p.Id==selection.Profile.Id)==1 &&
             settings.SavedProxies.Contains(selection.Profile);
         if (privateMode || !ready || !SelectionIsLive() || cancellationToken.IsCancellationRequested) return null;
+        credentials?.RequireFor(selection.Profile);
         var window=new MainWindow(new BrowserSettings{ Theme=settings.Theme, Language=settings.Language },null,null,
             temporarySpace:true,managedTemporary:true);
         var lifetime=CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -47,7 +49,8 @@ public partial class MainWindow
             if (!ready || !SelectionIsLive()) throw new InvalidOperationException("The selected saved route changed.");
             string folder=ManagedTemporaryProxySession.FreshTemporaryFolder();
             anchorTransferred=true;
-            window.managedStartup=ManagedTemporaryProxySession.StartAsync(anchor,folder,selection.ArchivePath,selection.Profile,token);
+            window.managedStartup=ManagedTemporaryProxySession.StartAsync(anchor,folder,selection.ArchivePath,selection.Profile,token,
+                credentials:credentials);
             var scope=await window.managedStartup;
             token.ThrowIfCancellationRequested();
             if (!ready || !SelectionIsLive()) throw new InvalidOperationException("The selected saved route changed.");
@@ -101,6 +104,7 @@ public partial class MainWindow
         try
         {
             var selection=ManagedTemporarySpaceDialog.Choose(this,settings.SavedProxies);
+            using var credentials=selection?.Credentials; // Also clean up if the owner closed in the dialog.
             if (selection is null || ownerClosed.IsCancellationRequested) return;
             if (await OpenManagedTemporarySpaceAsync(selection,ownerClosed.Token) is null)
                 ReportFailure();

@@ -23,7 +23,8 @@ internal sealed class BackendTlsMaterial : IDisposable
         _clientContext=SslStreamCertificateContext.Create(client,new X509Certificate2Collection{ca},offline:true);
     }
 
-    internal static BackendTlsMaterial Create(SavedProxyProfile profile,int ingressPort,out byte[] config)
+    internal static BackendTlsMaterial Create(SavedProxyProfile profile,int ingressPort,out byte[] config,
+        ManagedUpstreamCredentials? credentials=null)
     {
         var now=DateTimeOffset.UtcNow;
         using var caKey=RSA.Create(2048);
@@ -46,7 +47,7 @@ internal sealed class BackendTlsMaterial : IDisposable
             {
                 var material=new BackendTlsMaterial(ca,client);
                 config=ManagedSingBoxConfig.BuildForTemporaryBrowser(profile,ingressPort,new(
-                    [server.ExportCertificatePem()],[serverKey.ExportPkcs8PrivateKeyPem()],[ca.ExportCertificatePem()]));
+                    [server.ExportCertificatePem()],[serverKey.ExportPkcs8PrivateKeyPem()],[ca.ExportCertificatePem()]),credentials);
                 return material;
             }
             catch {client.Dispose();throw;}

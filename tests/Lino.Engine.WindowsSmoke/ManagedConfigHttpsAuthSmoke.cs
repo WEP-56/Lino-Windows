@@ -2,6 +2,7 @@ using System.IO;
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
+using System.Security;
 using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
@@ -49,14 +50,16 @@ internal static partial class ManagedConfigRouteSmoke
             int ingressPort;
             using(var reserved=ReservePort()) ingressPort=((IPEndPoint)reserved.LocalEndPoint!).Port;
             var route=new SavedProxyProfile(Guid.NewGuid(),"Owned HTTPS upstream",$"https://{upstream.LocalEndpoint}");
-            using var backendTls=BackendTlsMaterial.Create(route,ingressPort,out byte[] baseConfig);
+            using var protectedPassword=new SecureString();
+            foreach(char value in password) protectedPassword.AppendChar(value);
+            using var credentials=new ManagedUpstreamCredentials(route,user,protectedPassword);
+            using var backendTls=BackendTlsMaterial.Create(route,ingressPort,out byte[] baseConfig,credentials);
             byte[]? config=null;
             try
             {
                 var document=JsonNode.Parse(baseConfig)!.AsObject();
                 var outbound=document["outbounds"]!.AsArray().Single()!.AsObject();
-                outbound["username"]=user;
-                outbound["password"]=password;
+                // Credentials above came from the production one-shot writer.
                 var tls=outbound["tls"]!.AsObject();
                 // The untrusted-root control leaves verified production TLS
                 // options untouched. Only this disposable test config may trust

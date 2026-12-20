@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using Lino.Core.Privacy;
+using Lino.Windows.Engine;
 using Microsoft.Win32;
 using static Lino.Windows.MainWindow;
 
@@ -10,7 +11,10 @@ namespace Lino.Windows.Privacy;
 
 internal static class ManagedTemporarySpaceDialog
 {
-    internal sealed record Selection(SavedProxyProfile Profile, string ArchivePath);
+    internal sealed record Selection(SavedProxyProfile Profile,string ArchivePath,ManagedUpstreamCredentials? Credentials=null);
+
+    // Enable only after the real window-to-pinned-child HTTPS path is verified.
+    private static readonly bool SessionHttpsAuthenticationEnabled=false;
 
     // Only collects a draft. The launcher must revalidate the live catalog and
     // verify the archive before starting any process or opening a window.
@@ -49,6 +53,16 @@ internal static class ManagedTemporarySpaceDialog
         AutomationProperties.SetName(proxy, proxyLabel);
         body.Children.Add(ToolWindow.Label(proxyLabel, 13, true));
         body.Children.Add(proxy);
+        CheckBox? requireAuthentication=null;
+        if(SessionHttpsAuthenticationEnabled)
+        {
+            requireAuthentication=new CheckBox
+            {
+                Content=L("Use HTTPS proxy credentials for this window only","仅在本窗口使用 HTTPS 代理凭据"),
+                IsEnabled=false,Margin=new Thickness(0,6,0,0)
+            };
+            body.Children.Add(requireAuthentication);
+        }
         if (choices.Count == 0)
             body.Children.Add(ToolWindow.Label(L("No eligible saved proxies.", "没有可用的已保存代理。"), 12, muted: true));
 
@@ -89,17 +103,90 @@ internal static class ManagedTemporarySpaceDialog
         var proceed = ToolWindow.Button(L("Continue", "继续"), () =>
         {
             if (proxy.SelectedIndex < 0 || archivePath is not { } path) return;
-            result = new(choices[proxy.SelectedIndex], path);
+            var selected=choices[proxy.SelectedIndex];
+            var credentials=requireAuthentication?.IsChecked==true?PromptCredentials(dialog,selected):null;
+            if(requireAuthentication?.IsChecked==true && credentials is null) return;
+            result=new(selected,path,credentials);
             dialog.DialogResult = true;
         });
         proceed.IsEnabled = false;
         void Refresh() => proceed.IsEnabled = proxy.SelectedIndex >= 0 && archivePath is not null;
-        proxy.SelectionChanged += (_, _) => Refresh();
+        proxy.SelectionChanged += (_, _) =>
+        {
+            if(requireAuthentication is not null)
+            {
+                requireAuthentication.IsChecked=false;
+                requireAuthentication.IsEnabled=proxy.SelectedIndex>=0 &&
+                    choices[proxy.SelectedIndex].Endpoint.StartsWith("https://",StringComparison.Ordinal);
+            }
+            Refresh();
+        };
         choose.Click += (_, _) => Refresh();
         buttons.Children.Add(cancel);
         proceed.Margin = new Thickness(8, 0, 0, 0);
         buttons.Children.Add(proceed);
         body.Children.Add(buttons);
-        return dialog.ShowDialog() == true ? result : null;
+        if(dialog.ShowDialog()==true) return result;
+        result?.Credentials?.Dispose();
+        return null;
+    }
+
+    private static ManagedUpstreamCredentials? PromptCredentials(Window owner,SavedProxyProfile profile)
+    {
+        if(!SessionHttpsAuthenticationEnabled || !profile.Endpoint.StartsWith("https://",StringComparison.Ordinal))
+            return null;
+        string title=L("HTTPS proxy credentials","HTTPS 代理凭据");
+        var dialog=new Window
+        {
+            Title=title,Owner=owner,ShowInTaskbar=false,WindowStartupLocation=WindowStartupLocation.CenterOwner,
+            Width=410,SizeToContent=SizeToContent.Height,ResizeMode=ResizeMode.NoResize
+        };
+        ToolWindowAppearance.Apply(dialog);
+        var body=new StackPanel();
+        dialog.Content=ToolWindow.DialogContent(body);
+        body.Children.Add(ToolWindow.Label(title,24,true));
+        body.Children.Add(ToolWindow.Label(profile.Endpoint,12,muted:true));
+        body.Children.Add(ToolWindow.Label(L("Used only for this window. Lino does not save these credentials.",
+            "凭据仅用于本窗口，Lino 不会保存。"),12,muted:true));
+        string userLabel=L("Proxy username","代理用户名");
+        string passwordLabel=L("Proxy password","代理密码");
+        body.Children.Add(ToolWindow.Label(userLabel,12));
+        var user=ToolWindow.Entry(userLabel,"");
+        user.MaxLength=128;
+        body.Children.Add(user);
+        body.Children.Add(ToolWindow.Label(passwordLabel,12));
+        var password=new PasswordBox {MaxLength=256};
+        AutomationProperties.SetName(password,passwordLabel);
+        body.Children.Add(password);
+        var notice=ToolWindow.Label("",12);
+        body.Children.Add(notice);
+        var buttons=new StackPanel {Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right};
+        var cancel=ToolWindow.Button(L("Cancel","取消"),()=>dialog.DialogResult=false);
+        cancel.IsCancel=true;
+        buttons.Children.Add(cancel);
+        ManagedUpstreamCredentials? credentials=null;
+        var accept=ToolWindow.Button(L("Continue","继续"),()=>
+        {
+            using var secret=password.SecurePassword;
+            try {credentials=new ManagedUpstreamCredentials(profile,user.Text,secret);}
+            catch(FormatException)
+            {
+                notice.Text=L("Enter a valid username and password for this HTTPS endpoint.","请输入此 HTTPS 端点的有效用户名和密码。");
+                return;
+            }
+            dialog.DialogResult=true;
+        });
+        accept.IsDefault=true;
+        ToolWindow.Accent(accept);
+        buttons.Children.Add(accept);
+        body.Children.Add(buttons);
+        try
+        {
+            if(dialog.ShowDialog()==true) return credentials;
+            credentials?.Dispose();
+            return null;
+        }
+        catch {credentials?.Dispose();throw;}
+        finally {password.Clear();user.Clear();}
     }
 }

@@ -54,7 +54,8 @@ internal sealed class ManagedTemporaryProxySession : IAsyncDisposable
     internal static async Task<ManagedTemporaryProxySession> StartAsync(WebView2 anchor,string freshFolder,
         string archivePath,SavedProxyProfile selected,CancellationToken caller,
         Action? assertNoUpstreamFixture=null,Action<int,Func<int?>,CancellationToken>? observeDeniedFixture=null,
-        Func<Socket,CancellationToken,Task>? assertBackendRejectsPlainFixture=null)
+        Func<Socket,CancellationToken,Task>? assertBackendRejectsPlainFixture=null,
+        ManagedUpstreamCredentials? credentials=null)
     {
         anchor.Dispatcher.VerifyAccess();
         PinnedSingBoxChild? child=null;
@@ -80,7 +81,7 @@ internal sealed class ManagedTemporaryProxySession : IAsyncDisposable
             using var deadline=CancellationTokenSource.CreateLinkedTokenSource(caller);
             deadline.CancelAfter(TimeSpan.FromSeconds(35));
             var token=deadline.Token;
-            child=await Task.Run(()=>PinnedSingBoxChild.StartAsync(archivePath,profile,port,token),token);
+            child=await Task.Run(()=>PinnedSingBoxChild.StartAsync(archivePath,profile,port,token,credentials),token);
             await WaitForOwnedIngressAsync(child,port,token);
             if(assertBackendRejectsPlainFixture is not null)
             {

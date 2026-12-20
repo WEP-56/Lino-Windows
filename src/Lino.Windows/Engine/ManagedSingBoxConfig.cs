@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Net;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -23,7 +24,8 @@ internal static class ManagedSingBoxConfig
         return Serialize(ingressPort,[CreateOutbound(profile,ingressPort,UpstreamTag)],UpstreamTag);
     }
 
-    internal static byte[] BuildForTemporaryBrowser(SavedProxyProfile profile,int ingressPort,BackendInboundTls? tls=null)
+    internal static byte[] BuildForTemporaryBrowser(SavedProxyProfile profile,int ingressPort,BackendInboundTls? tls=null,
+        ManagedUpstreamCredentials? credentials=null)
     {
         ValidateIngressPort(ingressPort);
         // Match the request's destination, never the chosen upstream server.
@@ -37,7 +39,12 @@ internal static class ManagedSingBoxConfig
                 "172.16.0.0/12","192.168.0.0/16","::/128","::1/128","::ffff:0:0/96","fc00::/7","fe80::/10"
             ])
         ];
-        return Serialize(ingressPort,[CreateOutbound(profile,ingressPort,UpstreamTag)],UpstreamTag,blocked,tls);
+        var outbound=CreateOutbound(profile,ingressPort,UpstreamTag);
+        if(credentials is null) return Serialize(ingressPort,[outbound],UpstreamTag,blocked,tls);
+        credentials.RequireFor(profile);
+        if(outbound.Type!="http" || outbound.Tls?.Enabled!=true || tls is null)
+            throw new FormatException("Session credentials require an authenticated managed listener and an HTTPS upstream.");
+        return SerializeAuthenticated(ingressPort,outbound,blocked,tls,credentials);
     }
 
     internal static byte[] Build(SavedProxyProfile firstHop,SavedProxyProfile secondHop,int ingressPort)
@@ -88,6 +95,40 @@ internal static class ManagedSingBoxConfig
         BackendInboundTls? tls=null) =>
         JsonSerializer.SerializeToUtf8Bytes(new Config(
             new Log("warn"),[new("http","browser","127.0.0.1",ingressPort,tls)],outbounds,new(finalTag,rules)),Options);
+
+    private static byte[] SerializeAuthenticated(int port,Outbound outbound,RejectRule[] rules,BackendInboundTls tls,
+        ManagedUpstreamCredentials credentials)
+    {
+        // Bound inputs are small enough for this initial allocation. The
+        // password is written from a temporary span, never a managed string.
+        var buffer=new ArrayBufferWriter<byte>(32*1024);
+        try
+        {
+            using var writer=new Utf8JsonWriter(buffer);
+            writer.WriteStartObject();
+            writer.WritePropertyName("log");
+            JsonSerializer.Serialize(writer,new Log("warn"),Options);
+            writer.WritePropertyName("inbounds");
+            JsonSerializer.Serialize(writer,new[]{new Inbound("http","browser","127.0.0.1",port,tls)},Options);
+            writer.WriteStartArray("outbounds");
+            writer.WriteStartObject();
+            writer.WriteString("type",outbound.Type);
+            writer.WriteString("tag",outbound.Tag);
+            writer.WriteString("server",outbound.Server);
+            writer.WriteNumber("server_port",outbound.ServerPort);
+            writer.WritePropertyName("tls");
+            JsonSerializer.Serialize(writer,outbound.Tls,Options);
+            credentials.WriteFields(writer);
+            writer.WriteEndObject();
+            writer.WriteEndArray();
+            writer.WritePropertyName("route");
+            JsonSerializer.Serialize(writer,new Route(UpstreamTag,rules),Options);
+            writer.WriteEndObject();
+            writer.Flush();
+            return buffer.WrittenSpan.ToArray();
+        }
+        finally {buffer.Clear();}
+    }
 
     internal sealed record BackendInboundTls(string[] Certificate,string[] Key,string[] ClientCertificate)
     {
