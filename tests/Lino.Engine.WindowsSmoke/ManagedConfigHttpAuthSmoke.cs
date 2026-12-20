@@ -78,6 +78,12 @@ internal static partial class ManagedConfigRouteSmoke
     {
         using var peer=await upstream.AcceptTcpClientAsync(token);
         using var stream=peer.GetStream();
+        await ServeFixtureHttpAuthStreamAsync(stream,authority,expected,required,token);
+    }
+
+    private static async Task ServeFixtureHttpAuthStreamAsync(Stream stream,string authority,
+        string expected,string required,CancellationToken token)
+    {
         string header=await ReadHeaderAsync(stream,token);
         if(!header.StartsWith($"CONNECT {authority} HTTP/1.1\r\n",StringComparison.Ordinal))
             throw new InvalidOperationException("Expected CONNECT only to the owned authentication marker.");
