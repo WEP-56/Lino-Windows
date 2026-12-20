@@ -24,6 +24,9 @@ internal static class OwnedDesktop
     internal static async Task<bool> SavePromptVisibleAsync(nint hwnd,int browserPid,CancellationToken token) =>
         await Task.Run(()=>FindNative(hwnd,browserPid,"Save",savePrompt:true,invoke:false),token).WaitAsync(token);
 
+    internal static async Task<bool> HasSuggestionAsync(nint hwnd,int browserPid,string exactUser,CancellationToken token) =>
+        await Task.Run(()=>FindNative(hwnd,browserPid,exactUser,savePrompt:false,invoke:false),token).WaitAsync(token);
+
     internal static async Task<bool> TrySuggestionAsync(nint hwnd,int browserPid,string exactUser,CancellationToken token) =>
         await Task.Run(()=>FindNative(hwnd,browserPid,exactUser,savePrompt:false,invoke:true),token).WaitAsync(token);
 

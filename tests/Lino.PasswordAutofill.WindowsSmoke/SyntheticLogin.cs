@@ -17,6 +17,8 @@ internal sealed class SyntheticLogin : IAsyncDisposable
     internal string Origin {get;}
     internal TaskCompletionSource<bool> Seed {get;}=new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal TaskCompletionSource<bool> Autofill {get;}=new(TaskCreationOptions.RunContinuationsAsynchronously);
+    internal TaskCompletionSource<bool> DelayedAutofill {get;}=new(TaskCreationOptions.RunContinuationsAsynchronously);
+    internal TaskCompletionSource<bool> IsolatedSubmit {get;}=new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     internal SyntheticLogin()
     {
@@ -61,23 +63,36 @@ internal sealed class SyntheticLogin : IAsyncDisposable
         }
         if(!ended) return;
         string html="", response="404 Not Found", extra="";
-        if(method=="GET" && (path=="/seed" || path=="/fill"))
+        if(method=="GET" && path is "/seed" or "/fill" or "/delayed" or "/isolated")
         {
-            string action=path=="/seed"?"/submit-seed":"/submit-fill";
+            string action=path switch {
+                "/seed"=>"/submit-seed","/delayed"=>"/submit-delayed","/isolated"=>"/submit-isolated",_=>"/submit-fill"
+            };
             response="200 OK";
-            html=$"""
-                <!doctype html><meta charset="utf-8"><title>Synthetic password fixture</title>
+            const string heading="<!doctype html><meta charset=\"utf-8\"><title>Synthetic password fixture</title>";
+            string form=$"""
                 <form method="post" action="{action}">
                 <label for="user">Synthetic email</label><input id="user" name="username" type="text" autocomplete="username" required>
                 <label for="pass">Synthetic password</label><input id="pass" name="password" type="password" autocomplete="current-password" required>
                 <button type="submit">Synthetic sign in</button></form>
                 """;
+            html=heading+(path=="/delayed"?"""
+                <button id="mount" type="button">Mount delayed synthetic login</button><div id="target"></div>
+                <script>
+                  const mount=document.getElementById('mount');
+                  mount.addEventListener('click',()=>{
+                    mount.remove();
+                    setTimeout(()=>document.getElementById('target').append(
+                      document.getElementById('delayed-form').content.cloneNode(true)),350);
+                  },{once:true});
+                </script>
+                """+"<template id=\"delayed-form\">"+form+"</template>":form);
         }
         else if(method=="GET" && path=="/complete")
         {
             response="200 OK";html="<title>Synthetic sign-in complete</title><p>Signed in.</p>";
         }
-        else if(method=="POST" && (path=="/submit-seed" || path=="/submit-fill") && length>0)
+        else if(method=="POST" && length>0 && path is "/submit-seed" or "/submit-fill" or "/submit-delayed" or "/submit-isolated")
         {
             var body=new char[length];
             bool matched=false;
@@ -90,7 +105,9 @@ internal sealed class SyntheticLogin : IAsyncDisposable
             response=matched?"303 See Other":"401 Unauthorized";
             if(matched) extra="Location: /complete\r\n";
             // Record protocol correctness, not what values were submitted.
-            (path=="/submit-seed"?Seed:Autofill).TrySetResult(matched);
+            (path switch {
+                "/submit-seed"=>Seed,"/submit-delayed"=>DelayedAutofill,"/submit-isolated"=>IsolatedSubmit,_=>Autofill
+            }).TrySetResult(matched);
         }
         var payload=Encoding.UTF8.GetBytes(html);
         var headers=Encoding.ASCII.GetBytes($"HTTP/1.1 {response}\r\n{extra}Content-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: {payload.Length}\r\nConnection: close\r\n\r\n");

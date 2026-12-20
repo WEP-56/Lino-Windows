@@ -33,7 +33,7 @@ internal static class Program
             try
             {
                 await RunAsync();
-                Console.WriteLine("PASS: native Save, exact normal browser retirement, and exact synthetic autofill after reopen.");
+                Console.WriteLine("PASS: native Save, static and delayed synthetic autofill after reopen, and isolated Space did not fill.");
                 app.Shutdown(0);
             }
             catch(FixtureUnsupported error)
@@ -54,7 +54,7 @@ internal static class Program
     private static async Task RunAsync()
     {
         RejectRuntimeOverrides();
-        using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(85));
+        using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(150));
         var token=deadline.Token;
         await using var site=new SyntheticLogin();
         var root=Directory.CreateTempSubdirectory("Lino-Synthetic-Password-");
@@ -84,33 +84,89 @@ internal static class Program
                 throw new FixtureFailure("The native Save prompt did not close after invocation.");
         } // Dispose controller and prove exact normal browser retirement before reopening.
 
-        Console.WriteLine("Phase: reopen the same disposable UDF. No password or username is typed in this phase.");
-        await using(var reopened=new FixtureWindow(root.FullName,site.Origin))
+        Console.WriteLine("Phase: reopen the same UDF for the static form; no credentials are typed.");
+        await VerifyFillAsync(root.FullName,site,"/fill",site.Autofill.Task,token);
+        Console.WriteLine("PASS static form submitted the exact synthetic account after normal retirement and reopen.");
+
+        FixtureUnsupported? delayedUnavailable=null;
+        Console.WriteLine("Phase: reopen the same UDF and mount a fresh login form after navigation.");
+        try
         {
-            await reopened.OpenAsync("/fill",token);
-            const string filled="Boolean(document.getElementById('user')?.value && document.getElementById('pass')?.value)";
-            if(!await PollAsync(_=>reopened.PageBooleanAsync(filled),TimeSpan.FromSeconds(1),token))
-            {
-                await reopened.FocusFieldAsync("user",token);
-                OwnedDesktop.Tap(reopened.Hwnd,0x28); // Open native suggestions.
-                if(!await PollAsync(async bounded=>await reopened.PageBooleanAsync(filled) ||
-                    await OwnedDesktop.TrySuggestionAsync(reopened.Hwnd,reopened.BrowserId,site.User,bounded),
-                    TimeSpan.FromSeconds(8),token))
-                    throw new FixtureUnsupported("could not safely attribute the exact synthetic account suggestion to the reopened browser");
-            }
-            if(!await PollAsync(_=>reopened.PageBooleanAsync(filled),TimeSpan.FromSeconds(4),token))
-                throw new FixtureFailure("The selected native suggestion did not fill both owned fields.");
-            OwnedDesktop.Tap(reopened.Hwnd,0x1b); // Dismiss native menu, if still open.
-            await reopened.FocusFieldAsync("pass",token);
-            OwnedDesktop.Tap(reopened.Hwnd,0x0d);
-            if(!await site.Autofill.Task.WaitAsync(TimeSpan.FromSeconds(12),token))
-                throw new FixtureFailure("The submitted autofill was not the exact synthetic account.");
+            await VerifyFillAsync(root.FullName,site,"/delayed",site.DelayedAutofill.Task,token);
+            Console.WriteLine("PASS delayed form submitted the exact synthetic account without credential input.");
         }
+        catch(FixtureUnsupported error)
+        {
+            delayedUnavailable=error;
+            Console.WriteLine("UNSUPPORTED delayed form: "+error.Message);
+        }
+
+        Console.WriteLine("Phase: same origin in a new Space GUID and separate normal WebView2 UDF.");
+        await using(var isolated=new FixtureWindow(root.FullName,site.Origin,Guid.NewGuid()))
+        {
+            await isolated.OpenAsync("/isolated",token);
+            const string empty="document.getElementById('user')?.value==='' && document.getElementById('pass')?.value===''";
+            if(!await isolated.PageBooleanAsync(empty)) throw new FixtureFailure("The isolated Space initially contained filled values.");
+            await isolated.FocusFieldAsync("user",token);
+            OwnedDesktop.Tap(isolated.Hwnd,0x28);
+            if(await OwnedDesktop.HasSuggestionAsync(isolated.Hwnd,isolated.BrowserId,site.User,token))
+                throw new FixtureFailure("The isolated Space suggested the other Space's exact synthetic account.");
+            // Exercise ordinary selection/submit without typing anything. If
+            // there is no suggestion, required empty fields prevent submission.
+            OwnedDesktop.Tap(isolated.Hwnd,0x0d);
+            using var observation=CancellationTokenSource.CreateLinkedTokenSource(token);
+            observation.CancelAfter(TimeSpan.FromSeconds(2));
+            try
+            {
+                while(true)
+                {
+                    if(site.IsolatedSubmit.Task.IsCompleted || !await isolated.PageBooleanAsync(empty).WaitAsync(observation.Token))
+                        throw new FixtureFailure("The isolated Space filled or submitted a synthetic account.");
+                    await Task.Delay(80,observation.Token);
+                }
+            }
+            catch(OperationCanceledException) when(!token.IsCancellationRequested) { }
+        }
+        if(site.IsolatedSubmit.Task.IsCompleted)
+            throw new FixtureFailure("The isolated Space submitted during native retirement.");
+        Console.WriteLine("PASS separate normal Space kept both fields empty and did not submit after the native suggestion gesture.");
 
         if(root.Exists && (root.Attributes&FileAttributes.ReparsePoint)==0)
             try {root.Delete(recursive:true);}
             catch(IOException) { } // The disposable hosted VM is the cleanup fallback.
             catch(UnauthorizedAccessException) { }
+        if(delayedUnavailable is not null) throw new FixtureUnsupported("delayed form: "+delayedUnavailable.Message);
+    }
+
+    private static async Task VerifyFillAsync(string root,SyntheticLogin site,string path,Task<bool> submission,CancellationToken token)
+    {
+        await using var reopened=new FixtureWindow(root,site.Origin);
+        await reopened.OpenAsync(path,token);
+        if(path=="/delayed")
+        {
+            await reopened.FocusFieldAsync("mount",token);
+            OwnedDesktop.Tap(reopened.Hwnd,0x0d);
+            if(!await PollAsync(_=>reopened.PageBooleanAsync("!!document.getElementById('user') && !!document.getElementById('pass')"),
+                TimeSpan.FromSeconds(4),token))
+                throw new FixtureFailure("The delayed synthetic login form did not mount after its native button gesture.");
+        }
+        const string filled="Boolean(document.getElementById('user')?.value && document.getElementById('pass')?.value)";
+        if(!await PollAsync(_=>reopened.PageBooleanAsync(filled),TimeSpan.FromSeconds(1),token))
+        {
+            await reopened.FocusFieldAsync("user",token);
+            OwnedDesktop.Tap(reopened.Hwnd,0x28);
+            if(!await PollAsync(async bounded=>await reopened.PageBooleanAsync(filled) ||
+                await OwnedDesktop.TrySuggestionAsync(reopened.Hwnd,reopened.BrowserId,site.User,bounded),
+                TimeSpan.FromSeconds(8),token))
+                throw new FixtureUnsupported("could not safely attribute the exact synthetic account suggestion to the reopened browser");
+        }
+        if(!await PollAsync(_=>reopened.PageBooleanAsync(filled),TimeSpan.FromSeconds(4),token))
+            throw new FixtureFailure("The selected native suggestion did not fill both owned fields.");
+        OwnedDesktop.Tap(reopened.Hwnd,0x1b);
+        await reopened.FocusFieldAsync("pass",token);
+        OwnedDesktop.Tap(reopened.Hwnd,0x0d);
+        if(!await submission.WaitAsync(TimeSpan.FromSeconds(12),token))
+            throw new FixtureFailure("The submitted autofill was not the exact synthetic account.");
     }
 
     private static async Task<bool> PollAsync(Func<CancellationToken,Task<bool>> read,TimeSpan limit,CancellationToken caller)
@@ -157,6 +213,7 @@ internal static class Program
         private readonly Window window=new() {Width=560,Height=420,Title="Lino synthetic password fixture"};
         private readonly TabSurface surface;
         private readonly string folder,origin;
+        private readonly Guid spaceId;
         private readonly TaskCompletionSource<CoreWebView2BrowserProcessExitKind> exited=new(TaskCreationOptions.RunContinuationsAsynchronously);
         private Process? process;
         private CoreWebView2? core;
@@ -165,10 +222,11 @@ internal static class Program
         internal nint Hwnd {get;private set;}
         internal int BrowserId=>process?.Id ?? throw new InvalidOperationException("No fixture browser identity.");
 
-        internal FixtureWindow(string root,string origin)
+        internal FixtureWindow(string root,string origin,Guid? separateSpace=null)
         {
             this.origin=origin;
-            folder=Path.Combine(root,Space.ToString("N"));
+            spaceId=separateSpace??Space;
+            folder=Path.Combine(root,spaceId.ToString("N"));
             surface=new TabSurface {ProfileRoot=root,PasswordAutosaveForSpace=_=>true,GeneralAutofillForSpace=_=>false};
             var layout=new DockPanel();
             var sentinel=new Button {Content="Fixture desktop check",Focusable=false};
@@ -205,7 +263,7 @@ internal static class Program
             }
 
             Console.WriteLine("Phase: UIA sentinel passed; initialize the blank TabSurface renderer.");
-            if(!await surface.ShowAsync(Space.ToString("D"),Tab,null).WaitAsync(token))
+            if(!await surface.ShowAsync(spaceId.ToString("D"),Tab,null).WaitAsync(token))
                 throw new FixtureFailure("TabSurface refused to admit the disposable renderer.");
             var views=((Grid)surface.Content).Children.OfType<WebView2>().ToArray();
             if(views.Length!=1) throw new FixtureFailure($"Expected one native view; got {views.Length}.");
@@ -224,8 +282,7 @@ internal static class Program
             core.NavigationStarting+=(_,args)=>{
                 if(!args.Uri.StartsWith(origin+"/",StringComparison.Ordinal)) args.Cancel=true;
             };
-            Console.WriteLine(path=="/seed"?"Phase: exact native profile verified; navigate to the owned seed form.":
-                "Phase: exact native profile verified; navigate to the owned fill form.");
+            Console.WriteLine("Phase: exact native profile verified; navigate to the owned synthetic page.");
             surface.Navigate(origin+path);
             await WaitForPageAsync(path,token);
         }
@@ -257,7 +314,7 @@ internal static class Program
         internal async Task WaitForPageAsync(string path,CancellationToken token)
         {
             string expected=origin+path;
-            bool form=path is "/seed" or "/fill";
+            bool form=path is "/seed" or "/fill" or "/isolated";
             string dom=$"location.href==={JsonSerializer.Serialize(expected)} && document.readyState==='complete'" +
                 (form?" && !!document.getElementById('user') && !!document.getElementById('pass')":"");
             if(!await PollAsync(async _=>core?.Source==expected &&
