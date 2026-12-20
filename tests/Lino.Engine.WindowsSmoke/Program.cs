@@ -212,6 +212,7 @@ static class Program
         if (mode=="--proxy-only")
         {
             await CheckProxyRoutes();
+            await ProxyProfileTransitionSmoke.RunAsync(s.ProfileRoot);
             return;
         }
         if (mode=="--permissions-only")

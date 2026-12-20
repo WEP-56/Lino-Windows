@@ -16,12 +16,14 @@ sealed class ProxyFixture : IDisposable
     readonly CancellationTokenSource stop = new();
     readonly ConcurrentQueue<string> requests = new();
     readonly string title;
+    readonly bool spaceProfilePages;
     public string Endpoint => $"http://127.0.0.1:{Port}";
     public int Port { get; }
 
-    public ProxyFixture(string title)
+    public ProxyFixture(string title, bool spaceProfilePages = false)
     {
         this.title = title;
+        this.spaceProfilePages = spaceProfilePages;
         listener.Start();
         Port = ((IPEndPoint)listener.LocalEndpoint).Port;
         _ = AcceptAsync(stop.Token);
@@ -56,13 +58,22 @@ sealed class ProxyFixture : IDisposable
                 var line = await reader.ReadLineAsync(readLimit.Token);
                 var parts = line?.Split(' ',3);
                 for (int i = 0; i < 100 && (await reader.ReadLineAsync(readLimit.Token)) is { Length: >0 }; i++) { }
-                var accepted = parts is [ "GET", var target, _ ] &&
+                string? path = parts is [ "GET", var target, _ ] &&
                     Uri.TryCreate(target,UriKind.Absolute,out var uri) &&
-                    uri.GetLeftPart(UriPartial.Authority) == Origin && uri.AbsolutePath == "/route";
+                    uri.GetLeftPart(UriPartial.Authority) == Origin ? uri.AbsolutePath : null;
+                bool accepted = path == "/route" || (spaceProfilePages && (path is "/space-seed" or "/space-probe"));
                 if (accepted) requests.Enqueue(parts![1]);
                 var status = accepted ? "200 OK" : "404 Not Found";
-                var body = accepted ? Encoding.ASCII.GetBytes("<!doctype html><title>"+title+"</title>") : [];
-                var header = Encoding.ASCII.GetBytes($"HTTP/1.1 {status}\r\nContent-Type: text/html\r\nCache-Control: no-store\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n");
+                string script = path switch
+                {
+                    "/space-seed" => "<script>localStorage.setItem('lino_route_fixture','present');document.title+=':seeded'</script>",
+                    "/space-probe" => "<script>document.title += (localStorage.getItem('lino_route_fixture')==='present' ? ':storage' : ':missing-storage')+(document.cookie.split(/; */).includes('lino_route_fixture=present') ? ':cookie' : ':missing-cookie')</script>",
+                    _ => ""
+                };
+                var body = accepted ? Encoding.ASCII.GetBytes("<!doctype html><title>"+title+"</title>"+script) : [];
+                string cookie = accepted && path == "/space-seed"
+                    ? "Set-Cookie: lino_route_fixture=present; Max-Age=900; Path=/; SameSite=Lax\r\n" : "";
+                var header = Encoding.ASCII.GetBytes($"HTTP/1.1 {status}\r\nContent-Type: text/html\r\nCache-Control: no-store\r\n{cookie}Content-Length: {body.Length}\r\nConnection: close\r\n\r\n");
                 await stream.WriteAsync(header,readLimit.Token);
                 await stream.WriteAsync(body,readLimit.Token);
             }
