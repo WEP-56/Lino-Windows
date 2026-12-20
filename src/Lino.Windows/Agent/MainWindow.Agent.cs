@@ -14,12 +14,12 @@ public partial class MainWindow
     private static long? agentFocusFinishedAt;
 
     // Listener health is not client discovery: the request pipe has no pairing sessions.
-    internal bool IsLocalAgentListening => !IsPrivateWindow && settings.AgentEnabled &&
+    internal bool IsLocalAgentListening => !ExcludesPublicIntegrations && settings.AgentEnabled &&
         agentHost is { IsListening:true };
 
     private void RefreshAgentHost()
     {
-        if (!ready || IsPrivateWindow) return;
+        if (!ready || ExcludesPublicIntegrations) return;
         if (!settings.AgentEnabled) { StopAgentHost(); return; }
         if (!agentCloseHook) {
             agentCloseHook = true;
@@ -37,13 +37,13 @@ public partial class MainWindow
     }
 
     private static IEnumerable<MainWindow> PublicAgentWindows() => Application.Current.Windows
-        .OfType<MainWindow>().Where(w => w.ready && !w.IsPrivateWindow);
+        .OfType<MainWindow>().Where(w => w.ready && !w.ExcludesPublicIntegrations);
 
     private static IReadOnlyList<AgentSpace> ReadAgentSpaces()
     {
         var windows = PublicAgentWindows().ToArray();
         if (windows.Length == 0 || Application.Current.Windows.OfType<MainWindow>()
-            .Any(w => w.IsActive && w.IsPrivateWindow)) return [];
+            .Any(w => w.IsActive && w.ExcludesPublicIntegrations)) return [];
         var focused = windows.FirstOrDefault(w => w.IsActive)
             ?? windows.FirstOrDefault(w => w.profile.LastFocused == w) ?? windows[0];
         if (!focused.settings.AgentEnabled || focused.ResolveAgentWorkspace() is not { } allowed ||
@@ -104,9 +104,9 @@ public partial class MainWindow
     }
 
     private Guid? ResolveAgentWorkspace() => LocalAgentWorkspace.Resolve(settings.AgentWorkspaceId,cursor.SpaceId,
-        session.Spaces.Select(s=>s.Id),IsPrivateWindow);
+        session.Spaces.Where(s=>!profile.IsManagedSpaceReserved(s.Id)).Select(s=>s.Id),ExcludesPublicIntegrations);
 
-    private bool AgentTabRequestAvailable(Guid space,bool find) => ready && IsActive && IsEnabled && !IsPrivateWindow &&
+    private bool AgentTabRequestAvailable(Guid space,bool find) => ready && IsActive && IsEnabled && !ExcludesPublicIntegrations &&
         !fullscreen && !videoFullscreen && settings.AgentEnabled &&
         (find ? settings.AgentFindEnabled : settings.AgentTabFocusEnabled) && cursor.SpaceId == space &&
         ResolveAgentWorkspace()==space;

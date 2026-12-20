@@ -1,7 +1,9 @@
 using System.IO;
+using System.Text.Json;
 using System.Windows;
 using Lino.Core.Privacy;
 using Lino.Windows.Privacy;
+using Microsoft.Data.Sqlite;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Win32;
 
@@ -65,9 +67,7 @@ internal sealed class ManagedWebViewProfileTarget
         if(persistentProfile is null) return true;
         return Application.Current is App app && app.Dispatcher.CheckAccess() && hasPersistentLease &&
             ReferenceEquals(app.Profile,persistentProfile) &&
-            ResolveReservation(persistentProfile,persistentSpace) is { } route &&
-            route.Id==persistentRoute!.Id &&
-            ProxyEndpoint.Normalize(route.Endpoint)==ProxyEndpoint.Normalize(persistentRoute.Endpoint);
+            ResolveReservation(persistentProfile,persistentSpace) is { } route && route==persistentRoute;
     }
 
     internal void ReleasePersistentLease()
@@ -78,11 +78,23 @@ internal sealed class ManagedWebViewProfileTarget
         persistentLeases.Remove(persistentSpace);
     }
 
+    internal bool OwnsReservedPersistentSpace(Guid spaceId)=>hasPersistentLease && persistentSpace==spaceId;
+
     private static SavedProxyProfile? ResolveReservation(BrowserProfile profile,Guid spaceId)
     {
-        if(profile.HasRequestedSpaceEnvironment(spaceId) || profile.HasPendingNativeSpaceWork(spaceId)) return null;
-        var space=profile.Session.Spaces.SingleOrDefault(item=>item.Id==spaceId);
-        return space is null?null:ManagedSpaceIntent.ResolveExactSavedRoute(space.Preferences,profile.Settings.SavedProxies);
+        if(!profile.IsCurrentForManagedStartup || profile.HasRequestedSpaceEnvironment(spaceId) ||
+           profile.HasPendingNativeSpaceWork(spaceId)) return null;
+        try
+        {
+            return profile.Store.ReadManagedStartupRoute(profile.Session,profile.Settings,spaceId);
+        }
+        catch(Exception error) when(error is SqliteException or IOException or UnauthorizedAccessException or
+            InvalidOperationException or FormatException or JsonException or InvalidCastException or OverflowException)
+        {
+            // A durable read failure is a denial, not a reason to use the
+            // cached route, clear the reservation, or start a normal renderer.
+            return null;
+        }
     }
 
     internal static string FreshTemporaryFolder() =>

@@ -28,7 +28,7 @@ public partial class MainWindow
             settings.SavedProxies.Contains(profile);
         var secondHop=selection.SecondHop;
         bool SelectionIsLive()=>IsLive(selection.Profile) && (secondHop is null || IsLive(secondHop));
-        if (privateMode || !ready || !SelectionIsLive() || cancellationToken.IsCancellationRequested) return null;
+        if (ExcludesPublicIntegrations || !ready || !SelectionIsLive() || cancellationToken.IsCancellationRequested) return null;
         credentials?.RequireFor(selection.Profile);
         if(secondHop is not null)
         {
@@ -98,7 +98,7 @@ public partial class MainWindow
     // Opt-in after the native isolated-window and backend authentication checks.
     private static readonly bool ManagedTemporaryMenuEnabled = true;
     private static bool managedTemporaryLaunchPending;
-    private bool CanOfferManagedTemporarySpace => ManagedTemporaryMenuEnabled && ready && !privateMode &&
+    private bool CanOfferManagedTemporarySpace => ManagedTemporaryMenuEnabled && ready && !ExcludesPublicIntegrations &&
         OperatingSystem.IsWindows() && System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture ==
             System.Runtime.InteropServices.Architecture.X64;
 
@@ -139,7 +139,7 @@ public partial class MainWindow
 
     private void NewTemporarySpace()
     {
-        if (privateMode) return;
+        if (ExcludesPublicIntegrations) return;
         // Keep the selected Space's network/privacy choices, not its profile,
         // tabs, library or passwords. The fresh browser window never joins the
         // shared persistent Space catalog.
@@ -149,7 +149,7 @@ public partial class MainWindow
 
     private void DuplicateSpace(SpaceState source)
     {
-        if (privateMode || !session.Spaces.Contains(source)) return;
+        if (ExcludesPublicIntegrations || !session.Spaces.Contains(source)) return;
 
         SpaceState copy;
         try

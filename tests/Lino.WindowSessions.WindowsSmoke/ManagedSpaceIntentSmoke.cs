@@ -77,6 +77,10 @@ internal static class ManagedSpaceIntentSmoke
                 "managed reservation and unrecognized value survive a fresh browser profile load");
             Check(!Requested(reservedId) && grid.Children.Count==0 && proxy.RequestCount==0,
                 "ordinary window restoration did not construct a renderer for the reserved saved tab");
+            var staged=typeof(MainWindow).GetMethod("StartHeldManagedSpaceAsync",Internal)!;
+            Check(!await (Task<bool>)staged.Invoke(window,[reservedId,Path.Combine(existingFixtureRoot,"not-a-real-archive.zip"),CancellationToken.None])! &&
+                !Requested(reservedId) && grid.Children.Count==0 && proxy.RequestCount==0,
+                "staged persistent bridge stays false on a real held window before any archive or WebView use");
             external.Invoke(window,[externalAddress]);
             Check(await (Task<string?>)popup.Invoke(window,[reservedId.ToString()])! is null &&
                 !await surface.ShowAsync(reservedId.ToString(),reservedState.Tabs[0].Id.ToString(),null) &&
@@ -86,13 +90,14 @@ internal static class ManagedSpaceIntentSmoke
             var cursors=(WindowSessions)profileType.GetProperty("Windows",Internal)!.GetValue(profile)!;
             cursors.Focus(cursor);
             typeof(MainWindow).GetMethod("SelectTab",Internal)!.Invoke(window,[reservedState.Tabs[1]]);
+            typeof(MainWindow).GetMethod("CloseTab",Internal)!.Invoke(window,[reservedState.Tabs[1]]);
             profileType.GetMethod("Flush",Internal)!.Invoke(profile,null);
             using (var verify=new BrowserStore(database))
             {
                 var held=verify.LoadSession().Spaces.Single(space=>space.Id==reservedId);
-                Check(held.SelectedTabId==held.Tabs[0].Id && !cursors.CanWrite(cursor,held.Tabs[1].Id) &&
+                Check(held.Tabs.Count==2 && held.SelectedTabId==held.Tabs[0].Id && !cursors.CanWrite(cursor,held.Tabs[1].Id) &&
                     !Requested(reservedId) && proxy.RequestCount==0,
-                    "ordinary MainWindow cannot persist a different held-tab selection or claim its writer");
+                    "ordinary MainWindow cannot close a held tab, persist a different selection, or claim its writer");
             }
             switchSpace.Invoke(window,[unknownState]);
             Check(!await surface.ShowAsync(unknownId.ToString(),unknownState.Tabs.Single().Id.ToString(),restoredAddress) &&

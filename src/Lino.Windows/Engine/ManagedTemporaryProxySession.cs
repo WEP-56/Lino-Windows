@@ -238,6 +238,12 @@ internal sealed class ManagedTemporaryProxySession : IAsyncDisposable
     // Fixture checks the live reserved address, not a writable relay API.
     internal int HeldPortForFixture=>relay.Port;
 
+    internal bool OwnsReservedPersistentSpace(Guid spaceId)
+    {
+        anchor.Dispatcher.VerifyAccess();
+        return target.OwnsReservedPersistentSpace(spaceId);
+    }
+
     internal void StopAdmission()=>lifetime.StopAdmission();
     private void OnChildExited(object? sender,EventArgs args)=>StopAdmission();
 
@@ -266,12 +272,12 @@ internal sealed class ManagedTemporaryProxySession : IAsyncDisposable
     internal bool CanNavigate()
     {
         anchor.Dispatcher.VerifyAccess();
-        if(!target.IsReservationCurrent())
-        {
-            StopAdmission();
-            return false;
-        }
-        return ready && !lifetime.IsStopping && !process.HasExited && startup?.CanNavigate()==true;
+        if(!ready || lifetime.IsStopping || process.HasExited || startup?.CanNavigate()!=true) return false;
+        // Dispatcher-only tab/navigation authorization, never the relay's
+        // per-connection or data-pump checks. Private and fixture targets skip DB I/O.
+        if(target.IsReservationCurrent()) return true;
+        StopAdmission();
+        return false;
     }
 
     private void RequireReady()

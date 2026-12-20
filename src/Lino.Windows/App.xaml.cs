@@ -39,6 +39,7 @@ public partial class App : Application
     }
     private void OpenBrowser(string? url)
     {
+        if(Windows.OfType<MainWindow>().Any(w=>w.HasManagedPersistentLatch))return;
         var window=Windows.OfType<MainWindow>().FirstOrDefault(w=>!w.IsPrivateWindow&&w.IsActive)
                    ?? profile?.LastFocused
                    ?? Windows.OfType<MainWindow>().FirstOrDefault(w=>!w.IsPrivateWindow);

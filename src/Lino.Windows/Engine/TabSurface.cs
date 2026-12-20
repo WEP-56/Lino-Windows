@@ -29,6 +29,7 @@ public sealed partial class TabSurface : ContentControl, IDisposable
     Page? selected;
     bool disposed, managedOnly, managedStopping;
     ManagedTemporaryProxySession? managedSession;
+    Guid? managedPersistentSpace;
 
     sealed class Page(string spaceId, string tabId, bool privateMode)
     {
@@ -96,10 +97,29 @@ public sealed partial class TabSurface : ContentControl, IDisposable
         managedOnly=true;
     }
 
+    internal bool TryLatchManagedPersistentSpace(Guid spaceId)
+    {
+        VerifyAccess();
+        if (spaceId==Guid.Empty || disposed || managedOnly || pages.Count!=0 || environments.Count!=0 ||
+            pendingNativeWork.Values.Any(tasks=>tasks.Any(task=>!task.IsCompleted))) return false;
+        managedPersistentSpace=spaceId;
+        managedOnly=true;
+        return true;
+    }
+
+    internal void InstallManagedPersistentSession(ManagedTemporaryProxySession scope,Guid spaceId)
+    {
+        VerifyAccess();
+        if (disposed || !managedOnly || managedStopping || managedSession!=null ||
+            managedPersistentSpace!=spaceId || !scope.OwnsReservedPersistentSpace(spaceId) || !scope.CanNavigate())
+            throw new InvalidOperationException("The exact managed persistent Space is not ready.");
+        managedSession=scope;
+    }
+
     internal void InstallManagedTemporarySession(ManagedTemporaryProxySession scope)
     {
         VerifyAccess();
-        if (disposed || !managedOnly || managedStopping || managedSession!=null || !scope.CanNavigate())
+        if (disposed || !managedOnly || managedPersistentSpace!=null || managedStopping || managedSession!=null || !scope.CanNavigate())
             throw new InvalidOperationException("The managed Temporary Space is not ready.");
         managedSession=scope;
     }
@@ -127,7 +147,8 @@ public sealed partial class TabSurface : ContentControl, IDisposable
         ObjectDisposedException.ThrowIf(disposed, this);
         ArgumentException.ThrowIfNullOrWhiteSpace(spaceId);
         ArgumentException.ThrowIfNullOrWhiteSpace(tabId);
-        if (IsSpaceRendererBlocked?.Invoke(spaceId)==true ||
+        if ((managedPersistentSpace is { } managed && (!Guid.TryParse(spaceId,out var requested) || requested!=managed)) ||
+            IsSpaceRendererBlocked?.Invoke(spaceId)==true ||
             managedOnly && (managedStopping || managedSession?.CanNavigate()!=true)) return false;
         if (pages.TryGetValue(tabId, out var page) && page.SpaceId != spaceId)
             throw new InvalidOperationException("A tab cannot share a renderer across Spaces.");
@@ -162,7 +183,8 @@ public sealed partial class TabSurface : ContentControl, IDisposable
             CoreWebView2 core;
             if (managedOnly)
             {
-                if (!page.PrivateMode || managedSession is not { } scope) throw new InvalidOperationException("Managed private route unavailable.");
+                if (page.PrivateMode!=(managedPersistentSpace is null) || managedSession is not { } scope)
+                    throw new InvalidOperationException("The exact managed profile mode is unavailable.");
                 await WaitUntilLoadedAsync(page.View,page.Lifetime.Token);
                 if (page.Closed || managedStopping) return;
                 page.ManagedAttachStarted=true;

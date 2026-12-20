@@ -68,6 +68,11 @@ internal sealed class BrowserProfile : IDisposable
         return nativeSpaceWork.TryGetValue(spaceId,out var work) && work.Any(task=>!task.IsCompleted);
     }
 
+    internal bool IsCurrentForManagedStartup
+    {
+        get { save.Dispatcher.VerifyAccess(); return !disposed && !stale; }
+    }
+
     internal bool IsSpaceRendererBlocked(Guid spaceId)
     {
         save.Dispatcher.VerifyAccess();

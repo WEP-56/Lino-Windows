@@ -89,7 +89,7 @@ public partial class MainWindow : Window
         Surface.FaviconChanged+=ReceiveIcon;
         Surface.AudioChanged+=(key,playing,muted)=>{if(!ready||!Guid.TryParse(key,out var id))return;var state=(playing,muted);if(audio.GetValueOrDefault(id)==state)return;if(playing||muted)audio[id]=state;else audio.Remove(id);if(Space.Tabs.Any(t=>t.Id==id))QueueRender();};
         Surface.NewTabRequested += (spaceId,url) => { if (Guid.TryParse(spaceId, out var id) && session.Spaces.FirstOrDefault(s=>s.Id==id) is { } src) OpenUrl(url, src); };
-        Surface.HandleShortcut = (tabId,k,m)=>DispatchShortcut(k,m,true,tabId);
+        Surface.HandleShortcut = (tabId,k,m)=>!HasManagedPersistentLatch&&DispatchShortcut(k,m,true,tabId);
         Surface.CreatePopupTabAsync = CreatePopupTarget;
         Surface.PopupCloseRequested += raw => { if (Space.Tabs.FirstOrDefault(t=>t.Id.ToString()==raw) is {} tab) CloseTab(tab); };
         // Move/resize the native frame outside the WebView callback; only the active
@@ -106,7 +106,9 @@ public partial class MainWindow : Window
                 if (Guid.TryParse(raw,out var id)) profile.TrackNativeSpaceWork(id,task);
             };
             Surface.IsSpaceRendererBlocked = raw =>
-                Guid.TryParse(raw,out var id) && profile.IsSpaceRendererBlocked(id);
+                HasManagedPersistentLatch
+                    ? !Guid.TryParse(raw,out var managedId) || !CanUseManagedPersistentSpace(managedId)
+                    : Guid.TryParse(raw,out var id) && profile.IsSpaceRendererBlocked(id);
         }
         Surface.LanguageForSpace = raw => Guid.TryParse(raw,out var id) && session.Spaces.FirstOrDefault(s=>s.Id==id) is { } space
             ? BrowserLanguage.Resolve(space.Preferences) : null;
@@ -117,7 +119,7 @@ public partial class MainWindow : Window
         Surface.PrivacyForSpace = id=>spacePrivacy.GetValueOrDefault(id)??BrowserPrivacy.Default;
         Surface.DownloadChanged += d => { if (Guid.TryParse(d.SpaceId,out var spaceId) && session.Spaces.Any(s=>s.Id==spaceId) && Guid.TryParse(d.Id,out var id)) store.SaveDownload(id,spaceId,d.Path,d.Url,d.State,d.BytesReceived,d.TotalBytes<0?null:d.TotalBytes); };
         PreviewKeyDown += (_,e) => {
-            if(!e.Handled && !Surface.IsGuestShortcutSource(e.OriginalSource ?? e.Source) &&
+            if(!HasManagedPersistentLatch && !e.Handled && !Surface.IsGuestShortcutSource(e.OriginalSource ?? e.Source) &&
                 HandleShortcut(e.Key==Key.System?e.SystemKey:e.Key, Keyboard.Modifiers)) e.Handled=true;
         };
         SourceInitialized += (_,_)=>InitNativeFrame();
@@ -126,13 +128,13 @@ public partial class MainWindow : Window
         profile.Changed+=OnProfileChanged;
         SizeChanged += (_,_)=>{ if(ready) { ClampRail(); UpdatePopupPosition(); } };
         LocationChanged += (_,_)=> { if(ready){CloseModalLauncher();CloseFloatingRail();CloseFloatingAddress();} };
-        Splitter.DragCompleted += (_,_)=> { settings.SidebarWidth=RailColumn.Width.Value; SaveSettings(); };
+        Splitter.DragCompleted += (_,_)=> { if(!HasManagedPersistentLatch){settings.SidebarWidth=RailColumn.Width.Value; SaveSettings();} };
         SystemEvents.UserPreferenceChanged += SystemPreferencesChanged;
         Closed+=(_,_)=>{
             ready=false;
             try
             {
-                if (managedTemporaryWindow)
+                if (managedTemporaryWindow || HasManagedPersistentLatch)
                 {
                     managedWindowClosed=true;
                     try { Surface.StopManagedAdmission(); }
@@ -149,7 +151,7 @@ public partial class MainWindow : Window
             }
             finally
             {
-                if (managedTemporaryWindow) ManagedTemporaryRetirement=RetireManagedTemporaryWindowAsync();
+                if (managedTemporaryWindow || HasManagedPersistentLatch) ManagedTemporaryRetirement=RetireManagedTemporaryWindowAsync();
             }
         };
     }
@@ -174,32 +176,32 @@ public partial class MainWindow : Window
     }
     internal bool IsPrivateWindow=>privateMode;
     internal void OpenExternalAddress(string url){
-        if (managedTemporaryWindow) return;
+        if (managedTemporaryWindow || HasManagedPersistentLatch) return;
         if(!ready){RoutedEventHandler? cb=null;cb=(_,_)=>{Loaded-=cb;OpenExternalAddress(url);};Loaded+=cb;return;}
         OpenUrl(url);
     }
     public void ConfigureDefaultBrowser(){
-        if(privateMode)return;
+        if(ExcludesPublicIntegrations)return;
         if(MessageBox.Show(welcome??this,L("Register this copy of Lino for HTTP and HTTPS links and open Windows Default apps? You choose the default in Windows. Register again if you move the portable folder.","将此份 Lino 注册为 HTTP / HTTPS 链接的可选应用，并打开 Windows 默认应用设置？仍需你在 Windows 中选择。移动便携文件夹后请重新注册。"),"Lino",MessageBoxButton.OKCancel,MessageBoxImage.Question,MessageBoxResult.Cancel)!=MessageBoxResult.OK)return;
         try{LaunchActivation.RegisterForCurrentUser();LaunchActivation.OpenDefaultAppsSettings();}
         catch(Exception e) when(e is UnauthorizedAccessException or System.Security.SecurityException or IOException or System.ComponentModel.Win32Exception or InvalidOperationException){LinoContentDialog.Notice(welcome??this,L("Could not register this copy of Lino","无法注册此份 Lino"),e.Message);}
     }
     private void NewPrivateWindow()=>OpenSpacePrivately(Space);
     private void OpenSpacePrivately(SpaceState template){
-        if(!session.Spaces.Contains(template))return;
+        if(HasManagedPersistentLatch||!session.Spaces.Contains(template))return;
         var other=new MainWindow(settings,template.Preferences);
         other.Show();
     }
-    private void NewBrowserWindow()=>((App)Application.Current).NewBrowserWindow();
+    private void NewBrowserWindow(){if(!HasManagedPersistentLatch)((App)Application.Current).NewBrowserWindow();}
     private void Persist()=>profile.Persist();
     private void FocusProfile(){
-        profile.LastFocused=this;
+        if(!HasManagedPersistentLatch)profile.LastFocused=this;
         profile.Windows.Focus(cursor);
         if(Active is {} tab && pages.TryGetValue(tab.Id.ToString(),out var current))
             RememberPage(current,tab);
         Persist();
     }
-    private void SaveSettings(){if(profile.SaveSettings())ProfileChanged();}
+    private void SaveSettings(){if(!HasManagedPersistentLatch&&profile.SaveSettings())ProfileChanged();}
     private void ProfileChanged(){profile.Notify(this,true);ApplyPreferences();Render();}
     private void OnProfileChanged(MainWindow source,bool structure){
         if(!ready||source==this)return;
@@ -271,6 +273,11 @@ public partial class MainWindow : Window
                 menu.Items.Add(item);
             }
             Item("Add",L("New Tab","新建标签页"),OpenLauncher,"Ctrl+T");
+            if(HasManagedPersistentLatch)
+            {
+                menu.IsOpen=true;
+                return;
+            }
             Item("Tab",L("New Window","新建窗口"),NewBrowserWindow,"Ctrl+N");
             Item("Lock",L("New Private Window","新建隐私窗口"),NewPrivateWindow,"Ctrl+Shift+N");
             if(!privateMode)
@@ -317,18 +324,18 @@ public partial class MainWindow : Window
     private void ApplyPreferences(){ ApplyTheme(); PlaceRail(); ClampRail();spacePrivacy.Clear();foreach(var s in session.Spaces)spacePrivacy[s.Id.ToString()]=BrowserPrivacy.FromPreferences(s.Preferences);RefreshAgentHost();RefreshMedia(); }
     private void ActivateMediaTab(Guid id){
         var owner=session.Spaces.FirstOrDefault(s=>s.Tabs.Any(t=>t.Id==id));
-        if(owner==null)return;
+        if(owner==null||HasManagedPersistentLatch&&managedPersistentSpaceId!=owner.Id)return;
         profile.Windows.Select(cursor,owner.Id,id);Persist();Render();_=ShowActive();
     }
     internal int ImportPinnedTabs(Guid spaceId,string file){
-        if(privateMode)throw new InvalidOperationException("Private windows do not import into the profile.");
+        if(ExcludesPublicIntegrations)throw new InvalidOperationException("This window does not import into the browser profile.");
         int imported=store.ImportPinnedTabs(session,spaceId,file);
         if(imported>0)ProfileChanged();
         return imported;
     }
     private async Task<string?> CreatePopupTarget(string key){
         if(!ready||!Guid.TryParse(key,out var id)||session.Spaces.FirstOrDefault(s=>s.Id==id) is not {} owner||
-            (!privateMode&&profile.IsSpaceRendererBlocked(id)))return null;
+            (HasManagedPersistentLatch ? !CanUseManagedPersistentSpace(id) : !privateMode&&profile.IsSpaceRendererBlocked(id)))return null;
         EndAddressEdit();CloseFloatingAddress();
         var t=new TabState{Url="about:blank",Title=L("New Tab","新建标签页")};
         owner.Tabs.Insert(0,t);profile.Windows.Select(cursor,owner.Id,t.Id);ProfileChanged();
@@ -362,8 +369,8 @@ public partial class MainWindow : Window
         RailPane.Visibility=visible||FloatingRailOpen?Visibility.Visible:Visibility.Collapsed;
         SetPageInsets();
     }
-    private void ToggleSidebar(){ settings.ShowSidebar=!settings.ShowSidebar; if(!settings.ShowSidebar)DismissDownloadsRail(); SaveSettings(); }
-    private void ToggleToolbar(){ settings.ShowToolbar=!settings.ShowToolbar; SaveSettings(); }
+    private void ToggleSidebar(){ if(HasManagedPersistentLatch)return; settings.ShowSidebar=!settings.ShowSidebar; if(!settings.ShowSidebar)DismissDownloadsRail(); SaveSettings(); }
+    private void ToggleToolbar(){ if(HasManagedPersistentLatch)return; settings.ShowToolbar=!settings.ShowToolbar; SaveSettings(); }
     private void SystemPreferencesChanged(object sender,UserPreferenceChangedEventArgs e){
         if(ready)Dispatcher.BeginInvoke(()=>{ if(ready)ApplyTheme(); });
     }
@@ -472,7 +479,7 @@ public partial class MainWindow : Window
     {
         if (managedTemporaryWindow&&!ready) return;
         var t=Active;
-        if(!privateMode&&profile.IsManagedSpaceReserved(Space.Id))
+        if(!privateMode&&profile.IsManagedSpaceReserved(Space.Id)&&!CanUseManagedPersistentSpace(Space.Id))
         {
             if(videoFullscreen)SetFrameFullscreen(false,contentOwned:true);
             EndAddressEdit();
@@ -492,7 +499,7 @@ public partial class MainWindow : Window
             RetryButton.Visibility=Visibility.Visible;
             ErrorTitle.Text=L("This page couldn’t be opened","无法打开此网页");
         }
-        if(t!=null&&!privateMode&&profile.IsSpaceRendererBlocked(Space.Id))return;
+        if(t!=null&&!privateMode&&profile.IsSpaceRendererBlocked(Space.Id)&&!CanUseManagedPersistentSpace(Space.Id))return;
         if(videoFullscreen&&shownTab!=t?.Id)SetFrameFullscreen(false,contentOwned:true);
         if(shownTab!=t?.Id){EndAddressEdit();CloseFloatingAddress();}
         shownTab=t?.Id;CloseFind();CloseLauncher();ErrorBox.Visibility=Visibility.Collapsed;
@@ -519,11 +526,12 @@ public partial class MainWindow : Window
         if(!ready || !Guid.TryParse(state.TabId,out var id) || !Guid.TryParse(state.SpaceId,out var spaceId))return;
         var owner=session.Spaces.FirstOrDefault(x=>x.Id==spaceId);
         var tab=owner?.Tabs.FirstOrDefault(x=>x.Id==id);
-        if(owner==null||tab==null||rendererSpaces.GetValueOrDefault(id)!=spaceId)return;
+        if(owner==null||tab==null||rendererSpaces.GetValueOrDefault(id)!=spaceId||!CanWriteWindowSpace(spaceId))return;
         pages.TryGetValue(state.TabId,out var old);
         pages[state.TabId]=state;
         var titleChanged=RememberPage(state,tab);
-        if(!privateMode&&IsWebUrl(state.Url)&&!state.IsLoading&&string.IsNullOrEmpty(state.Error)&&(old?.IsLoading==true||old?.Url!=state.Url))
+        if(!privateMode&&(!HasManagedPersistentLatch||profile.Windows.CanWrite(cursor,id))&&
+            IsWebUrl(state.Url)&&!state.IsLoading&&string.IsNullOrEmpty(state.Error)&&(old?.IsLoading==true||old?.Url!=state.Url))
             store.RecordVisit(owner.Id,state.Url,LocalDetails(tab).Title);
         if(titleChanged||old?.Title!=state.Title||old?.Url!=state.Url)
             if(owner.Id==Space.Id)QueueRender();
@@ -549,21 +557,22 @@ public partial class MainWindow : Window
         return changed;
     }
     private void SelectTab(TabState t){
-        if(Active==t)return;
+        if(Active==t||HasManagedPersistentLatch&&!CanUseManagedPersistentSpace(Space.Id))return;
         profile.Windows.Select(cursor,Space.Id,t.Id);EndAddressEdit();Persist();Render();_=ShowActive();
     }
     private void OpenUrl(string url,SpaceState? owner=null){
-        if(!privateMode&&profile.IsManagedSpaceReserved((owner??Space).Id))return;
+        if(!CanWriteWindowSpace((owner??Space).Id))return;
         if (managedTemporaryWindow&&!ready) return;
         if(AddressBar.Resolve(url,settings,Space) is not { } uri)return;
         owner??=Space;var t=new TabState{Id=Guid.NewGuid(),Url=uri.AbsoluteUri,Title=HostTitle(uri.AbsoluteUri)};
         owner.Tabs.Insert(0,t);profile.Windows.Select(cursor,owner.Id,t.Id);ProfileChanged();_=ShowActive();
     }
     private void SwitchSpace(SpaceState s){
-        if(!session.Spaces.Contains(s))return;
+        if(HasManagedPersistentLatch||!session.Spaces.Contains(s))return;
         profile.Windows.Select(cursor,s.Id,cursor.SelectedTab(s.Id));Persist();Render();_=ShowActive();
     }
     private void CloseTab(TabState t){
+        if(!CanWriteWindowSpace(Space.Id))return;
         int idx=Space.Tabs.IndexOf(t);if(idx<0)return;
         var selected=Active==t;
         var (url,title)=LocalDetails(t);t.Url=url;t.Title=title;
@@ -574,20 +583,23 @@ public partial class MainWindow : Window
     private void Reopen(){
         while(closedTabs.TryPop(out var last)){
             if(session.Spaces.FirstOrDefault(s=>s.Id==last.Owner) is not {} owner)continue;
+            if(!CanWriteWindowSpace(owner.Id))continue;
             if(session.Spaces.Any(s=>s.Tabs.Any(t=>t.Id==last.Tab.Id)))continue;
             owner.Tabs.Insert(0,last.Tab);profile.Windows.Select(cursor,owner.Id,last.Tab.Id);ProfileChanged();_=ShowActive();return;
         }
     }
     private void MoveTab(TabState t,SpaceState dest){
         var source=Space;
-        if(source.Id==dest.Id||!session.Spaces.Contains(dest)||!source.Tabs.Remove(t))return;
+        if(HasManagedPersistentLatch||!CanWriteWindowSpace(source.Id)||!CanWriteWindowSpace(dest.Id)||
+            source.Id==dest.Id||!session.Spaces.Contains(dest)||!source.Tabs.Remove(t))return;
         ReleaseRenderer(t.Id);
         if(cursor.SelectedTab(source.Id)==t.Id)profile.Windows.Select(cursor,source.Id,source.Tabs.FirstOrDefault()?.Id);
         dest.Tabs.Insert(0,t);
         ProfileChanged();_=ShowActive();
     }
-    private void SetKind(TabState t,TabKind kind){t.Kind=kind;t.SavedUrl=kind==TabKind.Normal?null:t.SavedUrl??LocalDetails(t).Url;ProfileChanged();}
+    private void SetKind(TabState t,TabKind kind){if(!CanWriteWindowSpace(Space.Id))return;t.Kind=kind;t.SavedUrl=kind==TabKind.Normal?null:t.SavedUrl??LocalDetails(t).Url;ProfileChanged();}
     private void RemoveSpace(SpaceState s){
+        if(HasManagedPersistentLatch||!CanWriteWindowSpace(s.Id))return;
         if(session.Spaces.Count<=1||MessageBox.Show(this,L($"Delete “{s.Name}”, its tabs, history, bookmarks and download records? Downloaded files are not removed.",$"删除“{s.Name}”及其标签、历史、书签和下载记录？已下载的文件不会被删除。"),"Lino",MessageBoxButton.YesNo,MessageBoxImage.Warning)!=MessageBoxResult.Yes)return;
         foreach(var t in s.Tabs)ReleaseRenderer(t.Id);
         session.Spaces.Remove(s);ProfileChanged();_=ShowActive();
@@ -599,6 +611,6 @@ public partial class MainWindow : Window
         if(!OpenFloatingAddress(edit:true))OpenLauncher(edit:true);
     }
     private void EndAddressEdit(){addressEditingTarget=null;CloseAddressSuggestions();AddressEdit.Visibility=Visibility.Collapsed;AddressDisplay.Visibility=Visibility.Visible;AddressCopy.Visibility=Active==null?Visibility.Collapsed:Visibility.Visible;}
-    private void OpenLibrary(string section){if(privateMode)return;if(section=="Downloads"){OpenDownloadsRail();return;}LibraryWindows.Show(this,store,Space.Id,section,url=>OpenUrl(url));DrawShortcuts();}
-    private void OpenSettings(){if(privateMode)return;LibraryWindows.Settings(this,store,settings,Space,ProfileChanged);}
+    private void OpenLibrary(string section){if(ExcludesPublicIntegrations)return;if(section=="Downloads"){OpenDownloadsRail();return;}LibraryWindows.Show(this,store,Space.Id,section,url=>OpenUrl(url));DrawShortcuts();}
+    private void OpenSettings(){if(ExcludesPublicIntegrations)return;LibraryWindows.Settings(this,store,settings,Space,ProfileChanged);}
 }

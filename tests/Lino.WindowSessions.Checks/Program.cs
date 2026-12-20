@@ -107,5 +107,33 @@ try {
             held.Tabs[0].Title=="Held original" && reopened.GetHistory(heldId).Count==1,
             "closing and restarting ordinary windows preserves held Space tabs, metadata, history, and the original durable selection");
     }
+    var ownerModel=new BrowserSession();
+    var ownedSpace=new SpaceState { Name="Synthetic managed owner",Preferences={ [ManagedSpaceIntent.Preference]="held-for-owner" }};
+    var ownedFirst=new TabState { Title="First" };
+    var ownedSecond=new TabState { Title="Second" };
+    ownedSpace.Tabs.AddRange([ownedFirst,ownedSecond]);
+    ownedSpace.SelectedTabId=ownedFirst.Id;
+    var adjacentSpace=new SpaceState { Name="Unrelated",Tabs={ new TabState() }};
+    ownerModel.Spaces.AddRange([ownedSpace,adjacentSpace]);
+    ownerModel.SelectedSpaceId=ownedSpace.Id;
+    var owners=new WindowSessions(ownerModel);
+    var managed=owners.Open();var ordinaryPeer=owners.Open();
+    Check(owners.TryOwnHeldSpace(managed,ownedSpace.Id) && !owners.TryOwnHeldSpace(ordinaryPeer,ownedSpace.Id),
+        "only one cursor may own the exact held Space, without granting renderer admission by itself");
+    owners.Focus(managed);
+    owners.Select(managed,ownedSpace.Id,ownedSecond.Id);
+    owners.Select(managed,adjacentSpace.Id,adjacentSpace.Tabs[0].Id);
+    Check(managed.SpaceId==ownedSpace.Id && ownedSpace.SelectedTabId==ownedSecond.Id &&
+        adjacentSpace.SelectedTabId==null && owners.CanWrite(managed,ownedSecond.Id) &&
+        !owners.CanWrite(managed,adjacentSpace.Tabs[0].Id),
+        "managed owner may project and write only its exact held Space");
+    owners.Focus(ordinaryPeer);
+    owners.Select(ordinaryPeer,ownedSpace.Id,ownedFirst.Id);
+    Check(!owners.CanWrite(ordinaryPeer,ownedFirst.Id) && ownedSpace.SelectedTabId==ownedSecond.Id,
+        "an ordinary cursor cannot replace a live managed owner's saved selection or gain its writer");
+    owners.Close(managed);
+    Check(!owners.OwnsHeldSpace(managed,ownedSpace.Id) &&
+        !owners.CanWrite(ordinaryPeer,ownedFirst.Id) && ownedSpace.SelectedTabId==ownedSecond.Id,
+        "closing the owner releases in-memory ownership and leaves the ordinary Space held");
     Console.WriteLine($"{tested} window session checks passed.");
 } finally{Directory.Delete(root,true);}
