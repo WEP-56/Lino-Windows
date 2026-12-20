@@ -1,5 +1,4 @@
 using System.Buffers.Binary;
-using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
@@ -10,7 +9,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using Lino.Core.Privacy;
 using Lino.Windows.Engine;
-using Microsoft.Win32.SafeHandles;
+using Lino.Windows.Privacy;
 
 namespace Lino.Engine.WindowsSmoke;
 
@@ -23,7 +22,7 @@ internal static class SingBoxLiveFixture
     private const string Space="sing-box-disposable";
     private const string Tab="sing-box-probe";
     private const string BlockedTab="sing-box-reject";
-    private const int TableOwnerPidListener=3, TableOwnerPidAll=5, TcpEstablished=5, Inet4=2;
+    private const int TableOwnerPidListener=3, Inet4=2;
     private const uint InsufficientBuffer=122;
     private static readonly TimeSpan StartTimeout=TimeSpan.FromSeconds(12);
 
@@ -76,7 +75,7 @@ internal static class SingBoxLiveFixture
             using(var input=new MemoryStream(configBytes,writable:false))
                 profile=SingBoxListenerImport.Read(input,[]).Profiles.Single(p=>new Uri(p.Endpoint).Port==proxyPort);
 
-            using var job=CreateKillOnCloseJob();
+            using var job=OwnedProcessJob.Create();
             var start=new ProcessStartInfo(exe){WorkingDirectory=directory.FullName,UseShellExecute=false,
                 CreateNoWindow=true,RedirectStandardError=true,RedirectStandardOutput=true,RedirectStandardInput=true,
                 StandardInputEncoding=new System.Text.UTF8Encoding(false)};
@@ -88,9 +87,7 @@ internal static class SingBoxLiveFixture
             bool enrolled=false, routingProven=false;
             try
             {
-                if(!AssignProcessToJobObject(job,child.SafeHandle))
-                    throw new Win32Exception(Marshal.GetLastWin32Error(),
-                        "Could not assign the pinned fixture child to its Windows Job before providing config; this runner may restrict nested Jobs.");
+                job.EnrollChild(child);
                 enrolled=true;
                 using(var inputTimeout=new CancellationTokenSource(StartTimeout))
                     await child.StandardInput.BaseStream.WriteAsync(configBytes.AsMemory(),inputTimeout.Token);
@@ -163,52 +160,6 @@ internal static class SingBoxLiveFixture
         }
         finally { await DeleteFixtureAsync(directory); }
     }
-
-    private static SafeFileHandle CreateKillOnCloseJob()
-    {
-        var job=CreateJobObjectW(IntPtr.Zero,null);
-        if(job.IsInvalid)
-        {
-            int error=Marshal.GetLastWin32Error();
-            job.Dispose();
-            throw new Win32Exception(error,"Could not create the owned fixture Job.");
-        }
-        var limits=new JobExtendedLimits { Basic=new JobBasicLimits { Flags=0x2000 } }; // KILL_ON_JOB_CLOSE
-        if(SetInformationJobObject(job,9,ref limits,(uint)Marshal.SizeOf<JobExtendedLimits>())) return job;
-        int setError=Marshal.GetLastWin32Error();
-        job.Dispose();
-        throw new Win32Exception(setError,"Could not configure kill-on-close for the owned fixture Job.");
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct JobBasicLimits
-    {
-        public long ProcessTime, JobTime;
-        public uint Flags;
-        public nuint MinimumWorkingSet, MaximumWorkingSet;
-        public uint ActiveProcessLimit;
-        public nuint Affinity;
-        public uint PriorityClass, SchedulingClass;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct JobExtendedLimits
-    {
-        public JobBasicLimits Basic;
-        public ulong ReadOperations, WriteOperations, OtherOperations, ReadBytes, WriteBytes, OtherBytes;
-        public nuint ProcessMemory, JobMemory, PeakProcessMemory, PeakJobMemory;
-    }
-
-    [DllImport("kernel32.dll",ExactSpelling=true,CharSet=CharSet.Unicode,SetLastError=true)]
-    private static extern SafeFileHandle CreateJobObjectW(IntPtr attributes,string? name);
-
-    [DllImport("kernel32.dll",ExactSpelling=true,SetLastError=true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool SetInformationJobObject(SafeFileHandle job,int infoClass,ref JobExtendedLimits limits,uint length);
-
-    [DllImport("kernel32.dll",ExactSpelling=true,SetLastError=true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool AssignProcessToJobObject(SafeFileHandle job,SafeProcessHandle process);
 
     private static async Task DeleteFixtureAsync(DirectoryInfo directory)
     {
@@ -288,40 +239,34 @@ internal static class SingBoxLiveFixture
         // TIME_WAIT on the guard listener before the deliberate rebind.
         if(probe.IsEmpty) client.LingerState=new LingerOption(true,0);
         await client.ConnectAsync(new IPEndPoint(IPAddress.Loopback,port),cancellationToken);
-        int clientPort=((IPEndPoint)client.LocalEndPoint!).Port;
         int? owner;
         // Observe the connected peer's tuple, even when the expected process
         // is dead, so the negative control cannot pass without actual reuse.
-        while((owner=LoopbackOwner(TableOwnerPidAll,port,clientPort)) is null)
+        while((owner=LoopbackTcpOwner.TryGetPeerProcessId(client)) is null)
             await Task.Delay(25,cancellationToken);
         if(owner.Value!=expected.Id || expected.HasExited) return (false,owner.Value);
         if(!probe.IsEmpty) await client.SendAsync(probe,SocketFlags.None,cancellationToken);
         return (true,owner.Value);
     }
 
-    private static bool OwnsListener(int port,int pid) => LoopbackOwner(TableOwnerPidListener,port)==pid;
-
-    private static int? LoopbackOwner(int tableClass,int port,int? peerPort=null)
+    private static bool OwnsListener(int port,int pid)
     {
         uint size=0;
-        if(GetExtendedTcpTable(IntPtr.Zero,ref size,false,Inet4,tableClass,0)!=InsufficientBuffer ||
-            size<4 || size>4*1024*1024) return null;
+        if(GetExtendedTcpTable(IntPtr.Zero,ref size,false,Inet4,TableOwnerPidListener,0)!=InsufficientBuffer ||
+            size<4 || size>4*1024*1024) return false;
         var table=Marshal.AllocHGlobal((int)size);
         try
         {
-            if(GetExtendedTcpTable(table,ref size,false,Inet4,tableClass,0)!=0)return null;
+            if(GetExtendedTcpTable(table,ref size,false,Inet4,TableOwnerPidListener,0)!=0)return false;
             // MIB_TCPTABLE_OWNER_PID contains a count and 24-byte IPv4 rows.
             int rows=Marshal.ReadInt32(table);
-            if(rows<0 || rows>(size-4)/24) return null;
+            if(rows<0 || rows>(size-4)/24) return false;
             for(int row=4,i=0;i<rows;i++,row+=24)
                 if(Marshal.ReadInt32(table,row+4)==0x0100007f &&
                    BinaryPrimitives.ReverseEndianness((ushort)Marshal.ReadInt32(table,row+8))==port &&
-                   (peerPort is null ||
-                    (Marshal.ReadInt32(table,row)==TcpEstablished &&
-                     Marshal.ReadInt32(table,row+12)==0x0100007f &&
-                     BinaryPrimitives.ReverseEndianness((ushort)Marshal.ReadInt32(table,row+16))==peerPort.Value)))
-                    return Marshal.ReadInt32(table,row+20);
-            return null;
+                   Marshal.ReadInt32(table,row+20)==pid)
+                    return true;
+            return false;
         }
         finally { Marshal.FreeHGlobal(table); }
     }

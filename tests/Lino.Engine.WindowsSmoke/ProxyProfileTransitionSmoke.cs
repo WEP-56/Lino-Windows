@@ -36,32 +36,20 @@ internal static class ProxyProfileTransitionSmoke
         if (oldPid == 0 || oldPid != first.Core.BrowserProcessId || !SameFolder(folder,first.Core.Environment.UserDataFolder))
             throw new InvalidOperationException("The two HWNDs did not share one browser process and user-data folder.");
 
-        var exited = new TaskCompletionSource<CoreWebView2BrowserProcessExitedEventArgs>(
-            TaskCreationOptions.RunContinuationsAsynchronously);
-        // Subscribe before either controller closes, with its exact process ID.
-        void BrowserExited(object? sender,CoreWebView2BrowserProcessExitedEventArgs e)
-        {
-            if (e.BrowserProcessId == oldPid) exited.TrySetResult(e);
-        }
-        environment.BrowserProcessExited += BrowserExited;
-        try
+        using (var departure = new BrowserProcessExitWatch(environment,oldPid))
         {
             first.Dispose();
             string remaining = Url("space-probe","remaining");
             await peer.Probe("remaining",remaining,"Old route:storage:cookie",deadline);
-            if (exited.Task.IsCompleted || oldPid != peer.Core.BrowserProcessId || !routeA.Received(remaining) || routeB.Received(remaining))
+            if (departure.HasExited || oldPid != peer.Core.BrowserProcessId || !routeA.Received(remaining) || routeB.Received(remaining))
                 throw new InvalidOperationException("Closing the first HWND unexpectedly retired the shared browser process.");
             peer.Dispose();
-            CoreWebView2BrowserProcessExitedEventArgs departure;
-            try { departure = await exited.Task.WaitAsync(deadline); }
+            try { await departure.WaitForNormalExitAsync(deadline); }
             catch (OperationCanceledException e) when (deadline.IsCancellationRequested)
             {
                 throw new TimeoutException($"Never observed normal retirement of old WebView2 PID {oldPid}.",e);
             }
-            if (departure.BrowserProcessExitKind != CoreWebView2BrowserProcessExitKind.Normal)
-                throw new InvalidOperationException("The shared browser process did not exit normally.");
         }
-        finally { environment.BrowserProcessExited -= BrowserExited; }
         Console.WriteLine("PASS both old-route HWNDs close and the exact shared WebView2 browser exits normally");
 
         using var next = new Host(root,space,routeB.Endpoint);
