@@ -60,6 +60,9 @@ jobs:
           - label: Engine and media
             project: Lino.Engine.WindowsSmoke
             option: ''
+          - label: Chrome and theme
+            project: Lino.Chrome.WindowsSmoke
+            option: ''
           - label: Agent foreground approval
             project: Lino.Chrome.WindowsSmoke
             option: --agent-find

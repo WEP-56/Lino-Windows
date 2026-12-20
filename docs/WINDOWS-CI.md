@@ -15,6 +15,10 @@ evidence for the capabilities below, not a full upstream parity certification.
 | Privacy | Selected Space/site camera and mic permission inspection and reset; exact-host cookie deletion with other sites and Spaces preserved. | Arbitrary scriptlets, cross-platform password store equivalence, or extra permissions the app does not expose. |
 | Media | Real engine playback on loopback, background media appearance, existing controls, and source mute independent of volume. | GPU/DRM/site compatibility, system Picture-in-Picture, previous/next for arbitrary sites, or physical Windows 11 visuals. |
 
+The Chrome and theme row runs the existing no-argument fixture against a
+disposable WPF window: theme changes, floating chrome, menus and caption
+hit-testing. It is not a screenshot review or proof of the Windows Snap flyout.
+
 The same workflow runs offline Launcher checks for layout and local history
 ranking. These are not visual, keyboard or live-provider acceptance tests.
 
