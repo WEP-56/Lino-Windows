@@ -35,3 +35,15 @@ on the unstyled page and keep the site's CSS on the styled page. Start a new
 Lino process with Windows Contrast themes enabled to verify that the browser
 default is selected there. This decision is held for the process lifetime so
 windows sharing a profile cannot request conflicting environment options.
+
+## Actual sing-box (disposable Windows runner only)
+
+Run `pwsh ./scripts/check-sing-box-windows.ps1 -DisposableRunner` on a fresh
+interactive Windows x64 machine with Evergreen WebView2. The fixture verifies
+the official immutable sing-box 1.14.7 release asset, expands only the
+required executable and DLL, and runs its own loopback-only temporary config.
+It checks PID/port ownership, tests a real WebView2 tab using Lino's imported
+listener, confirms a non-fixture destination is rejected, and tears down its
+process. No binary, user profile, subscriptions, credentials, system proxy
+changes or TUN are involved. This tests actual sing-box interoperability,
+not in-app process lifecycle.
