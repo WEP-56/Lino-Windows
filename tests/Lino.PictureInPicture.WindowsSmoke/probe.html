@@ -1,0 +1,25 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; media-src 'self'; script-src 'unsafe-inline'">
+<title>Lino synthetic native PiP fixture</title>
+<video id="clip" src="pip-probe.webm" autoplay muted loop playsinline width="320"></video>
+<button id="probe" type="button">Open native Picture in Picture</button>
+<script>
+const clip = document.getElementById('clip'), probe = document.getElementById('probe');
+const state = window.fixture = { clicks: 0, trusted: false, active: false, entered: 0, left: 0, done: '', error: '' };
+clip.addEventListener('enterpictureinpicture', e => {
+  if (e.isTrusted && e.pictureInPictureWindow.width > 0 && e.pictureInPictureWindow.height > 0) state.entered++;
+});
+clip.addEventListener('leavepictureinpicture', e => { if (e.isTrusted) state.left++; });
+probe.addEventListener('click', async event => {
+  state.clicks++;
+  state.trusted = event.isTrusted;
+  state.active = navigator.userActivation.isActive;
+  if (!state.trusted || !state.active) { state.done = 'no-activation'; return; }
+  if (!document.pictureInPictureEnabled || typeof clip.requestPictureInPicture !== 'function') {
+    state.done = 'unsupported'; return;
+  }
+  try { await clip.requestPictureInPicture(); state.done = 'requested'; }
+  catch (err) { state.error = err.name; state.done = 'rejected'; }
+}, { once: true });
+</script>

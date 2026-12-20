@@ -1,0 +1,127 @@
+using System.IO;
+using System.Reflection;
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Interop;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.Wpf;
+using Lino.PasswordAutofill.WindowsSmoke;
+using Lino.ProxyAuth.WindowsSmoke;
+
+namespace Lino.PictureInPicture.WindowsSmoke;
+
+internal static class Program
+{
+    private const string Host = "lino-pip-fixture.invalid";
+    private const string Page = $"https://{Host}/probe.html";
+
+    [STAThread]
+    private static int Main()
+    {
+        if (Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT") != "github-hosted" ||
+            Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true" || !Environment.UserInteractive)
+            return Unsupported("requires the dedicated disposable hosted Windows desktop");
+
+        try { FixtureIsolation.RequireCleanOverrides(); }
+        catch (InvalidOperationException error) { return Unsupported(error.Message); }
+
+        var temp = Directory.CreateTempSubdirectory("Lino-Native-PiP-");
+        using var view = new WebView2();
+        var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        var window = new Window { Title = "Lino synthetic PiP", Width = 600, Height = 360, Content = view };
+        window.Loaded += async (_, _) =>
+        {
+            int code = 1;
+            try { await Check(window, view, temp.FullName).WaitAsync(TimeSpan.FromSeconds(52)); code = 0; }
+            catch (FixtureUnsupported error) { code = Unsupported(error.Message); }
+            catch (Exception error) { Console.Error.WriteLine(error); }
+            finally { view.Dispose(); window.Close(); app.Shutdown(code); }
+        };
+        try { return app.Run(window); }
+        finally
+        {
+            try { temp.Delete(recursive: true); }
+            catch (IOException) { Console.WriteLine("Temporary fixture profile is retiring."); }
+            catch (UnauthorizedAccessException) { Console.WriteLine("Temporary fixture profile is retiring."); }
+        }
+    }
+
+    private static async Task Check(Window owner, WebView2 view, string temp)
+    {
+        var site = Directory.CreateDirectory(Path.Combine(temp, "site"));
+        Extract("PipPage", Path.Combine(site.FullName, "probe.html"));
+        Extract("PipClip", Path.Combine(site.FullName, "pip-probe.webm"));
+        var environment = await CoreWebView2Environment.CreateAsync(userDataFolder: Path.Combine(temp, "profile"));
+        await view.EnsureCoreWebView2Async(environment);
+        var core = view.CoreWebView2;
+        core.SetVirtualHostNameToFolderMapping(Host, site.FullName, CoreWebView2HostResourceAccessKind.Deny);
+        core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All);
+        core.WebResourceRequested += (_, e) =>
+        {
+            if (e.Request.Uri != Page && e.Request.Uri != $"https://{Host}/pip-probe.webm")
+                e.Response = environment.CreateWebResourceResponse(null, 403, "Fixture resources only", "");
+        };
+        core.NavigationStarting += (_, e) => { if (e.Uri != Page) e.Cancel = true; };
+        core.NewWindowRequested += (_, e) => e.Handled = true;
+        var loaded = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        core.NavigationCompleted += (_, e) => loaded.TrySetResult(e.IsSuccess);
+        core.Navigate(Page);
+        if (!await loaded.Task.WaitAsync(TimeSpan.FromSeconds(15))) throw new InvalidOperationException("Synthetic video page did not load.");
+        await Until(core, "clip.readyState >= 2 && clip.videoWidth > 0");
+        if (!await Eval(core, "document.pictureInPictureEnabled && typeof clip.requestPictureInPicture === 'function'"))
+            throw new FixtureUnsupported("Evergreen WebView2 does not expose video PiP in this environment");
+
+        var hwnd = new WindowInteropHelper(owner).Handle;
+        owner.Activate();
+        view.Focus();
+        // Focus the exact test element without calling click() or creating activation.
+        if (core.Source != Page || !await Eval(core, "(probe.focus(), document.hasFocus() && document.activeElement === probe)"))
+            throw new FixtureUnsupported("could not focus the owned test button");
+        if (!await Eval(core, "!navigator.userActivation.isActive && fixture.clicks === 0"))
+            throw new FixtureUnsupported("fixture does not have a clean pre-input activation state");
+
+        OwnedDesktop.Tap(hwnd, 0x0D); // Return on the owned, already focused page button.
+        if (!await WaitFor(core, "fixture.done !== ''"))
+            throw new FixtureUnsupported("owned native input did not reach the test button");
+        if (await Eval(core, "fixture.done === 'no-activation'"))
+            throw new FixtureUnsupported("owned native input did not create trusted document activation");
+        if (await Eval(core, "fixture.done === 'unsupported' || fixture.error === 'NotSupportedError'"))
+            throw new FixtureUnsupported("the renderer reported native PiP unavailable");
+        if (!await Eval(core, "fixture.clicks === 1 && fixture.trusted && fixture.active && fixture.done === 'requested'"))
+            throw new InvalidOperationException("The trusted native request failed: " + await core.ExecuteScriptAsync("fixture.error"));
+        await Until(core, "fixture.entered === 1 && document.pictureInPictureElement === clip");
+        // Exiting PiP is documented and needs no new activation. Assert the real leave event.
+        await core.ExecuteScriptAsync("document.exitPictureInPicture()");
+        await Until(core, "fixture.left === 1 && document.pictureInPictureElement === null");
+        Console.WriteLine("PASS: trusted hosted keyboard input opened actual site video PiP and observed native exit");
+    }
+
+    private static async Task<bool> Eval(CoreWebView2 core, string expression) =>
+        JsonSerializer.Deserialize<bool>(await core.ExecuteScriptAsync(expression));
+
+    private static async Task<bool> WaitFor(CoreWebView2 core, string expression)
+    {
+        for (int attempt = 0; attempt < 50; attempt++)
+        {
+            if (await Eval(core, expression)) return true;
+            await Task.Delay(100);
+        }
+        return false;
+    }
+
+    private static async Task Until(CoreWebView2 core, string expression)
+    {
+        if (!await WaitFor(core, expression))
+            throw new InvalidOperationException("Timed out observing synthetic page condition: " + expression);
+    }
+
+    private static void Extract(string name, string path)
+    {
+        using var source = Assembly.GetExecutingAssembly().GetManifestResourceStream(name)
+            ?? throw new InvalidOperationException("Missing synthetic resource: " + name);
+        using var target = File.Open(path, FileMode.CreateNew, FileAccess.Write);
+        source.CopyTo(target);
+    }
+
+    private static int Unsupported(string reason) { Console.WriteLine("UNSUPPORTED: " + reason); return 78; }
+}
