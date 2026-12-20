@@ -18,7 +18,7 @@ namespace Lino.Windows;
 public partial class MainWindow : Window
 {
     private readonly BrowserStore store;
-    private readonly bool privateMode;
+    private readonly bool privateMode, temporarySpaceWindow;
     private readonly string? temporaryWebProfile;
     private readonly BrowserSession session;
     private readonly BrowserSettings settings;
@@ -40,9 +40,10 @@ public partial class MainWindow : Window
     internal MainWindow(BrowserProfile sharedProfile) : this(null,null,sharedProfile) { }
     private MainWindow(BrowserSettings privateDefaults,IReadOnlyDictionary<string,string>? privateSpacePreferences=null) :
         this(privateDefaults,privateSpacePreferences,null) { }
-    private MainWindow(BrowserSettings? privateDefaults,IReadOnlyDictionary<string,string>? privateSpacePreferences,BrowserProfile? sharedProfile)
+    private MainWindow(BrowserSettings? privateDefaults,IReadOnlyDictionary<string,string>? privateSpacePreferences,BrowserProfile? sharedProfile,bool temporarySpace=false)
     {
         privateMode=privateDefaults!=null;
+        temporarySpaceWindow=privateMode&&temporarySpace;
         InitializeComponent();
         Width = Math.Min(Width, SystemParameters.WorkArea.Width);
         Height = Math.Min(Height, SystemParameters.WorkArea.Height);
@@ -60,7 +61,7 @@ public partial class MainWindow : Window
         ApplyLanguage();
         if(privateMode){
             var first=session.Spaces[0];
-            first.Name=L("Private Browsing","隐私浏览");
+            first.Name=temporarySpaceWindow?L("Temporary Space","临时空间"):L("Private Browsing","隐私浏览");
             first.Icon="◉";
             if(privateSpacePreferences!=null)first.Preferences=new Dictionary<string,string>(privateSpacePreferences);
         }
@@ -201,7 +202,12 @@ public partial class MainWindow : Window
         AddressEdit.LostKeyboardFocus+=(_,_)=>EndAddressEdit();
         BindFindBar();
         DownloadsSlot.Children.Add(IconButton("Downloads",L("Downloads","下载"),()=>OpenLibrary("Downloads")));
-        AddSpaceSlot.Children.Add(IconButton("Add",L("New Space","新建空间"),()=>SpaceEditor(null)));
+        var createSpace=IconButton("Add",L("New Space","新建空间"),()=>SpaceEditor(null));
+        var spaceOptions=new ContextMenu();
+        AddMenu(spaceOptions,L("New Space","新建空间"),()=>SpaceEditor(null));
+        AddMenu(spaceOptions,L("New Temporary Space in a window","在新窗口创建临时空间"),NewTemporarySpace);
+        createSpace.ContextMenu=spaceOptions;
+        AddSpaceSlot.Children.Add(createSpace);
         AttachHomeLauncher();
         ErrorTitle.Text=L("This page couldn’t be opened","无法打开此网页");
         RetryButton.Content=L("Try again","重试"); RetryButton.Click+=(_,_)=> { ErrorBox.Visibility=Visibility.Collapsed; _=ShowActive(retry:true); };
@@ -229,6 +235,8 @@ public partial class MainWindow : Window
             Item("Add",L("New Tab","新建标签页"),OpenLauncher,"Ctrl+T");
             Item("Tab",L("New Window","新建窗口"),NewBrowserWindow,"Ctrl+N");
             Item("Lock",L("New Private Window","新建隐私窗口"),NewPrivateWindow,"Ctrl+Shift+N");
+            if(!privateMode)
+                Item("Tab",L("New Temporary Space in a window","在新窗口创建临时空间"),NewTemporarySpace);
             Item("Reload",L("Reopen closed tab","恢复关闭的标签页"),Reopen,"Ctrl+Shift+T");
             menu.Items.Add(new Separator());
             if(!privateMode)Item("History",L("History","历史记录"),()=>OpenLibrary("History"),"Ctrl+H");
@@ -359,7 +367,21 @@ public partial class MainWindow : Window
         lastActiveIndicator=active?.Id;
         Favorites.Children.Clear();Pinned.Children.Clear();TabList.Children.Clear();
         var favs=Space.Tabs.Where(t=>t.Kind==TabKind.Favorite).ToList();
-        if(privateMode){var note=new StackPanel{Margin=new Thickness(12,8,12,8)};var title=Label(L("Private Browsing","隐私浏览"),16);title.FontWeight=FontWeights.SemiBold;note.Children.Add(title);note.Children.Add(Label(L("Your activity is not being saved","你的浏览活动不会被保存"),12,"Secondary"));Favorites.Children.Add(Rounded(note,"Hover",12));}
+        if(privateMode)
+        {
+            var note = new StackPanel { Margin = new Thickness(12,8,12,8) };
+            var title = Label(Space.Name,16);
+            title.FontWeight = FontWeights.SemiBold;
+            note.Children.Add(title);
+            var hint = Label(temporarySpaceWindow
+                ? L("Closing this window discards the Space, its tabs and site data. Downloaded files remain.",
+                    "关闭窗口后将丢弃此空间、标签页和站点数据。已下载的文件会保留。")
+                : L("Your activity is not being saved","你的浏览活动不会被保存"),12,"Secondary");
+            hint.TextWrapping = TextWrapping.Wrap;
+            hint.TextTrimming = TextTrimming.None;
+            note.Children.Add(hint);
+            Favorites.Children.Add(Rounded(note,"Hover",12));
+        }
         else if(favs.Count==0) Favorites.Children.Add(DropHint(TabKind.Favorite));else{
             var tiles=new UniformGrid{Columns=Math.Min(3,favs.Count)}; foreach(var t in favs)tiles.Children.Add(TabRow(t,true));Favorites.Children.Add(tiles);
         }
@@ -419,7 +441,7 @@ public partial class MainWindow : Window
         reload.Content=Glyph(state?.IsLoading==true?"Close":"Reload");
         var info=t==null?default:LocalDetails(t);
         RefreshAddressChrome(t);
-        Title=(t==null?"Lino":info.Title+" · Lino")+(privateMode?L("  ·  Private","  ·  隐私浏览"):"");
+        Title=(t==null?"Lino":info.Title+" · Lino")+(temporarySpaceWindow?L("  ·  Temporary Space","  ·  临时空间"):privateMode?L("  ·  Private","  ·  隐私浏览"):"");
     }
     private void OnPage(TabPageState state)
     {

@@ -28,3 +28,21 @@ For default browser setup, open Lino's [Windows Default Apps page](https://learn
 
 
 **Optional system PiP capability probe (not an application feature):** On Windows, run `Lino.Engine.WindowsSmoke --pip-probe` and click the button in the loopback test page while the embedded generated VP8 color-bar video is playing. The temporary WebView2 profile reports opened, unavailable or rejected. An observed native PiP window, not a successful build or browser property alone, is the success criterion. No synthetic button activation, capture, third-party site, DRM or policy changes are used.
+
+## Space storage checks on Windows
+
+- A durable Space has a WebView2 user-data directory keyed by its identifier.
+  Tabs within that Space share its site storage; other Spaces with the same
+  origin do not share it.
+- **New Temporary Space in a window** opens an empty, private workspace using
+  the currently selected Space's network/privacy preferences. It does not copy
+  site data, tabs, library records or site passwords from the durable profile.
+  It uses a one-time WebView2 root, InPrivate controllers and an in-memory
+  catalog. Closing it discards the workspace; explicitly downloaded files
+  remain. Unlike macOS, these temporary Spaces are opened in separate windows
+  and cannot be converted in place into persistent Spaces.
+- Run `dotnet run -c Release --project tests/Lino.Engine.WindowsSmoke -- --space-isolation`
+  and `dotnet run -c Release --project tests/Lino.WindowSessions.WindowsSmoke` on
+  an interactive Windows desktop with Evergreen WebView2. The first uses a
+  synthetic owned loopback origin; the second exercises the actual Space menu
+  and checks the normal catalog after closing and reopening it.

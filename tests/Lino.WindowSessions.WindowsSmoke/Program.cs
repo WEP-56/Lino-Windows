@@ -85,6 +85,21 @@ internal static class Program
                     isolatedStore.GetHistory(isolated.Id).Count==0 && isolatedStore.GetBookmarks(isolated.Id).Count==0 && isolatedStore.GetDownloads(isolated.Id).Count==0,
                     "private window does not import stored history, bookmark or download records");
                 privateWindow.Close();privateWindow=null;
+                var addSpaceButton=((Panel)y.FindName("AddSpaceSlot")).Children.OfType<Button>().Single();
+                var createTemporary=addSpaceButton.ContextMenu!.Items.OfType<MenuItem>()
+                    .Single(e=>e.Header is "New Temporary Space in a window" or "在新窗口创建临时空间");
+                createTemporary.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+                await Dispatcher.Yield(DispatcherPriority.ContextIdle);
+                privateWindow=app.Windows.OfType<MainWindow>().Single(w=>w!=x&&w!=y);
+                var tempSession=(BrowserSession)Field(privateWindow,"session");
+                var tempSpace=tempSession.Spaces.Single();
+                var tempId=tempSpace.Id;
+                Check((bool)Field(privateWindow,"temporarySpaceWindow") && (bool)Field(privateWindow,"privateMode") &&
+                    tempSpace.Name is "Temporary Space" or "临时空间" &&
+                    tempSpace.Tabs.Count==0 && tempSpace.Preferences[AddressBar.SpaceSearchEnginePreference]=="Kagi" &&
+                    common.Spaces.Count==2 && Cursor(x).SpaceId==aId && Cursor(y).SpaceId==bId,
+                    "temporary Space menu opens a blank private workspace without changing the normal catalog");
+                privateWindow.Close();privateWindow=null;
                 Call(y,"OpenUrl","about:blank",null);
                 await Dispatcher.Yield(DispatcherPriority.ContextIdle);
                 Check(common.Spaces.Single(s=>s.Id==bId).Tabs.Count==2,"new tab enters the shared catalog once");
@@ -108,6 +123,7 @@ internal static class Program
                 var restored=reopened.LoadSession();
                 Check(restored.Spaces.Single(s=>s.Id==bId).Tabs.Count==2,"both tabs survive closing either browser window and restarting");
                 Check(restored.Spaces.Single(s=>s.Id==copy.Id).Tabs.Count==0,"duplicate remains an independent Space after restarting");
+                Check(restored.Spaces.All(s=>s.Id!=tempId),"closed temporary Space does not appear in the durable catalog after restarting");
             }
             catch(Exception e){Console.Error.WriteLine(e);rc=1;}
             finally{

@@ -39,7 +39,7 @@ public partial class MainWindow
     private void BindFrame()
     {
         CaptionMark.Data=Mark.Data;
-        CaptionLabel.Text=L("Private","隐私浏览");
+        CaptionLabel.Text=temporarySpaceWindow?L("Temporary Space","临时空间"):L("Private","隐私浏览");
         CaptionPrivateBadge.Visibility=privateMode?Visibility.Visible:Visibility.Collapsed;
         SetCaptionName(CaptionMinimizeButton,L("Minimize","最小化"));
         SetCaptionName(CaptionCloseButton,L("Close window","关闭窗口"));

@@ -18,9 +18,9 @@ static class Program
     [STAThread]
     static int Main(string[] args)
     {
-        if (args is not ([] or ["--proxy-only"] or ["--permissions-only"] or ["--pip-probe"]))
+        if (args is not ([] or ["--proxy-only"] or ["--permissions-only"] or ["--pip-probe"] or [SpaceIsolationSmoke.Switch]))
         {
-            Console.Error.WriteLine("Expected no arguments, --proxy-only, --permissions-only, or --pip-probe.");
+            Console.Error.WriteLine("Expected no arguments, --proxy-only, --permissions-only, --pip-probe, or --space-isolation.");
             return 2;
         }
         var folder = Path.Combine(Path.GetTempPath(),"Lino-Native-Smoke-"+Guid.NewGuid().ToString("N"));
@@ -34,6 +34,7 @@ static class Program
             var rc = 0;
             try {
                 if (args is ["--pip-probe"]) rc=await CheckPictureInPicture(surface,fixture);
+                else if (args is [SpaceIsolationSmoke.Switch]) await SpaceIsolationSmoke.Run(surface,fixture).WaitAsync(TimeSpan.FromSeconds(90));
                 else await Check(surface,fixture,args.FirstOrDefault()).WaitAsync(TimeSpan.FromSeconds(120));
             }
             catch (Exception ex) { Console.Error.WriteLine(ex); rc=1; }

@@ -1,0 +1,71 @@
+using System.Windows.Controls;
+using Lino.Windows.Engine;
+using Microsoft.Web.WebView2.Wpf;
+
+namespace Lino.Engine.WindowsSmoke;
+
+internal static class SpaceIsolationSmoke
+{
+    internal const string Switch = "--space-isolation";
+
+    internal static async Task Run(TabSurface surface, Fixture fixture)
+    {
+        var observed = new Dictionary<string, TabPageState>();
+        var temporary = new HashSet<string>(StringComparer.Ordinal);
+        surface.PageChanged += state => observed[state.TabId] = state;
+        surface.IsEphemeralSpace = temporary.Contains;
+
+        async Task Open(string space, string tab, string page, string title, string check)
+        {
+            var address = fixture.Url + page;
+            await surface.ShowAsync(space, tab, address);
+            await Wait(tab,address,title,check);
+        }
+        async Task Wait(string tab, string address, string title, string check)
+        {
+            var deadline = DateTime.UtcNow.AddSeconds(12);
+            while (DateTime.UtcNow < deadline)
+            {
+                if (observed.TryGetValue(tab, out var state) && !state.IsLoading)
+                {
+                    if (state.Error is not null) throw new Exception($"{check}: {state.Error}");
+                    if (state.Url == address && state.Title == title)
+                    {
+                        Console.WriteLine("PASS " + check);
+                        return;
+                    }
+                }
+                await Task.Delay(50);
+            }
+            throw new Exception($"{check}: unexpected or missing page result ({observed.GetValueOrDefault(tab)?.Title}).");
+        }
+        bool SelectedIsInPrivate() => ((Grid)surface.Content).Children.OfType<WebView2>()
+            .Single(view => view.IsVisible).CoreWebView2.Profile.IsInPrivateModeEnabled;
+
+        await Open("persistent-a","a-first","seed","seed","persistent Space A seeds owned loopback site data");
+        await Open("persistent-a","a-next","probe?normal-a","A:present","a new tab in A shares its own cookies and local storage");
+        await Open("persistent-b","b","probe?normal-b","empty:none","Space B cannot see A's data at the same origin");
+
+        string transientA = Guid.NewGuid().ToString("N");
+        string transientB = Guid.NewGuid().ToString("N");
+        temporary.Add(transientA);
+        temporary.Add(transientB);
+        await Open(transientA,"temp-a","probe?temporary-a-empty","empty:none","temporary Space A does not inherit durable data");
+        if (!SelectedIsInPrivate()) throw new Exception("Temporary Space did not request a native InPrivate controller.");
+        surface.Navigate(fixture.Url+"seed?temporary-a");
+        await Wait("temp-a",fixture.Url+"seed?temporary-a","seed","temporary Space A seeds only its own session");
+        surface.Navigate(fixture.Url+"probe?temporary-a");
+        await Wait("temp-a", fixture.Url+"probe?temporary-a", "A:present", "temporary profile owns its live session data");
+        await Open(transientB,"temp-b","probe?temporary-b","empty:none","a second temporary Space does not inherit the first");
+        if (!SelectedIsInPrivate()) throw new Exception("Second temporary Space did not request a native InPrivate controller.");
+        surface.CloseTab("temp-a");
+        surface.CloseTab("temp-b");
+
+        string fresh = Guid.NewGuid().ToString("N");
+        temporary.Add(fresh);
+        await Open(fresh,"temp-fresh","probe?temporary-fresh","empty:none","opening a fresh temporary Space does not restore closed Space data");
+        surface.CloseTab("temp-fresh");
+        await Open("persistent-a","a-final","probe?normal-final","A:present","closing temporary Spaces leaves the durable Space intact");
+        if (SelectedIsInPrivate()) throw new Exception("Durable Space was accidentally changed to InPrivate.");
+    }
+}

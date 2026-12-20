@@ -6,6 +6,16 @@ namespace Lino.Windows;
 
 public partial class MainWindow
 {
+    private void NewTemporarySpace()
+    {
+        if (privateMode) return;
+        // Keep the selected Space's network/privacy choices, not its profile,
+        // tabs, library or passwords. The fresh browser window never joins the
+        // shared persistent Space catalog.
+        var window = new MainWindow(settings, Space.Preferences, null, temporarySpace: true);
+        window.Show();
+    }
+
     private void DuplicateSpace(SpaceState source)
     {
         if (privateMode || !session.Spaces.Contains(source)) return;
