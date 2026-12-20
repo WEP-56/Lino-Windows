@@ -295,7 +295,7 @@ public partial class MainWindow : Window
             {
                 var (address,pageTitle)=LocalDetails(tab);
                 if(!privateMode&&IsWebUrl(address))
-                    Item("Star",L("Bookmark this page","将此页加入书签"),()=>{store.AddBookmark(Space.Id,address,pageTitle);DrawShortcuts();});
+                    Item("Star",L("Bookmark this page","将此页加入书签"),()=>{if(HasManagedPersistentLatch)return;store.AddBookmark(Space.Id,address,pageTitle);DrawShortcuts();});
                 Item("Search",L("Find in page","在页面中查找"),OpenFind,"Ctrl+F");
                 Item("Link",L("Copy URL","复制网址"),CopyActiveAddress,"Ctrl+Shift+C");
             }

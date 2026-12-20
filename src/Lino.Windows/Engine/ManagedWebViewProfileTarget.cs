@@ -36,6 +36,19 @@ internal sealed class ManagedWebViewProfileTarget
 
     internal string Folder { get; }
     internal bool IsPersistentFixture=>fixtureRoot is not null;
+    internal Guid FixtureSpaceId=>IsPersistentFixture ? persistentSpace : throw new InvalidOperationException("Expected a synthetic persistent target.");
+    internal string FixtureProfileRoot=>fixtureRoot is { } root && PlainDirectory(root) ? root :
+        throw new InvalidOperationException("Expected the owned synthetic fixture root.");
+    internal string FixtureDatabasePath
+    {
+        get
+        {
+            string path=Path.Combine(FixtureProfileRoot,"synthetic-browser.db");
+            if (Directory.Exists(path) || File.Exists(path) && (File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0)
+                throw new InvalidOperationException("The synthetic database path cannot be redirected.");
+            return path;
+        }
+    }
     internal bool InPrivate=>fixtureRoot is null && persistentProfile is null;
     internal bool DeleteOnRetirement=>InPrivate;
     internal string? RequiredProfileName=>persistentProfile is null?null:"Default";
@@ -110,7 +123,7 @@ internal sealed class ManagedWebViewProfileTarget
     {
         if(spaceId==Guid.Empty) throw new ArgumentException("A nonempty synthetic Space GUID is required.",nameof(spaceId));
         string root=Normalize(Directory.CreateTempSubdirectory(FixturePrefix).FullName);
-        return new ManagedWebViewProfileTarget(Path.Combine(root,spaceId.ToString("N")),root);
+        return new ManagedWebViewProfileTarget(Path.Combine(root,spaceId.ToString("N")),root,space:spaceId);
     }
 
     internal void RequireStartPath()

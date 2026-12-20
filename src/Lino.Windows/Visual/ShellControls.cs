@@ -148,13 +148,22 @@ public partial class MainWindow
         }
         WireDrop(g,t.Kind,t.Id);return g;
     }
+    // An old flyout can outlive the latch or its original tab. In a held
+    // window, only a live tab in the exact writable managed Space may mutate.
+    private bool CanActOnShellTab(TabState tab) =>
+        !HasManagedPersistentLatch || Space.Tabs.Any(candidate=>ReferenceEquals(candidate,tab)) && CanWriteWindowSpace(Space.Id);
+
     private ContextMenu TabMenu(TabState t){
         var m=new ContextMenu();
         if(audio.TryGetValue(t.Id,out var sound))AddMenu(m,sound.Muted?L("Unmute","取消静音"):L("Mute","静音"),()=>Surface.SetMuted(t.Id.ToString(),!sound.Muted));
-        if(!privateMode)AddMenu(m,t.Kind==TabKind.Pinned?L("Unpin tab","取消固定"):L("Pin tab","固定标签页"),()=>SetKind(t,t.Kind==TabKind.Pinned?TabKind.Normal:TabKind.Pinned));
-        if(!privateMode)AddMenu(m,t.Kind==TabKind.Favorite?L("Remove from favorites","移出收藏"):L("Add to favorites","加入收藏"),()=>SetKind(t,t.Kind==TabKind.Favorite?TabKind.Normal:TabKind.Favorite));
-        if(t.Kind!=TabKind.Normal&&t.SavedUrl is {} original&&original!=t.Url)AddMenu(m,L("Restore original address","恢复原始网址"),()=>{SelectTab(t);Surface.Navigate(original);});
-        if(!privateMode)AddMenu(m,L("Bookmark page","添加书签"),()=>{store.AddBookmark(Space.Id,t.Url,DisplayTitle(t));DrawShortcuts();},IsWebUrl(t.Url));AddMenu(m,L("Duplicate tab","复制标签页"),()=>OpenUrl(t.Url));
+        if(!privateMode)AddMenu(m,t.Kind==TabKind.Pinned?L("Unpin tab","取消固定"):L("Pin tab","固定标签页"),()=>{if(CanActOnShellTab(t))SetKind(t,t.Kind==TabKind.Pinned?TabKind.Normal:TabKind.Pinned);});
+        if(!privateMode)AddMenu(m,t.Kind==TabKind.Favorite?L("Remove from favorites","移出收藏"):L("Add to favorites","加入收藏"),()=>{if(CanActOnShellTab(t))SetKind(t,t.Kind==TabKind.Favorite?TabKind.Normal:TabKind.Favorite);});
+        if(t.Kind!=TabKind.Normal&&t.SavedUrl is {} original&&original!=t.Url)AddMenu(m,L("Restore original address","恢复原始网址"),()=>{if(!CanActOnShellTab(t))return;SelectTab(t);Surface.Navigate(original);});
+        if(!privateMode)AddMenu(m,L("Bookmark page","添加书签"),()=>{
+            if(!CanActOnShellTab(t))return;
+            store.AddBookmark(Space.Id,t.Url,DisplayTitle(t));DrawShortcuts();
+        },IsWebUrl(t.Url));
+        AddMenu(m,L("Duplicate tab","复制标签页"),()=>{if(CanActOnShellTab(t))OpenUrl(t.Url);});
         if(session.Spaces.Count>1){var move=new MenuItem{Header=L("Move to Space","移至空间")};foreach(var dest in session.Spaces.Where(x=>x.Id!=Space.Id)){var s=new MenuItem{Header=dest.Icon+"  "+dest.Name};s.Click+=(_,_)=>MoveTab(t,dest);move.Items.Add(s);}m.Items.Add(move);}
         m.Items.Add(new Separator());AddMenu(m,L("Close tab","关闭标签页"),()=>CloseTab(t));return m;
     }
@@ -162,18 +171,21 @@ public partial class MainWindow
         // Reusable sections are re-rendered; avoid accumulating handlers. Row elements are transient.
         if(element.AllowDrop)return;
         element.AllowDrop=true;
-        element.DragOver+=(_,e)=>{e.Effects=e.Data.GetDataPresent(DragFormat)&&e.Data.GetData(DragFormat) is string?DragDropEffects.Move:DragDropEffects.None;e.Handled=true;};
+        bool CanDropHere() => !HasManagedPersistentLatch || CanWriteWindowSpace(Space.Id) &&
+            (before is not { } target || Space.Tabs.Any(tab=>tab.Id==target));
+        element.DragOver+=(_,e)=>{e.Effects=CanDropHere()&&e.Data.GetDataPresent(DragFormat)&&e.Data.GetData(DragFormat) is string?DragDropEffects.Move:DragDropEffects.None;e.Handled=true;};
         element.Drop+=(_,e)=>{
+            if(!CanDropHere()){e.Effects=DragDropEffects.None;e.Handled=true;return;}
             if(e.Data.GetData(DragFormat) is not string raw||!Guid.TryParse(raw,out var id)||Space.Tabs.FirstOrDefault(x=>x.Id==id) is not {} t)return;
             e.Handled=true; if(before==id)return;t.Kind=kind;t.SavedUrl=kind==TabKind.Normal?null:t.SavedUrl??t.Url;Space.Tabs.Remove(t);int index=before.HasValue?Space.Tabs.FindIndex(x=>x.Id==before.Value):0;Space.Tabs.Insert(Math.Max(0,index),t);ProfileChanged();
         };
     }
     private void DrawShortcuts(){
         if(Active!=null)return;
-        ShortcutTiles.Children.Clear();if(privateMode)return;
+        ShortcutTiles.Children.Clear();if(ExcludesPublicIntegrations)return;
         foreach(var entry in settings.HomeShortcuts){
             var tile=Shortcut("Globe",entry.Title,()=>OpenUrl(entry.Url));
-            var m=new ContextMenu();AddMenu(m,L("Remove shortcut","移除快捷方式"),()=>{settings.HomeShortcuts.Remove(entry);SaveSettings();});tile.ContextMenu=m;tile.ToolTip=entry.Url;ShortcutTiles.Children.Add(tile);
+            var m=new ContextMenu();AddMenu(m,L("Remove shortcut","移除快捷方式"),()=>{if(HasManagedPersistentLatch)return;settings.HomeShortcuts.Remove(entry);SaveSettings();});tile.ContextMenu=m;tile.ToolTip=entry.Url;ShortcutTiles.Children.Add(tile);
         }
         ShortcutTiles.Children.Add(Shortcut("Add",L("Add Shortcut","添加快捷方式"),AddShortcut));
     }
@@ -190,13 +202,14 @@ public partial class MainWindow
     }
 
     private void AddShortcut(){
+        if(HasManagedPersistentLatch)return;
         var result=EditFields(L("Add Shortcut","添加快捷方式"),(L("Name","名称"),""),(L("Website address","网站地址"),""));
-        if(result==null)return;
+        if(result==null||HasManagedPersistentLatch)return;
         var u=AddressBar.Resolve(result[1]);if(u==null||!Uri.TryCreate(result[1].Contains("://")?result[1]:"https://"+result[1],UriKind.Absolute,out var link)||link.Scheme is not ("http" or "https")||string.IsNullOrWhiteSpace(link.Host)||link.UserInfo.Length!=0||link!=u){LinoContentDialog.Notice(this,L("Invalid shortcut address","快捷方式地址无效"),L("Enter an HTTP or HTTPS address.","请输入 HTTP 或 HTTPS 地址。"));return;}
         settings.HomeShortcuts.Add(new HomeShortcut{Url=link.AbsoluteUri,Title=string.IsNullOrWhiteSpace(result[0])?link.Host:result[0].Trim()});SaveSettings();
     }
     private void SpaceEditor(SpaceState? s){
-        if(SpaceEditDialog.Show(this,s) is not {} value)return;
+        if(HasManagedPersistentLatch || SpaceEditDialog.Show(this,s) is not {} value || HasManagedPersistentLatch)return;
         bool create=s==null; s??=new SpaceState{Id=Guid.NewGuid()};
         s.Name=value.Name;s.Icon=value.Icon;
         if(create){session.Spaces.Add(s);store.SaveSession(session);}

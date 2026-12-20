@@ -154,6 +154,7 @@ internal static class SingBoxLiveFixture
             await ManagedConfigRouteSmoke.RunPinnedLaunchAsync(archivePath);
             await ManagedTemporarySpaceWindowSmoke.RunAsync(archivePath);
             await ManagedPersistentProfileSmoke.RunAsync(archivePath,origin);
+            await ManagedPersistentProfileSmoke.RunMainWindowAsync(archivePath,origin,System.Windows.Window.GetWindow(surface) ?? throw new InvalidOperationException("No owned fixture host."));
             await ManagedConfigRouteSmoke.RunMutualTlsAsync(exe);
             await ManagedConfigRouteSmoke.RunHttpUpstreamAuthAsync(exe);
             await ManagedConfigRouteSmoke.RunHttpsUpstreamAuthAsync(exe);

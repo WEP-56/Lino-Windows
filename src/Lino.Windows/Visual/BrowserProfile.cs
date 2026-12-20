@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Threading;
 using Lino.Core;
 using Lino.Core.Privacy;
+using Lino.Windows.Engine;
 
 namespace Lino.Windows;
 
@@ -22,6 +23,13 @@ internal sealed class BrowserProfile : IDisposable
     internal WindowSessions Windows { get; }
     internal MainWindow? LastFocused { get; set; }
     internal event Action<MainWindow,bool>? Changed;
+
+    internal ManagedWebViewProfileTarget? ManagedStartupFixture { get; }
+
+    internal BrowserProfile(ManagedWebViewProfileTarget fixture):this(fixture.FixtureDatabasePath)
+    {
+        ManagedStartupFixture=fixture;
+    }
 
     internal BrowserProfile(string databasePath,BrowserSettings? temporarySettings=null)
     {

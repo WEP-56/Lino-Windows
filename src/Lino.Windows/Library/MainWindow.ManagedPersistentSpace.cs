@@ -23,18 +23,40 @@ public partial class MainWindow
     private bool CanWriteWindowSpace(Guid spaceId) =>
         HasManagedPersistentLatch ? CanUseManagedPersistentSpace(spaceId) : privateMode || !profile.IsManagedSpaceReserved(spaceId);
 
-    internal async Task<bool> StartHeldManagedSpaceAsync(Guid spaceId,string archivePath,CancellationToken cancellationToken)
+    internal Task<bool> StartHeldManagedSpaceAsync(Guid spaceId,string archivePath,CancellationToken cancellationToken)
     {
         VerifyAccess();
-        if (!ManagedPersistentBrowserEnabled || cancellationToken.IsCancellationRequested || !ready || privateMode ||
+        if (!ManagedPersistentBrowserEnabled || Application.Current is not App app ||
+            !ReferenceEquals(app.Profile,profile) || profile.ManagedStartupFixture!=null)
+            return Task.FromResult(false);
+        return StartHeldManagedSpaceCoreAsync(spaceId,archivePath,cancellationToken);
+    }
+
+    // Native fixture only: the exact typed allocation binds both this
+    // synthetic SQLite profile and its generated ordinary Space UDF.
+    internal Task<bool> StartHeldManagedSpaceFixtureAsync(ManagedWebViewProfileTarget fixture,string archivePath,
+        CancellationToken cancellationToken, Action assertNoUpstream)
+    {
+        VerifyAccess();
+        if (!ReferenceEquals(profile.ManagedStartupFixture,fixture) ||
+            !string.Equals(Surface.ProfileRoot,fixture.FixtureProfileRoot,StringComparison.OrdinalIgnoreCase))
+            return Task.FromResult(false);
+        return StartHeldManagedSpaceCoreAsync(fixture.FixtureSpaceId,archivePath,cancellationToken,fixture,assertNoUpstream);
+    }
+
+    private async Task<bool> StartHeldManagedSpaceCoreAsync(Guid spaceId,string archivePath,CancellationToken cancellationToken,
+        ManagedWebViewProfileTarget? fixture=null, Action? assertNoUpstream=null)
+    {
+        var application=Application.Current;
+        if (application is null || cancellationToken.IsCancellationRequested || !ready || privateMode ||
             HasManagedPersistentLatch || !settings.OnboardingComplete || Space.Id!=spaceId || Active is null ||
-            Application.Current is not App app || !ReferenceEquals(app.Profile,profile) ||
-            app.Windows.OfType<MainWindow>().Any(window=>window!=this) ||
-            app.Windows.OfType<Window>().Any(window=>window!=this && window.IsVisible) ||
+            application.Windows.OfType<MainWindow>().Any(window=>window!=this) ||
+            application.Windows.OfType<Window>().Any(window=>window!=this && window.IsVisible) ||
             profile.HasRequestedSpaceEnvironment(spaceId) || profile.HasPendingNativeSpaceWork(spaceId) ||
             !profile.IsCurrentForManagedStartup ||
-            store.ReadManagedStartupRoute(session,settings,spaceId) is null ||
-            !Surface.TryLatchManagedPersistentSpace(spaceId)) return false;
+            store.ReadManagedStartupRoute(session,settings,spaceId) is not { } route) return false;
+        if (fixture is not null && new Uri(route.Endpoint) is not { Scheme:"http",Host:"127.0.0.1" }) return false;
+        if (!Surface.TryLatchManagedPersistentSpace(spaceId)) return false;
 
         // This window never returns to ordinary browsing, even on failure.
         managedPersistentSpaceId=spaceId;
@@ -62,13 +84,16 @@ public partial class MainWindow
             await TabSurface.WaitUntilLoadedAsync(anchor,token);
             token.ThrowIfCancellationRequested();
             transferred=true;
-            managedStartup=ManagedTemporaryProxySession.StartReservedPersistentAsync(anchor,spaceId,archivePath,token);
+            managedStartup=fixture is null
+                ? ManagedTemporaryProxySession.StartReservedPersistentAsync(anchor,spaceId,archivePath,token)
+                : ManagedTemporaryProxySession.StartPersistentFixtureAsync(anchor,fixture,archivePath,route,token,assertNoUpstream!);
             scope=await managedStartup;
             token.ThrowIfCancellationRequested();
-            if (managedWindowClosed || Space.Id!=spaceId || !scope.OwnsReservedPersistentSpace(spaceId) ||
+            if (managedWindowClosed || Space.Id!=spaceId || route!=store.ReadManagedStartupRoute(session,settings,spaceId) ||
+                (fixture is null ? !scope.OwnsReservedPersistentSpace(spaceId) : !scope.OwnsPersistentFixtureTarget(fixture)) ||
                 !profile.Windows.TryOwnHeldSpace(cursor,spaceId))
                 throw new InvalidOperationException("The exact held Space is no longer available.");
-            Surface.InstallManagedPersistentSession(scope,spaceId);
+            Surface.InstallManagedPersistentSession(scope,spaceId,fixture);
             managedPersistentScope=scope;
             ShellGrid.IsEnabled=true;
             profile.Windows.Focus(cursor);

@@ -107,11 +107,14 @@ public sealed partial class TabSurface : ContentControl, IDisposable
         return true;
     }
 
-    internal void InstallManagedPersistentSession(ManagedTemporaryProxySession scope,Guid spaceId)
+    internal void InstallManagedPersistentSession(ManagedTemporaryProxySession scope,Guid spaceId,
+        ManagedWebViewProfileTarget? fixture=null)
     {
         VerifyAccess();
+        bool exact=fixture is null ? scope.OwnsReservedPersistentSpace(spaceId) :
+            fixture.FixtureSpaceId==spaceId && scope.OwnsPersistentFixtureTarget(fixture);
         if (disposed || !managedOnly || managedStopping || managedSession!=null ||
-            managedPersistentSpace!=spaceId || !scope.OwnsReservedPersistentSpace(spaceId) || !scope.CanNavigate())
+            managedPersistentSpace!=spaceId || !exact || !scope.CanNavigate())
             throw new InvalidOperationException("The exact managed persistent Space is not ready.");
         managedSession=scope;
     }

@@ -13,7 +13,7 @@ namespace Lino.Engine.WindowsSmoke;
 
 // Runs the real single managed relay against an already-seeded normal fixture
 // Space. It cannot accept a browser profile path or a network destination.
-internal static class ManagedPersistentProfileSmoke
+internal static partial class ManagedPersistentProfileSmoke
 {
     internal static async Task RunAsync(string archivePath,Fixture origin)
     {

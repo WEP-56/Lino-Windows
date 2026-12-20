@@ -238,6 +238,12 @@ internal sealed class ManagedTemporaryProxySession : IAsyncDisposable
     // Fixture checks the live reserved address, not a writable relay API.
     internal int HeldPortForFixture=>relay.Port;
 
+    internal bool OwnsPersistentFixtureTarget(ManagedWebViewProfileTarget fixture)
+    {
+        anchor.Dispatcher.VerifyAccess();
+        return fixture.IsPersistentFixture && ReferenceEquals(target,fixture);
+    }
+
     internal bool OwnsReservedPersistentSpace(Guid spaceId)
     {
         anchor.Dispatcher.VerifyAccess();
