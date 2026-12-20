@@ -3,6 +3,8 @@ using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
+using System.Net.Security;
+using System.Security.Authentication;
 
 namespace Lino.Windows.Privacy;
 
@@ -15,6 +17,7 @@ internal sealed class OwnedLoopbackRelay : IAsyncDisposable
     private readonly int backendPort;
     private readonly Func<int,bool> authorize;
     private readonly Func<int,Func<int?>,CancellationToken,Task>? observeDeniedPeer;
+    private readonly Func<SslClientAuthenticationOptions>? backendTlsOptions;
     private readonly CancellationTokenSource accepting=new(), forwarding=new();
     private readonly object lifecycle=new();
     private readonly Task[] workers;
@@ -26,9 +29,12 @@ internal sealed class OwnedLoopbackRelay : IAsyncDisposable
 
     // Caller retains the live Process until disposal completes. Authorization
     // is a fast synchronous check of the observed PID (no blocking I/O).
-    // Diagnostic fixture only: the rejected socket is never exposed for I/O.
+    // The rejected peer observer never obtains I/O. A TLS options factory
+    // supplies fresh options and strict server validation for each backend link;
+    // null is for independent plain loopback fixtures.
     internal OwnedLoopbackRelay(Process expectedChild,int backendPort,Func<int,bool> authorizeFrontPeer,
-        Func<int,Func<int?>,CancellationToken,Task>? observeDeniedPeer=null)
+        Func<int,Func<int?>,CancellationToken,Task>? observeDeniedPeer=null,
+        Func<SslClientAuthenticationOptions>? backendTlsOptions=null)
     {
         ArgumentNullException.ThrowIfNull(expectedChild);
         ArgumentNullException.ThrowIfNull(authorizeFrontPeer);
@@ -41,6 +47,7 @@ internal sealed class OwnedLoopbackRelay : IAsyncDisposable
         this.backendPort=backendPort;
         authorize=authorizeFrontPeer;
         this.observeDeniedPeer=observeDeniedPeer;
+        this.backendTlsOptions=backendTlsOptions;
         listener=new Socket(AddressFamily.InterNetwork,SocketType.Stream,ProtocolType.Tcp);
         try
         {
@@ -101,7 +108,7 @@ internal sealed class OwnedLoopbackRelay : IAsyncDisposable
                 if (forwarding.IsCancellationRequested) continue;
                 try { await ForwardAsync(front,forwarding.Token).ConfigureAwait(false); }
                 catch (Exception ex) when (ex is IOException or SocketException or InvalidOperationException or
-                    OperationCanceledException or TimeoutException or Win32Exception)
+                    OperationCanceledException or TimeoutException or Win32Exception or AuthenticationException)
                 {
                     // Reject/retire this link without logging request data.
                 }
@@ -150,10 +157,14 @@ internal sealed class OwnedLoopbackRelay : IAsyncDisposable
         stop.ThrowIfCancellationRequested();
         using var inbound=new NetworkStream(front,ownsSocket:false);
         using var outbound=new NetworkStream(backend,ownsSocket:false);
+        // TLS wraps this exact, already owner-verified socket; no TLS or
+        // payload goes to an alternate destination on authentication failure.
+        using var secured=backendTlsOptions is null ? null : await AuthenticateBackendAsync(outbound,stop).ConfigureAwait(false);
+        stop.ThrowIfCancellationRequested();
+        Stream destination=secured is null ? outbound : secured;
 
-        // Neither side is read before both ownership/authorization gates pass.
-        var request=CopyAsync(inbound,outbound,backend,stop);
-        var response=CopyAsync(outbound,inbound,front,stop);
+        var request=CopyAsync(inbound,destination,backend,secured,stop);
+        var response=CopyAsync(destination,inbound,front,null,stop);
         var first=await Task.WhenAny(request,response).ConfigureAwait(false);
         if (!first.IsCompletedSuccessfully)
         {
@@ -163,9 +174,33 @@ internal sealed class OwnedLoopbackRelay : IAsyncDisposable
         await Task.WhenAll(request,response).ConfigureAwait(false);
     }
 
-    private static async Task CopyAsync(Stream from,Stream to,Socket destination,CancellationToken stop)
+    private async Task<SslStream> AuthenticateBackendAsync(NetworkStream exactSocket,CancellationToken stop)
+    {
+        using var deadline=CancellationTokenSource.CreateLinkedTokenSource(stop);
+        deadline.CancelAfter(TimeSpan.FromSeconds(2));
+        var options=backendTlsOptions!() ?? throw new AuthenticationException("No managed backend TLS options.");
+        var secured=new SslStream(exactSocket,leaveInnerStreamOpen:true);
+        try
+        {
+            await secured.AuthenticateAsClientAsync(options,deadline.Token).ConfigureAwait(false);
+            deadline.Token.ThrowIfCancellationRequested();
+            if(!secured.IsAuthenticated || !secured.IsEncrypted || !secured.IsMutuallyAuthenticated)
+                throw new AuthenticationException("The managed backend did not complete mutual TLS.");
+            return secured;
+        }
+        catch {secured.Dispose();throw;}
+    }
+
+    private static async Task CopyAsync(Stream from,Stream to,Socket destination,SslStream? tls,CancellationToken stop)
     {
         await from.CopyToAsync(to,16*1024,stop).ConfigureAwait(false);
+        if(tls is not null)
+        {
+            // TLS EOF is close_notify, not a raw TCP send shutdown. A
+            // failed or stalled close ends both links in the caller.
+            await tls.ShutdownAsync().WaitAsync(TimeSpan.FromSeconds(2),stop).ConfigureAwait(false);
+            return;
+        }
         try { destination.Shutdown(SocketShutdown.Send); } // Let the opposite direction drain.
         catch (SocketException) { }
         catch (ObjectDisposedException) { }

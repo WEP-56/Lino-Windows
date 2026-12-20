@@ -1,8 +1,12 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
+using System.Net.Security;
+using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
+using System.Security.Authentication;
+using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
 using Lino.Core.Privacy;
@@ -18,6 +22,7 @@ internal sealed class PinnedSingBoxChild : IAsyncDisposable
     private readonly string _directory;
     private SafeFileHandle? _directoryLease;
     private PinnedSingBoxFileLease? _files;
+    private BackendTlsMaterial? _tls;
     private OwnedProcessJob? _job;
     private Process? _process;
     private Task? _drain;
@@ -34,7 +39,7 @@ internal sealed class PinnedSingBoxChild : IAsyncDisposable
         if (!OperatingSystem.IsWindows() || RuntimeInformation.ProcessArchitecture != Architecture.X64)
             throw new PlatformNotSupportedException("The pinned sing-box release requires Windows x64.");
         token.ThrowIfCancellationRequested();
-        byte[] config=ManagedSingBoxConfig.BuildForTemporaryBrowser(profile,ingressPort);
+        byte[]? config=null;
         var child=new PinnedSingBoxChild(CreatePrivateDirectory());
         try
         {
@@ -42,6 +47,8 @@ internal sealed class PinnedSingBoxChild : IAsyncDisposable
             child._directoryLease=LeaseDirectory(directory.FullName);
             string executable=PinnedSingBoxRelease.VerifyAndExtract(archivePath,directory);
             child._files=PinnedSingBoxFileLease.Acquire(archivePath,directory);
+            token.ThrowIfCancellationRequested();
+            child._tls=BackendTlsMaterial.Create(profile,ingressPort,out config);
             token.ThrowIfCancellationRequested();
 
             var start=new ProcessStartInfo(executable)
@@ -68,7 +75,8 @@ internal sealed class PinnedSingBoxChild : IAsyncDisposable
                 process.StandardError.BaseStream.CopyToAsync(Stream.Null));
             child._job.EnrollChild(process);
             child._enrolled=true;
-            await process.StandardInput.BaseStream.WriteAsync(config.AsMemory(),token).ConfigureAwait(false);
+            try {await process.StandardInput.BaseStream.WriteAsync(config.AsMemory(),token).ConfigureAwait(false);}
+            finally {CryptographicOperations.ZeroMemory(config);}
             process.StandardInput.Close();
             return child;
         }
@@ -78,6 +86,39 @@ internal sealed class PinnedSingBoxChild : IAsyncDisposable
             catch(Exception cleanupError) { throw new AggregateException(startError,cleanupError); }
             throw;
         }
+        finally {if(config is not null) CryptographicOperations.ZeroMemory(config);}
+    }
+
+    internal SslClientAuthenticationOptions CreateBackendTlsOptions() =>
+        (_tls??throw new ObjectDisposedException(nameof(PinnedSingBoxChild))).CreateClientOptions();
+
+    // The caller must have verified the peer PID using OwnedLoopbackConnection.
+    // This method consumes the supplied socket, on both success and failure.
+    internal async Task<SslStream> OpenAuthenticatedBackendAsync(Socket ownedSocket,CancellationToken token)
+    {
+        SslStream? tls=null;
+        NetworkStream? network=null;
+        try
+        {
+            network=new NetworkStream(ownedSocket,ownsSocket:true);
+            tls=new SslStream(network,leaveInnerStreamOpen:false);
+            await tls.AuthenticateAsClientAsync(CreateBackendTlsOptions(),token).ConfigureAwait(false);
+            if(!tls.IsAuthenticated || !tls.IsEncrypted || !tls.IsMutuallyAuthenticated)
+                throw new AuthenticationException("The managed backend did not establish mutually authenticated TLS.");
+            return tls;
+        }
+        catch
+        {
+            if(tls is not null) tls.Dispose();
+            else if(network is not null) network.Dispose();
+            else ownedSocket.Dispose();
+            throw;
+        }
+    }
+
+    internal async Task VerifyBackendTlsAsync(Socket ownedSocket,CancellationToken token)
+    {
+        using var verified=await OpenAuthenticatedBackendAsync(ownedSocket,token).ConfigureAwait(false);
     }
 
     // Denied-frontend quarantine: stop the Job without disposing the process
@@ -110,6 +151,7 @@ internal sealed class PinnedSingBoxChild : IAsyncDisposable
         finally
         {
             _process?.Dispose();
+            _tls?.Dispose();
             _files?.Dispose();
             _directoryLease?.Dispose();
             await DeletePrivateDirectoryAsync(_directory).ConfigureAwait(false);

@@ -66,7 +66,7 @@ internal static class WebViewPinnedUtilitySmoke
         {
             window.Show();
             session=await ManagedTemporaryProxySession.StartAsync(anchor,folder,archivePath,profile,token,
-                AssertNoUpstream,ObserveForeign);
+                AssertNoUpstream,ObserveForeign,CheckBackendRequiresTlsAsync);
 
             AssertNoUpstream();
             var core=await session.AttachAsync(view,token);
@@ -151,6 +151,25 @@ internal static class WebViewPinnedUtilitySmoke
             throw new InvalidOperationException("Unexpected post-expiry upstream connection during retirement.");
         Console.WriteLine($"Rejected {Volatile.Read(ref housekeeping)} non-marker upstream request(s) in the armed marker phase.");
         Console.WriteLine("PASS same held port: unarmed Utility denied, armed foreign peer denied, exact pinned Utility returned owned marker; expired denied; normal retirement");
+
+        async Task CheckBackendRequiresTlsAsync(Socket exactBackend,CancellationToken cancellationToken)
+        {
+            using var deadline=CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            deadline.CancelAfter(TimeSpan.FromSeconds(3));
+            using var stream=new NetworkStream(exactBackend,ownsSocket:false);
+            var request=System.Text.Encoding.ASCII.GetBytes(
+                $"GET {authority}{path} HTTP/1.1\r\nHost: {WebViewFrontendGateSmoke.HostName}\r\nConnection: close\r\n\r\n");
+            try
+            {
+                await stream.WriteAsync(request,deadline.Token);
+                string reply=await WebViewFrontendGateSmoke.ReadHeaderAsync(stream,deadline.Token);
+                if(!reply.StartsWith("HTTP/1.0 400 ",StringComparison.Ordinal) &&
+                   !reply.StartsWith("HTTP/1.1 400 ",StringComparison.Ordinal))
+                    throw new InvalidOperationException("The exact managed backend did not reject a plaintext peer.");
+            }
+            catch(IOException) { } // TLS peers can close/reset without an HTTP response.
+            AssertNoUpstream();
+        }
 
         void AssertNoUpstream()
         {

@@ -23,7 +23,7 @@ internal static class ManagedSingBoxConfig
         return Serialize(ingressPort,[CreateOutbound(profile,ingressPort,UpstreamTag)],UpstreamTag);
     }
 
-    internal static byte[] BuildForTemporaryBrowser(SavedProxyProfile profile,int ingressPort)
+    internal static byte[] BuildForTemporaryBrowser(SavedProxyProfile profile,int ingressPort,BackendInboundTls? tls=null)
     {
         ValidateIngressPort(ingressPort);
         // Match the request's destination, never the chosen upstream server.
@@ -37,7 +37,7 @@ internal static class ManagedSingBoxConfig
                 "172.16.0.0/12","192.168.0.0/16","::/128","::1/128","::ffff:0:0/96","fc00::/7","fe80::/10"
             ])
         ];
-        return Serialize(ingressPort,[CreateOutbound(profile,ingressPort,UpstreamTag)],UpstreamTag,blocked);
+        return Serialize(ingressPort,[CreateOutbound(profile,ingressPort,UpstreamTag)],UpstreamTag,blocked,tls);
     }
 
     internal static byte[] Build(SavedProxyProfile firstHop,SavedProxyProfile secondHop,int ingressPort)
@@ -84,13 +84,22 @@ internal static class ManagedSingBoxConfig
         };
     }
 
-    private static byte[] Serialize(int ingressPort,Outbound[] outbounds,string finalTag,RejectRule[]? rules=null) =>
+    private static byte[] Serialize(int ingressPort,Outbound[] outbounds,string finalTag,RejectRule[]? rules=null,
+        BackendInboundTls? tls=null) =>
         JsonSerializer.SerializeToUtf8Bytes(new Config(
-            new Log("warn"),[new("http","browser","127.0.0.1",ingressPort)],outbounds,new(finalTag,rules)),Options);
+            new Log("warn"),[new("http","browser","127.0.0.1",ingressPort,tls)],outbounds,new(finalTag,rules)),Options);
+
+    internal sealed record BackendInboundTls(string[] Certificate,string[] Key,string[] ClientCertificate)
+    {
+        public bool Enabled=>true;
+        public string ClientAuthentication=>"require-and-verify";
+        public string MinVersion=>"1.2";
+        public string MaxVersion=>"1.2";
+    }
 
     private sealed record Config(Log Log,Inbound[] Inbounds,Outbound[] Outbounds,Route Route);
     private sealed record Log(string Level);
-    private sealed record Inbound(string Type,string Tag,string Listen,int ListenPort);
+    private sealed record Inbound(string Type,string Tag,string Listen,int ListenPort,BackendInboundTls? Tls);
     private sealed record Outbound(string Type,string Tag,string Server,int ServerPort,
         Tls? Tls=null,string? Version=null,string? Network=null,string? Detour=null);
     private sealed record Tls(bool Enabled);

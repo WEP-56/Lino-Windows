@@ -1,5 +1,8 @@
+using System.IO;
 using System.Net;
+using System.Net.Security;
 using System.Net.Sockets;
+using System.Security.Authentication;
 using Lino.Core.Privacy;
 using Lino.Windows.Engine;
 using Lino.Windows.Privacy;
@@ -32,7 +35,33 @@ internal static partial class ManagedConfigRouteSmoke
                     await Task.Delay(40,token);
                 }
             }
-            using var stream=new NetworkStream(connection,ownsSocket:true);
+            using(connection)
+            using(var network=new NetworkStream(connection,ownsSocket:false))
+            using(var anonymous=new SslStream(network,leaveInnerStreamOpen:true))
+            using(var stopAnonymous=CancellationTokenSource.CreateLinkedTokenSource(token))
+            {
+                var forwarded=upstream.AcceptTcpClientAsync(stopAnonymous.Token).AsTask();
+                try
+                {
+                    var withoutClient=child.CreateBackendTlsOptions();
+                    withoutClient.ClientCertificateContext=null;
+                    try
+                    {
+                        await anonymous.AuthenticateAsClientAsync(withoutClient,token);
+                        throw new InvalidOperationException("The launched backend accepted an anonymous TLS peer.");
+                    }
+                    catch(Exception error) when(error is AuthenticationException or IOException) { }
+                }
+                finally
+                {
+                    stopAnonymous.Cancel();
+                    if(await WasContactedAsync(forwarded,stopAnonymous.Token))
+                        throw new InvalidOperationException("An anonymous launched backend peer reached upstream.");
+                }
+            }
+
+            using var owned=await OwnedLoopbackConnection.ConnectAsync(child.Process,ingressPort,token);
+            using var stream=await child.OpenAuthenticatedBackendAsync(owned,token);
             await Task.WhenAll(
                 ProbeAsync(stream,authority,token),
                 ServeFixedUpstreamAsync(upstream,authority,token));
@@ -44,7 +73,7 @@ internal static partial class ManagedConfigRouteSmoke
                 foreach(string target in new[]{localTarget.LocalEndpoint.ToString()!,"lino-denied.localhost.:80"})
                 {
                     using var blocked=await OwnedLoopbackConnection.ConnectAsync(child.Process,ingressPort,token);
-                    using var denied=new NetworkStream(blocked,ownsSocket:false);
+                    using var denied=await child.OpenAuthenticatedBackendAsync(blocked,token);
                     await ProbeDeniedAsync(denied,target,token);
                 }
             }
@@ -58,7 +87,7 @@ internal static partial class ManagedConfigRouteSmoke
             }
             if (child.Process.HasExited) throw new InvalidOperationException("The private pinned child stopped before Job disposal.");
         }
-        Console.WriteLine("PASS private pinned launch delivered the owned marker; local browser destinations got no forwarding or direct access");
+        Console.WriteLine("PASS private pinned launch rejected anonymous TLS, authenticated the owned marker, and denied local destinations");
     }
 
     private static async Task<bool> WasContactedAsync(Task<TcpClient> attempt,CancellationToken cancellation)

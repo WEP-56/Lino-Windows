@@ -41,7 +41,7 @@ internal sealed class ManagedTemporaryProxySession : IAsyncDisposable
                     startup?.ObserveDeniedPeer(pid,recheck,inspection);
                     observeDeniedFixture?.Invoke(pid,recheck,inspection);
                 },System.Windows.Threading.DispatcherPriority.Normal,inspection).Task.ConfigureAwait(false);
-            });
+            },backendTlsOptions:child.CreateBackendTlsOptions);
         lifetime=new ManagedWebViewRetirement(anchor.Dispatcher,relay,child);
     }
 
@@ -53,7 +53,8 @@ internal sealed class ManagedTemporaryProxySession : IAsyncDisposable
     // no transferable grant, payload or browser/controller replacement API.
     internal static async Task<ManagedTemporaryProxySession> StartAsync(WebView2 anchor,string freshFolder,
         string archivePath,SavedProxyProfile selected,CancellationToken caller,
-        Action? assertNoUpstreamFixture=null,Action<int,Func<int?>,CancellationToken>? observeDeniedFixture=null)
+        Action? assertNoUpstreamFixture=null,Action<int,Func<int?>,CancellationToken>? observeDeniedFixture=null,
+        Func<Socket,CancellationToken,Task>? assertBackendRejectsPlainFixture=null)
     {
         anchor.Dispatcher.VerifyAccess();
         PinnedSingBoxChild? child=null;
@@ -80,7 +81,12 @@ internal sealed class ManagedTemporaryProxySession : IAsyncDisposable
             deadline.CancelAfter(TimeSpan.FromSeconds(35));
             var token=deadline.Token;
             child=await Task.Run(()=>PinnedSingBoxChild.StartAsync(archivePath,profile,port,token),token);
-            await WaitForOwnedIngressAsync(child.Process,port,token);
+            await WaitForOwnedIngressAsync(child,port,token);
+            if(assertBackendRejectsPlainFixture is not null)
+            {
+                using var rejected=await OwnedLoopbackConnection.ConnectAsync(child.Process,port,token);
+                await assertBackendRejectsPlainFixture(rejected,token);
+            }
             token.ThrowIfCancellationRequested();
             session=new ManagedTemporaryProxySession(anchor,folder,child,port,observeDeniedFixture);
             session.lifetime.OwnController(anchor);
@@ -249,20 +255,22 @@ internal sealed class ManagedTemporaryProxySession : IAsyncDisposable
         return options;
     }
 
-    private static async Task WaitForOwnedIngressAsync(Process process,int port,CancellationToken token)
+    private static async Task WaitForOwnedIngressAsync(PinnedSingBoxChild child,int port,CancellationToken token)
     {
+        Socket owned;
         for(;;)
         {
             token.ThrowIfCancellationRequested();
             try
             {
-                using var owned=await OwnedLoopbackConnection.ConnectAsync(process,port,token);
-                owned.LingerState=new LingerOption(true,0); // No payload/backend request.
-                return;
+                owned=await OwnedLoopbackConnection.ConnectAsync(child.Process,port,token);
+                break;
             }
             catch(SocketException error) when(error.SocketErrorCode==SocketError.ConnectionRefused)
             {await Task.Delay(40,token);}
         }
+        // Ownership alone is not readiness, and a TLS failure is terminal.
+        using(owned) await child.VerifyBackendTlsAsync(owned,token);
     }
 
     private static string ValidateFreshFolder(string path)
