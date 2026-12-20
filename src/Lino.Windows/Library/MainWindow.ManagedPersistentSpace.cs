@@ -10,6 +10,8 @@ public partial class MainWindow
 {
     // Explicit opt-in for the held, canonical normal Space only.
     private static readonly bool ManagedPersistentBrowserEnabled=true;
+    // Independently gated until the real MainWindow V3 path passes hosted CI.
+    private static readonly bool ManagedPersistentHttpChainEnabled=false;
     private Guid? managedPersistentSpaceId;
     private bool managedPersistentControlsReady;
     private bool EffectiveSidebar => managedPersistentControlsReady || settings.ShowSidebar;
@@ -34,7 +36,7 @@ public partial class MainWindow
         if (!ManagedPersistentBrowserEnabled || Application.Current is not App app ||
             !ReferenceEquals(app.Profile,profile) || profile.ManagedStartupFixture!=null)
             return Task.FromResult(false);
-        return StartHeldManagedSpaceCoreAsync(spaceId,archivePath,cancellationToken);
+        return StartHeldManagedSpaceCoreAsync(spaceId,archivePath,cancellationToken,allowChain:ManagedPersistentHttpChainEnabled);
     }
 
     // Native fixture only: the exact typed allocation binds both this
@@ -50,17 +52,19 @@ public partial class MainWindow
     }
 
     private async Task<bool> StartHeldManagedSpaceCoreAsync(Guid spaceId,string archivePath,CancellationToken cancellationToken,
-        ManagedWebViewProfileTarget? fixture=null, Action? assertNoUpstream=null)
+        ManagedWebViewProfileTarget? fixture=null, Action? assertNoUpstream=null, bool allowChain=false)
     {
         var application=Application.Current;
+        if (allowChain && (fixture!=null || application is not App app || profile.ManagedStartupFixture!=null ||
+            !ReferenceEquals(app.Profile,profile))) return false;
         if (application is null || cancellationToken.IsCancellationRequested || !ready || privateMode ||
             HasManagedPersistentLatch || !settings.OnboardingComplete || Space.Id!=spaceId || Active is not { } startupTab ||
             application.Windows.OfType<MainWindow>().Any(window=>window!=this) ||
             application.Windows.OfType<Window>().Any(window=>window!=this && window.IsVisible) ||
             profile.HasRequestedSpaceEnvironment(spaceId) || profile.HasPendingNativeSpaceWork(spaceId) ||
             !profile.IsCurrentForManagedStartup ||
-            store.ReadManagedStartupRoute(session,settings,spaceId) is not { } route) return false;
-        if (fixture is not null && new Uri(route.Endpoint) is not { Scheme:"http",Host:"127.0.0.1" }) return false;
+            store.ReadManagedStartupRoutePlan(session,settings,spaceId,allowChain) is not { } route) return false;
+        if (fixture is not null && new Uri(route.First.Endpoint) is not { Scheme:"http",Host:"127.0.0.1" }) return false;
         if (!Surface.TryLatchManagedPersistentSpace(spaceId)) return false;
 
         // This window never returns to ordinary browsing, even on failure.
@@ -90,11 +94,11 @@ public partial class MainWindow
             token.ThrowIfCancellationRequested();
             transferred=true;
             managedStartup=fixture is null
-                ? ManagedTemporaryProxySession.StartReservedPersistentAsync(anchor,spaceId,archivePath,token)
-                : ManagedTemporaryProxySession.StartPersistentFixtureAsync(anchor,fixture,archivePath,route,token,assertNoUpstream!);
+                ? ManagedTemporaryProxySession.StartReservedPersistentAsync(anchor,spaceId,archivePath,token,allowChain)
+                : ManagedTemporaryProxySession.StartPersistentFixtureAsync(anchor,fixture,archivePath,route.First,token,assertNoUpstream!);
             scope=await managedStartup;
             token.ThrowIfCancellationRequested();
-            if (managedWindowClosed || Space.Id!=spaceId || route!=store.ReadManagedStartupRoute(session,settings,spaceId) ||
+            if (managedWindowClosed || Space.Id!=spaceId || route!=store.ReadManagedStartupRoutePlan(session,settings,spaceId,allowChain) ||
                 (fixture is null ? !scope.OwnsReservedPersistentSpace(spaceId) : !scope.OwnsPersistentFixtureTarget(fixture)) ||
                 !profile.Windows.TryOwnHeldSpace(cursor,spaceId))
                 throw new InvalidOperationException("The exact held Space is no longer available.");

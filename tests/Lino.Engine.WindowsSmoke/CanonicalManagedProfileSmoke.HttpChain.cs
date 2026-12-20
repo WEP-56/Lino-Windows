@@ -2,6 +2,7 @@ using System.IO;
 using System.Net;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
+using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
@@ -112,14 +113,17 @@ internal static partial class CanonicalManagedProfileSmoke
                first.Pending() || second.Pending())
                 throw new InvalidOperationException("Ordinary canonical V3 restore enabled a renderer, route traffic or staged V3 launch.");
         }
-        finally {held.Close();app.Resources.MergedDictionaries.Remove(resources);}
+        finally {held.Close();}
 
-        // Actual production App.Profile target and native engine. The product
-        // MainWindow V3 startup gate is not enabled by this test.
-        await CheckCanonicalChainWindowAsync(archive,profile,id,udf,seedAddress,seedMarker,first,second,false,token);
-        await CheckCanonicalChainWindowAsync(archive,profile,id,udf,seedAddress,seedMarker,first,second,true,token);
+        // Test assembly reflection invokes the actual bridge with the V3 product entry still off.
+        try
+        {
+            await CheckCanonicalChainWindowAsync(archive,profile,id,tabId,udf,seedAddress,seedMarker,first,second,false,token);
+            await CheckCanonicalChainWindowAsync(archive,profile,id,tabId,udf,seedAddress,seedMarker,first,second,true,token);
+        }
+        finally {app.Resources.MergedDictionaries.Remove(resources);}
         var saved=profile.Store.LoadSession().Spaces.Single();
-        if(saved.Id!=id || saved.SelectedTabId!=tabId || saved.Tabs.Single().Id!=tabId ||
+        if(saved.Id!=id || saved.SelectedTabId!=tabId || !saved.Tabs.Any(tab=>tab.Id==tabId) ||
            !profile.Store.GetHistory(id).Any(entry=>entry.Url==seedAddress) || !profile.IsSpaceRendererBlocked(id))
             throw new InvalidOperationException("The canonical named Space lost its logical tabs, held state or history.");
         await using (var after=new ExclusivePersistentSpaceSmoke.View())
@@ -129,10 +133,10 @@ internal static partial class CanonicalManagedProfileSmoke
                 throw new InvalidOperationException("Reopen did not use the original canonical profile.");
             await ExclusivePersistentSpaceSmoke.CheckAsync(after.Core,seedMarker,seedAddress,token);
         }
-        Console.WriteLine("PASS exact canonical App.Profile V3 HTTP chain, entry refusal without an exit connection, and normal storage after retirement");
+        Console.WriteLine("PASS actual held MainWindow bridge with canonical App.Profile V3 HTTP chain, entry refusal without an exit connection, and normal storage after retirement");
     }
 
-    private static async Task CheckCanonicalChainWindowAsync(string archive,BrowserProfile profile,Guid id,string udf,
+    private static async Task CheckCanonicalChainWindowAsync(string archive,BrowserProfile profile,Guid id,Guid tabId,string udf,
         string seedAddress,string seedMarker,TcpListener first,TcpListener second,bool reject,CancellationToken token)
     {
         using var stop=CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -142,29 +146,28 @@ internal static partial class CanonicalManagedProfileSmoke
         string authority=host+(reject?":443":":80");
         string body=$"<title>{nonce}</title><link rel=\"icon\" href=\"data:,\">";
         string response=$"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n";
-        var anchor=new WebView2{Width=1,Height=1,Focusable=false,IsHitTestVisible=false,
-            HorizontalAlignment=HorizontalAlignment.Left,VerticalAlignment=VerticalAlignment.Top};
-        var view=new WebView2();
-        var panel=new Grid();
-        panel.Children.Add(anchor);
-        panel.Children.Add(view);
-        var window=new Window{Width=520,Height=380,Content=panel,ShowInTaskbar=false};
+        const BindingFlags hidden=BindingFlags.Instance|BindingFlags.NonPublic;
+        var window=new MainWindow(profile);
+        var surface=(TabSurface)window.FindName("Surface");
+        var original=profile.Session.Spaces.Single(space=>space.Id==id).Tabs.Single(tab=>tab.Id==tabId);
         var wire=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var browserEnded=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        ManagedTemporaryProxySession? scope=null;
         Task? server=null;
         Task<TcpClient>? unexpectedExit=null;
-        bool transferred=false;
         try
         {
             Console.WriteLine($"Canonical V3 phase: start exact engine, {scenario}.");
             window.Show();
-            await TabSurface.WaitUntilLoadedAsync(anchor,token);
-            transferred=true;
-            scope=await ManagedTemporaryProxySession.StartReservedPersistentAsync(anchor,id,archive,token,allowChain:true);
-            await TabSurface.WaitUntilLoadedAsync(view,token);
-            var core=await scope.AttachAsync(view,token);
-            if(!scope.OwnsReservedPersistentSpace(id) || !ManagedWebViewProfileTarget.MatchesOrdinaryProfile(core,udf) ||
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            if(await window.StartHeldManagedSpaceAsync(id,archive,token) || window.HasManagedPersistentLatch)
+                throw new InvalidOperationException("Default product unexpectedly enabled V3.");
+            var bridge=typeof(MainWindow).GetMethod("StartHeldManagedSpaceCoreAsync",hidden)!;
+            if(!await (Task<bool>)bridge.Invoke(window,[id,archive,token,null,null,true])!)
+                throw new InvalidOperationException("Actual held MainWindow refused canonical V3 startup.");
+            var core=((Grid)surface.Content).Children.OfType<WebView2>().Single(v=>v.IsVisible).CoreWebView2
+                ?? throw new InvalidOperationException("No attached browser.");
+            if(!window.HasManagedPersistentLatch || !window.ExcludesPublicIntegrations || window.ManagedTemporaryPortForFixture is null ||
+               !ManagedWebViewProfileTarget.MatchesOrdinaryProfile(core,udf) ||
                profile.HasRequestedSpaceEnvironment(id) || first.Pending() || second.Pending())
                 throw new InvalidOperationException("The new canonical managed controller had a wrong profile or sent premature traffic.");
             await ExclusivePersistentSpaceSmoke.CheckCookieAsync(core,seedMarker,seedAddress,token);
@@ -173,26 +176,38 @@ internal static partial class CanonicalManagedProfileSmoke
                 authority,path,address,response,body,reject,wire,browserEnded.Task,stop.Token);
             server=reject ? entry : Task.WhenAll(entry,ManagedTemporarySpaceWindowSmoke.ServeChainExitAsync(
                 second,authority,path,address,response,body,wire.Task,stop.Token));
-            if(!scope.AdmitNavigation(view,address)) throw new InvalidOperationException("The exact V3 browser could not admit the owned navigation.");
-            var navigation=WebViewFrontendGateSmoke.NavigateAsync(core,address,nonce,token);
-            await (await Task.WhenAny(navigation,server).WaitAsync(token));
-            if((await navigation)==reject) throw new InvalidOperationException($"Canonical chain {scenario} returned the wrong browser outcome.");
-            browserEnded.TrySetResult();
-            await wire.Task.WaitAsync(token);
-            if(!reject)await server.WaitAsync(token); // Refusal listener stays armed until exact retirement.
+            var browser=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            void Observe(TabPageState page)
+            {
+                if(page.SpaceId!=id.ToString() || page.TabId==tabId.ToString() || page.IsLoading)return;
+                if(page.Title==nonce && page.Url==address)browser.TrySetResult(true);
+                else if(page.Error is {Length:>0})browser.TrySetResult(false);
+            }
+            surface.PageChanged+=Observe;
+            try
+            {
+                typeof(MainWindow).GetMethod("OpenUrl",hidden)!.Invoke(window,[address,null]);
+                await (await Task.WhenAny(browser.Task,server).WaitAsync(token));
+                if((await browser.Task.WaitAsync(token))==reject)
+                    throw new InvalidOperationException($"Canonical chain {scenario} returned the wrong browser outcome.");
+                browserEnded.TrySetResult();
+                await wire.Task.WaitAsync(token);
+                if(!reject)await server.WaitAsync(token); // Refusal listener stays armed until exact retirement.
+            }
+            finally {surface.PageChanged-=Observe;}
+            typeof(MainWindow).GetMethod("SelectTab",hidden)!.Invoke(window,[original]);
             Console.WriteLine($"Canonical V3 phase: {scenario} confirmed; close the exact browser.");
         }
         finally
         {
             try
             {
-                if(scope is not null) await scope.DisposeAsync();
-                else if(!transferred) anchor.Dispose();
+                try {window.Close();}
+                finally {await window.ManagedTemporaryRetirement.WaitAsync(TimeSpan.FromSeconds(20));}
             }
             finally
             {
                 stop.Cancel();
-                window.Close();
                 try {if(server is not null)await WebViewFrontendGateSmoke.DrainServerAsync(server,stop.Token);}
                 finally
                 {
