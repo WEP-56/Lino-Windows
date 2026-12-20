@@ -84,8 +84,8 @@ public partial class MainWindow
         finally { managedLifetime?.Dispose(); }
     }
 
-    // Leave staged off until the native managed-window CI gate is confirmed.
-    private static readonly bool ManagedTemporaryMenuEnabled = false;
+    // Opt-in after the native isolated-window and backend authentication checks.
+    private static readonly bool ManagedTemporaryMenuEnabled = true;
     private static bool managedTemporaryLaunchPending;
     private bool CanOfferManagedTemporarySpace => ManagedTemporaryMenuEnabled && ready && !privateMode &&
         OperatingSystem.IsWindows() && System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture ==

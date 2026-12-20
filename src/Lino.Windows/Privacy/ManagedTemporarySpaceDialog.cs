@@ -35,8 +35,8 @@ internal static class ManagedTemporarySpaceDialog
         dialog.Content = ToolWindow.DialogContent(body);
         body.Children.Add(ToolWindow.Label(title, 24, true));
         var warning = ToolWindow.Label(
-            L("Experimental: only the new Temporary Space window uses the managed proxy. Existing windows and saved settings stay unchanged.",
-              "实验功能：托管代理仅用于新建的临时空间窗口。现有窗口和已保存的设置不变。"), 13, muted: true);
+            L("Experimental: the proxy applies to HTTP(S) browsing in this new Temporary Space only. It is not a VPN or a WebRTC protection mode. Existing windows and saved settings stay unchanged.",
+              "实验功能：代理仅用于新开的临时空间中的 HTTP(S) 浏览。这不是 VPN，也不保证 WebRTC 走代理。现有窗口和已保存的设置不变。"), 13, muted: true);
         warning.TextWrapping = TextWrapping.Wrap;
         warning.Margin = new Thickness(0, 8, 0, 16);
         body.Children.Add(warning);
