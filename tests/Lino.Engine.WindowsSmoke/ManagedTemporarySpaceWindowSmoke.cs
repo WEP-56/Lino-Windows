@@ -5,6 +5,7 @@ using System.Reflection;
 using System.Text;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
 using System.Windows.Threading;
 using Lino.Core;
 using Lino.Core.Privacy;
@@ -37,16 +38,22 @@ internal static class ManagedTemporarySpaceWindowSmoke
         var proxy=new SavedProxyProfile(Guid.NewGuid(),"Disposable managed Space upstream",$"http://{upstream.Listener.LocalEndpoint}");
         settings.SavedProxies.Add(proxy);
         using var ownerProfile=new BrowserProfile(":memory:",settings);
+        // The real docked toolbar is visible only with an active tab. A blank
+        // tab exercises chrome without adding a history entry or network request.
+        var blank=new TabState { Url="about:blank" };
+        var parentSpace=ownerProfile.Session.Spaces.Single();
+        parentSpace.Tabs.Add(blank);
+        parentSpace.SelectedTabId=blank.Id;
         try
         {
             owner=new MainWindow(ownerProfile);
             owner.Show();
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
             if (!owner.IsLoaded) throw new InvalidOperationException("The managed Space test owner did not load.");
+            await CheckManagedMenuAsync(owner,expected:true,token);
             // Exercise an enabled parent preference without starting a real
             // same-account pipe. The child must force-disable its independent copy.
             settings.AgentEnabled=true;
-            var parentSpace=ownerProfile.Session.Spaces.Single();
             settings.AgentWorkspaceId=parentSpace.Id;
             int originalTabCount=parentSpace.Tabs.Count;
             await RejectInvalidArchiveAsync(owner,proxy,token);
@@ -97,6 +104,7 @@ internal static class ManagedTemporarySpaceWindowSmoke
                 .Single(view=>view.IsVisible && view.CoreWebView2?.Source==upstream.Address);
             if (visible.CoreWebView2?.Profile.IsInPrivateModeEnabled!=true || upstream.Markers!=1)
                 throw new InvalidOperationException("The first user tab did not use its real private WebView/managed upstream.");
+            await CheckManagedMenuAsync(managed,expected:false,token);
             var privateProfile=ReadField<BrowserProfile>(managed,"profile");
             var privateSpace=privateProfile.Session.Spaces.Single();
             if (privateProfile.Store.GetHistory(privateSpace.Id).Count!=0 ||
@@ -138,6 +146,35 @@ internal static class ManagedTemporarySpaceWindowSmoke
             }
         }
     }
+
+    private static async Task CheckManagedMenuAsync(MainWindow window,bool expected,CancellationToken token)
+    {
+        var more=((StackPanel)window.FindName("ToolbarActions")).Children.OfType<Button>().Single();
+        if (!more.IsVisible || !more.IsEnabled) throw new InvalidOperationException("The real toolbar More action is unavailable.");
+        ContextMenu? Menu()=>PresentationSource.CurrentSources.Cast<PresentationSource>()
+            .Select(source=>source.RootVisual).OfType<Visual>().SelectMany(VisualTree)
+            .OfType<ContextMenu>().SingleOrDefault(menu=>menu.IsOpen && ReferenceEquals(menu.PlacementTarget,more));
+        more.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        ContextMenu? popup=null;
+        try
+        {
+            for (int i=0; i<40 && (popup=Menu()) is null; i++) await Task.Delay(40,token);
+            if (popup is null) throw new InvalidOperationException("The actual toolbar More popup did not appear.");
+            string title=MainWindow.L("Managed Temporary Space (experimental)","托管临时空间（实验性）");
+            if (popup.Items.OfType<MenuItem>().Any(item=>Equals(item.Header,title))!=expected)
+                throw new InvalidOperationException("Managed menu exposure did not match the normal/private window boundary.");
+            Console.WriteLine($"PASS real toolbar More popup: experimental managed entry visible={expected}");
+        }
+        finally { if (popup is not null) popup.IsOpen=false; }
+
+        static IEnumerable<DependencyObject> VisualTree(DependencyObject root)
+        {
+            yield return root;
+            for (int i=0;i<VisualTreeHelper.GetChildrenCount(root);i++)
+                foreach (var child in VisualTree(VisualTreeHelper.GetChild(root,i))) yield return child;
+        }
+    }
+
 
     private static async Task RejectInvalidArchiveAsync(MainWindow owner,SavedProxyProfile proxy,CancellationToken token)
     {

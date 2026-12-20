@@ -126,9 +126,13 @@ internal static class ManagedTemporarySpaceDialog
         proceed.Margin = new Thickness(8, 0, 0, 0);
         buttons.Children.Add(proceed);
         body.Children.Add(buttons);
-        if(dialog.ShowDialog()==true) return result;
-        result?.Credentials?.Dispose();
-        return null;
+        try
+        {
+            if(dialog.ShowDialog()==true) return result;
+            result?.Credentials?.Dispose();
+            return null;
+        }
+        catch {result?.Credentials?.Dispose();throw;}
     }
 
     private static ManagedUpstreamCredentials? PromptCredentials(Window owner,SavedProxyProfile profile)

@@ -36,6 +36,7 @@ internal sealed class PinnedSingBoxChild : IAsyncDisposable
     internal static async Task<PinnedSingBoxChild> StartAsync(string archivePath,SavedProxyProfile profile,
         int ingressPort,CancellationToken token,ManagedUpstreamCredentials? credentials=null)
     {
+        using var ownedCredentials=credentials;
         if (!OperatingSystem.IsWindows() || RuntimeInformation.ProcessArchitecture != Architecture.X64)
             throw new PlatformNotSupportedException("The pinned sing-box release requires Windows x64.");
         token.ThrowIfCancellationRequested();
