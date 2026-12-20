@@ -15,8 +15,6 @@ internal static class ManagedConfigRouteSmoke
     // verified release. The upstream fixture never opens a connection.
     internal static async Task RunAsync(string verifiedExe)
     {
-        using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        var token=deadline.Token;
         using var upstream=new TcpListener(IPAddress.Loopback,0) { ExclusiveAddressUse=true };
         upstream.Start();
         int upstreamPort=((IPEndPoint)upstream.LocalEndpoint).Port;
@@ -29,6 +27,82 @@ internal static class ManagedConfigRouteSmoke
         byte[] config=ManagedSingBoxConfig.Build(
             new SavedProxyProfile(Guid.NewGuid(),"Owned CI upstream",$"http://127.0.0.1:{upstreamPort}"),ingressPort);
 
+        await WithPinnedAsync(verifiedExe,config,ingressPort,async (child,job,token)=>
+        {
+            await using var relay=new OwnedLoopbackRelay(child,ingressPort,pid=>pid==Environment.ProcessId);
+            using var socket=new Socket(AddressFamily.InterNetwork,SocketType.Stream,ProtocolType.Tcp);
+            await socket.ConnectAsync(new IPEndPoint(IPAddress.Loopback,relay.Port),token);
+            using var clientStream=new NetworkStream(socket,ownsSocket:false);
+            await Task.WhenAll(
+                ProbeAsync(clientStream,authority,token),
+                ServeFixedUpstreamAsync(upstream,authority,token));
+            job.Dispose();
+            await child.WaitForExitAsync().WaitAsync(token);
+            await VerifyDenyRetainsPortAsync(relay.Port,token);
+        });
+        Console.WriteLine("PASS generated managed HTTP config reached the exact owned upstream and returned its local response");
+    }
+
+    internal static async Task RunTwoHopAsync(string verifiedExe)
+    {
+        using var first=new TcpListener(IPAddress.Loopback,0) { ExclusiveAddressUse=true };
+        using var second=new TcpListener(IPAddress.Loopback,0) { ExclusiveAddressUse=true };
+        first.Start();
+        second.Start();
+        var firstEndpoint=(IPEndPoint)first.LocalEndpoint;
+        var secondEndpoint=(IPEndPoint)second.LocalEndpoint;
+        using var origin=ReservePort();
+        string authority=origin.LocalEndPoint!.ToString()!;
+        int ingressPort;
+        using(var ingress=ReservePort()) ingressPort=((IPEndPoint)ingress.LocalEndPoint!).Port;
+        byte[] config=ManagedSingBoxConfig.Build(
+            new SavedProxyProfile(Guid.NewGuid(),"Owned first hop",$"http://{firstEndpoint}"),
+            new SavedProxyProfile(Guid.NewGuid(),"Owned second hop",$"http://{secondEndpoint}"),ingressPort);
+
+        using var watch=new CancellationTokenSource();
+        Task<TcpClient>? unexpected=null;
+        try
+        {
+            await WithPinnedAsync(verifiedExe,config,ingressPort,async (child,_,token)=>
+            {
+                using(var socket=await OwnedLoopbackConnection.ConnectAsync(child,ingressPort,token))
+                using(var stream=new NetworkStream(socket,ownsSocket:false))
+                    await Task.WhenAll(
+                        ProbeAsync(stream,authority,token),
+                        ServeFirstHopAsync(first,secondEndpoint,authority,reject:false,token),
+                        ServeFixedUpstreamAsync(second,authority,token));
+
+                // Keep B reachable and actively observe any unexpected connect
+                // throughout the negative control, including child shutdown.
+                unexpected=second.AcceptTcpClientAsync(watch.Token).AsTask();
+                using var denied=await OwnedLoopbackConnection.ConnectAsync(child,ingressPort,token);
+                using var deniedStream=new NetworkStream(denied,ownsSocket:false);
+                await Task.WhenAll(
+                    ProbeDeniedAsync(deniedStream,authority,token),
+                    ServeFirstHopAsync(first,secondEndpoint,authority,reject:true,token));
+            });
+        }
+        finally
+        {
+            watch.Cancel();
+            if(unexpected!=null)
+            {
+                try
+                {
+                    using var contacted=await unexpected.WaitAsync(TimeSpan.FromSeconds(2));
+                    throw new InvalidOperationException("First-hop rejection still contacted the second hop.");
+                }
+                catch(OperationCanceledException) when (watch.IsCancellationRequested) { }
+            }
+        }
+        Console.WriteLine("PASS HTTP two-hop chain carried the exact marker; first-hop rejection returned no marker and never touched hop two");
+    }
+
+    private static async Task WithPinnedAsync(string verifiedExe,byte[] config,int ingressPort,
+        Func<Process,OwnedProcessJob,CancellationToken,Task> run)
+    {
+        using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var token=deadline.Token;
         using var job=OwnedProcessJob.Create();
         var start=new ProcessStartInfo(verifiedExe) {
             WorkingDirectory=Path.GetDirectoryName(verifiedExe)!,
@@ -54,18 +128,8 @@ internal static class ManagedConfigRouteSmoke
                     throw new InvalidOperationException("Pinned sing-box rejected the managed config: "+await errors.WaitAsync(token));
                 try
                 {
-                    using (var ready=await OwnedLoopbackConnection.ConnectAsync(child,ingressPort,token))
-                        ready.LingerState=new LingerOption(true,0);
-                    await using var relay=new OwnedLoopbackRelay(child,ingressPort,pid=>pid==Environment.ProcessId);
-                    using var socket=new Socket(AddressFamily.InterNetwork,SocketType.Stream,ProtocolType.Tcp);
-                    await socket.ConnectAsync(new IPEndPoint(IPAddress.Loopback,relay.Port),token);
-                    using var clientStream=new NetworkStream(socket,ownsSocket:false);
-                    await Task.WhenAll(
-                        ProbeAsync(clientStream,authority,token),
-                        ServeFixedUpstreamAsync(upstream,authority,token));
-                    job.Dispose();
-                    await child.WaitForExitAsync().WaitAsync(token);
-                    await VerifyDenyRetainsPortAsync(relay.Port,token);
+                    using var ready=await OwnedLoopbackConnection.ConnectAsync(child,ingressPort,token);
+                    ready.LingerState=new LingerOption(true,0);
                     break;
                 }
                 catch(SocketException e) when (e.SocketErrorCode==SocketError.ConnectionRefused)
@@ -73,7 +137,7 @@ internal static class ManagedConfigRouteSmoke
                     await Task.Delay(40,token);
                 }
             }
-            Console.WriteLine("PASS generated managed HTTP config reached the exact owned upstream and returned its local response");
+            await run(child,job,token);
         }
         finally
         {
@@ -91,6 +155,61 @@ internal static class ManagedConfigRouteSmoke
                 throw;
             }
         }
+    }
+
+    private static async Task ProbeDeniedAsync(Stream stream,string authority,CancellationToken token)
+    {
+        // Pinned HTTP ingress sends a CONNECT acknowledgement before dialing;
+        // use a plain proxy GET so the actual upstream failure is reported as 502.
+        await WriteAsync(stream,$"GET http://{authority}/managed-ci HTTP/1.1\r\nHost: {authority}\r\n\r\n",token);
+        var header=await ReadHeaderAsync(stream,token);
+        if(!header.StartsWith("HTTP/1.1 502 ",StringComparison.Ordinal))
+            throw new InvalidOperationException("Rejected first hop did not produce a Bad Gateway response.");
+        var body=new byte[12];
+        await stream.ReadExactlyAsync(body.AsMemory(),token);
+        if(!body.AsSpan().SequenceEqual("Bad Gateway\n"u8))
+            throw new InvalidOperationException("Rejected route returned something other than the upstream failure.");
+    }
+
+    private static async Task ServeFirstHopAsync(TcpListener listener,IPEndPoint second,string authority,
+        bool reject,CancellationToken token)
+    {
+        using var peer=await listener.AcceptTcpClientAsync(token);
+        using var incoming=peer.GetStream();
+        var connect=await ReadHeaderAsync(incoming,token);
+        if(!connect.StartsWith($"CONNECT {second} HTTP/1.1\r\n",StringComparison.Ordinal))
+            throw new InvalidOperationException("Hop one did not receive CONNECT to the exact owned hop two.");
+        if(reject)
+        {
+            await WriteAsync(incoming,"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",token);
+            return;
+        }
+
+        // The request target never chooses where this fixture dials.
+        using var next=new TcpClient(AddressFamily.InterNetwork);
+        await next.ConnectAsync(second.Address,second.Port,token);
+        using var outgoing=next.GetStream();
+        await WriteAsync(incoming,"HTTP/1.1 200 Connection Established\r\n\r\n",token);
+        connect=await ReadHeaderAsync(incoming,token);
+        if(!connect.StartsWith($"CONNECT {authority} HTTP/1.1\r\n",StringComparison.Ordinal))
+            throw new InvalidOperationException("Hop two CONNECT did not target the synthetic origin.");
+        await WriteAsync(outgoing,connect,token);
+        string established=await ReadHeaderAsync(outgoing,token);
+        if(established!="HTTP/1.1 200 Connection Established\r\n\r\n")
+            throw new InvalidOperationException("Owned hop two did not establish its socket.");
+        await WriteAsync(incoming,established,token);
+
+        string request=await ReadHeaderAsync(incoming,token);
+        if(request!=$"GET /managed-ci HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\n\r\n")
+            throw new InvalidOperationException("The chain relayed an unexpected origin request.");
+        await WriteAsync(outgoing,request,token);
+        string response=await ReadHeaderAsync(outgoing,token);
+        if(response!="HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\n")
+            throw new InvalidOperationException("Owned hop two sent an unexpected reply.");
+        byte[] marker=new byte[10];
+        await outgoing.ReadExactlyAsync(marker.AsMemory(),token);
+        await WriteAsync(incoming,response,token);
+        await incoming.WriteAsync(marker.AsMemory(),token);
     }
 
     private static async Task VerifyDenyRetainsPortAsync(int port,CancellationToken token)
