@@ -126,6 +126,7 @@ public partial class MainWindow
 
     private bool CanChangeManagedSpaceIntent(SpaceState space) =>
         ManagedNormalSpaceMenuEnabled && ready && !privateMode && managedPersistentScope is null &&
+        !managedPersistentRetirementUncertain &&
         OperatingSystem.IsWindows() && RuntimeInformation.ProcessArchitecture==Architecture.X64 &&
         ReferenceEquals(Space,space) && Application.Current.Windows.OfType<MainWindow>().Count()==1 &&
         !fullscreen && !videoFullscreen && !Surface.HasLiveDownload &&
@@ -188,6 +189,11 @@ public partial class MainWindow
 
     private void ShowManagedSpaceRecovery()
     {
+        if(managedPersistentRetirementUncertain)
+        {
+            ShowPersistentStopStatus(retired:false,retiring:false);
+            return;
+        }
         RetryButton.Visibility=Visibility.Collapsed;
         ManagedSpaceRecovery.Visibility=Visibility.Visible;
         ErrorTitle.Text=L("Managed proxy is paused (experimental)","托管代理已暂停（实验性）");
@@ -286,10 +292,11 @@ public partial class MainWindow
             heldManagedStartBusy=false;
             if (ready)
             {
-                ManagedSpaceRecoveryRoute.IsEnabled=true;
-                DisableManagedSpaceButton.IsEnabled=ManagedSpaceRecoveryRoute.SelectedItem is ManagedRouteChoice;
+                ManagedSpaceRecoveryRoute.IsEnabled=!managedPersistentRetirementUncertain;
+                DisableManagedSpaceButton.IsEnabled=!managedPersistentRetirementUncertain &&
+                    ManagedSpaceRecoveryRoute.SelectedItem is ManagedRouteChoice;
                 RefreshHeldManagedStart();
-                if (!started && Space.Id==archive.SpaceId)
+                if (!started && !managedPersistentRetirementUncertain && Space.Id==archive.SpaceId)
                     HeldManagedArchiveStatus.Text=L("Could not start the managed proxy. This Space stays blocked. Use recovery below or try again after restarting.",
                         "未能启动托管代理。此空间仍禁止浏览。请在下方恢复，或重启后重试。");
             }

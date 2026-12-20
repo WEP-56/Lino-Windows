@@ -16,6 +16,7 @@ public partial class MainWindow
     private bool EffectiveToolbar => managedPersistentControlsReady || settings.ShowToolbar;
     private ManagedTemporaryProxySession? managedPersistentScope;
     private Task? managedPersistentRuntimeRetirement;
+    private bool managedPersistentRetirementUncertain;
 
     internal bool HasManagedPersistentLatch=>managedPersistentSpaceId!=null;
     internal bool ExcludesPublicIntegrations=>privateMode || HasManagedPersistentLatch;
@@ -115,13 +116,13 @@ public partial class MainWindow
             ObservePersistentAdmissionStop(spaceId,scope,anchor);
             return true;
         }
-        catch
+        catch(Exception startupError)
         {
             managedPersistentControlsReady=false;
             RailPane.IsEnabled=false;
             ToolbarDock.IsEnabled=false;
             Surface.StopManagedAdmission();
-            bool retired=scope is null;
+            bool retired=transferred && scope is null && startupError is not ManagedWebViewRetirementUncertainException;
             try
             {
                 try
@@ -132,11 +133,12 @@ public partial class MainWindow
                 finally
                 {
                     if (scope is not null) { await scope.DisposeAsync(); retired=true; }
-                    else if (!transferred) anchor.Dispose();
+                    else if (!transferred) { anchor.Dispose(); retired=true; }
                 }
             }
             finally
             {
+                if(!retired)managedPersistentRetirementUncertain=true;
                 if (retired)
                 {
                     managedPersistentScope=null;
@@ -198,6 +200,7 @@ public partial class MainWindow
             System.Diagnostics.Trace.TraceWarning("Managed Space runtime retirement: {0}",error.GetType().Name);
         }
 
+        if(!retired)managedPersistentRetirementUncertain=true;
         if(retired)
         {
             managedPersistentScope=null;

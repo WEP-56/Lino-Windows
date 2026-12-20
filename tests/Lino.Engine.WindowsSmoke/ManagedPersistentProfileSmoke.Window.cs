@@ -87,6 +87,7 @@ internal static partial class ManagedPersistentProfileSmoke
                 if(!rejected || !window.HasManagedPersistentLatch ||
                     await surface.ShowAsync(target.FixtureSpaceId.ToString(),tab.Id.ToString(),destination.AbsoluteUri) ||
                     window.ManagedTemporaryPortForFixture!=null ||
+                    ((Grid)window.FindName("ShellGrid")).Children.OfType<WebView2>().Any() ||
                     profile.HasRequestedSpaceEnvironment(target.FixtureSpaceId) ||
                     ((Grid)surface.Content).Children.Count!=0)
                     throw new InvalidOperationException("Invalid archive did not leave the exact normal MainWindow held without any renderer.");

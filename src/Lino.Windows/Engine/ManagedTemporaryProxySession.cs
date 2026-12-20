@@ -150,7 +150,12 @@ internal sealed class ManagedTemporaryProxySession : IAsyncDisposable
                 finally {if(!anchorAdopted) anchor.Dispose();}
             }
             catch(Exception cleanup)
-            {throw new AggregateException("Managed startup failed and cleanup also failed.",error,cleanup);}
+            {
+                // No scope will be returned. The caller must nevertheless keep
+                // its ownership latch closed when cleanup cannot be proven.
+                throw new ManagedWebViewRetirementUncertainException(
+                    new AggregateException("Managed startup failed and cleanup also failed.",error,cleanup));
+            }
             throw;
         }
     }
@@ -276,7 +281,7 @@ internal sealed class ManagedTemporaryProxySession : IAsyncDisposable
         try {retired=await lifetime.RetireAsync();}
         finally {verifiedTabs.Clear();tabs.Clear();startup?.Dispose();}
         if(!retired)
-            throw new InvalidOperationException("Managed WebView retirement was uncertain; the deny-only front remains reserved.");
+            throw new ManagedWebViewRetirementUncertainException();
         target.ReleasePersistentLease();
         if(target.DeleteOnRetirement && Directory.Exists(Folder) && (File.GetAttributes(Folder)&FileAttributes.ReparsePoint)==0)
             try {Directory.Delete(Folder,recursive:true);}
@@ -345,3 +350,6 @@ internal sealed class ManagedTemporaryProxySession : IAsyncDisposable
 
 
 }
+
+internal sealed class ManagedWebViewRetirementUncertainException(Exception? inner=null)
+    : InvalidOperationException("Managed WebView retirement or startup cleanup could not be confirmed.",inner);
