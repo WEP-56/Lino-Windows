@@ -1,3 +1,4 @@
+using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Windows;
@@ -6,6 +7,7 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Lino.Core;
 using Lino.Windows;
@@ -36,7 +38,17 @@ internal static class MediaPinSmokeFixture
             var popupField=typeof(MainWindow).GetField("floatingMedia",Instance)!;
             var sourceField=typeof(MainWindow).GetField("shownMedia",Instance)!;
             void Call(string method)=>typeof(MainWindow).GetMethod(method,Instance)!.Invoke(owner,null);
-            cards["source"]=(new BrowserMediaState("First synthetic video",true,true,0.5,false),1);
+            string sourceId=Guid.NewGuid().ToString(), otherId=Guid.NewGuid().ToString();
+            var fallbackField=typeof(MainWindow).GetField("mediaThumbnailFallback",Instance)!;
+            ContentPresenter Thumbnail()=>(ContentPresenter)fallbackField.GetValue(owner)!;
+            void Icon(string id,byte[] bytes)=>typeof(MainWindow).GetMethod("ReceiveIcon",Instance)!.Invoke(owner,[id,bytes]);
+            using var png=new MemoryStream();
+            var encoder=new PngBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(BitmapSource.Create(1,1,96,96,PixelFormats.Bgra32,null,
+                new byte[]{0,90,220,255},4)));
+            encoder.Save(png);
+            byte[] icon=png.ToArray();
+            cards[sourceId]=(new BrowserMediaState("First synthetic video",true,true,0.5,false),1);
             Call("RefreshMedia");
             owner.UpdateLayout();
             var card=(ContentControl)owner.FindName("MediaDock");
@@ -48,15 +60,28 @@ internal static class MediaPinSmokeFixture
                 !AutomationProperties.GetName(source).Contains("First synthetic video") ||
                 FindControl<Button>(card,"MediaToggle") is not { IsEnabled:true })
                 throw new Exception("The source title and transport remain actionable controls.");
+            var fallback=Thumbnail();
+            object glyph=fallback.Content ?? throw new Exception("Missing the no-favicon media glyph.");
+            Icon(otherId,icon);
+            if(!ReferenceEquals(fallback.Content,glyph))
+                throw new Exception("A different tab's favicon replaced the media fallback.");
+            Icon(sourceId,icon);
+            if(!ReferenceEquals(fallback,Thumbnail()) || fallback.Content is not Image { Source:not null } ||
+                !ReferenceEquals(source,FindControl<Button>(card,"MediaSource")))
+                throw new Exception("The current tab's late favicon must update without rebuilding the controls.");
+            Icon(sourceId,[]);
+            if(fallback.Content is null or Image)
+                throw new Exception("The favicon navigation-reset notification must restore the media glyph.");
+            Icon(sourceId,icon);
             MenuItem MuteOption() => options.ContextMenu!.Items.OfType<MenuItem>()
                 .Single(i=>AutomationProperties.GetAutomationId(i)=="MediaElementMute");
             if(!MuteOption().IsEnabled) throw new Exception("Ordinary media must expose its element mute control.");
-            cards["source"]=(cards["source"].State with { TabMuted=true },1);
+            cards[sourceId]=(cards[sourceId].State with { TabMuted=true },1);
             Call("RefreshMedia");
             owner.UpdateLayout();
             options=FindControl<Button>(card,"MediaOptions")!;
             if(MuteOption().IsEnabled) throw new Exception("Media options must not bypass whole-tab mute.");
-            cards["source"]=(cards["source"].State with { TabMuted=false },1);
+            cards[sourceId]=(cards[sourceId].State with { TabMuted=false },1);
             Call("RefreshMedia");
             owner.UpdateLayout();
             options=FindControl<Button>(card,"MediaOptions")!;
@@ -64,7 +89,7 @@ internal static class MediaPinSmokeFixture
             Call("RefreshMedia");
             dismiss.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
             var dismissed=(HashSet<string>)typeof(MainWindow).GetField("dismissedMedia",Instance)!.GetValue(owner)!;
-            if(dismissed.Contains("source"))
+            if(dismissed.Contains(sourceId))
                 throw new Exception("An action from an obsolete media options popup must not dismiss or pause playback.");
             Call("OpenFloatingMedia");
             var popup=(Window)popupField.GetValue(owner)!;
@@ -74,17 +99,20 @@ internal static class MediaPinSmokeFixture
             var previewImage=(Image?)typeof(MainWindow).GetField("mediaPreview",Instance)!.GetValue(owner);
             if(previewImage is not { MaxHeight:>=150, Stretch:Stretch.Uniform })
                 throw new Exception("The detached player must retain its larger uncropped video preview.");
+            if(Thumbnail().Content is not Image { Source:not null })
+                throw new Exception("The floating player must reuse the selected tab's cached favicon.");
+            Console.WriteLine("PASS docked/floating cached media favicon, same-tab updates, and navigation-reset fallback");
             if(popup.Topmost || IsNativeTopmost(popup))throw new Exception("Floating media starts pinned.");
             var toggle=FindPin(popup) ?? throw new Exception("Missing floating mini-player pin.");
             toggle.IsChecked=true;
             if(!popup.Topmost || !IsNativeTopmost(popup))throw new Exception("Pin did not raise its native window.");
-            cards["other"]=(new BrowserMediaState("Second synthetic video",true,true,0.5,false),2);
+            cards[otherId]=(new BrowserMediaState("Second synthetic video",true,true,0.5,false),2);
             Call("RefreshMedia");
-            if((string?)sourceField.GetValue(owner)!="source" || !IsNativeTopmost(popup))
+            if((string?)sourceField.GetValue(owner)!=sourceId || !IsNativeTopmost(popup))
                 throw new Exception("A new media session replaced the pinned session.");
-            cards.Remove("source");
+            cards.Remove(sourceId);
             Call("RefreshMedia");
-            if((string?)sourceField.GetValue(owner)!="other" || popup.Topmost || IsNativeTopmost(popup))
+            if((string?)sourceField.GetValue(owner)!=otherId || popup.Topmost || IsNativeTopmost(popup))
                 throw new Exception("A finished pinned session did not release foreground pin.");
             // Use the real window-close path. The internal teardown helper
             // deliberately does not restore the dock during shutdown.
@@ -97,7 +125,7 @@ internal static class MediaPinSmokeFixture
             if(!dock.IsVisible)throw new Exception("The active player should be visible in the dock.");
             settings.AutoPictureInPicture=false;
             Call("ApplyPreferences");
-            if(dock.Visibility!=Visibility.Collapsed || dock.Content!=null || !cards["other"].State.Playing)
+            if(dock.Visibility!=Visibility.Collapsed || dock.Content!=null || !cards[otherId].State.Playing)
                 throw new Exception("Disabling media controls must hide the dock without altering playback.");
             Call("RefreshMedia");
             Call("OpenFloatingMedia");

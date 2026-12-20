@@ -83,6 +83,7 @@ public partial class MainWindow
         else try{
             using var stream=new MemoryStream(png,false);var bmp=new BitmapImage();bmp.BeginInit();bmp.CacheOption=BitmapCacheOption.OnLoad;bmp.DecodePixelWidth=32;bmp.StreamSource=stream;bmp.EndInit();bmp.Freeze();icons[key]=bmp;
         } catch(Exception ex) when(ex is IOException or FormatException or NotSupportedException or ArgumentException){icons.Remove(key);}
+        UpdateMediaThumbnailFallback(id);
         if(Space.Tabs.Any(t=>t.Id==key))QueueRender();
     }
     private FrameworkElement SiteIcon(TabState t,double size,string key="Ink")=>icons.TryGetValue(t.Id,out var image)?new Image{Source=image,Width=size,Height=size,VerticalAlignment=VerticalAlignment.Center,HorizontalAlignment=HorizontalAlignment.Center}:Glyph("Globe",size,key);

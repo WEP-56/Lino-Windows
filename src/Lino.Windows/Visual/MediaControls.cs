@@ -17,6 +17,7 @@ public partial class MainWindow
     private string? pinnedMediaSource;
     private DispatcherTimer? previewTimer;
     private Image? mediaPreview;
+    private ContentPresenter? mediaThumbnailFallback;
     private Slider? mediaVolume;
     private ContextMenu? mediaOptions;
     private string? shownMedia;
@@ -52,6 +53,15 @@ public partial class MainWindow
         Closed += (_,_)=>{ previewTimer.Stop(); CloseMediaOptions(); CloseFloatingMedia(); };
     }
 
+    private void UpdateMediaThumbnailFallback(string id)
+    {
+        if(shownMedia!=id || mediaThumbnailFallback is not { } fallback ||
+           !mediaCards.TryGetValue(id,out var session))return;
+        fallback.Content=Guid.TryParse(id,out var key) && icons.TryGetValue(key,out var icon)
+            ? new Image { Source=icon, Width=24, Height=24, Stretch=Stretch.Uniform }
+            : Glyph(session.State.HasVideo?"Video":"Audio",20,"LinoTextSecondary");
+    }
+
     private void RefreshMedia()
     {
         if(!ready)return;
@@ -65,6 +75,7 @@ public partial class MainWindow
         {
             shownMedia=null;
             mediaPreview=null;
+            mediaThumbnailFallback=null;
             mediaVolume=null;
             previewTimer?.Stop();
             MediaDock.Content=null;
@@ -200,7 +211,11 @@ public partial class MainWindow
         // permitted, otherwise it describes the media type without fake art.
         var summary=new DockPanel { LastChildFill=true };
         var thumbContent=new Grid { ClipToBounds=true };
-        thumbContent.Children.Add(Glyph(state.HasVideo?"Video":"Audio",20,"LinoTextSecondary"));
+        mediaThumbnailFallback=new ContentPresenter {
+            HorizontalAlignment=HorizontalAlignment.Center, VerticalAlignment=VerticalAlignment.Center
+        };
+        UpdateMediaThumbnailFallback(id);
+        thumbContent.Children.Add(mediaThumbnailFallback);
         if(!floating && state.HasVideo)
         {
             var image=new Image { Source=oldFrame, Stretch=Stretch.UniformToFill,
