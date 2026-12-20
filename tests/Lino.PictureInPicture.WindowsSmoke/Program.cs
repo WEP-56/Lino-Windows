@@ -75,12 +75,24 @@ internal static class Program
         owner.Activate();
         view.Focus();
         // Focus the exact test element without calling click() or creating activation.
-        if (core.Source != Page || !await Eval(core, "(probe.focus(), document.hasFocus() && document.activeElement === probe)"))
-            throw new FixtureUnsupported("could not focus the owned test button");
-        if (!await Eval(core, "!navigator.userActivation.isActive && fixture.clicks === 0"))
-            throw new FixtureUnsupported("fixture does not have a clean pre-input activation state");
+        if (core.Source != Page) throw new FixtureUnsupported("the owned test document is not active");
+        await core.ExecuteScriptAsync("probe.focus()");
+        const string focused = "document.hasFocus() && document.activeElement === probe";
+        if (!await WaitFor(core, focused) || !OwnedDesktop.IsForeground(hwnd))
+            throw new FixtureUnsupported("could not focus the button in the exact owned foreground window");
+        Console.WriteLine("PiP phase: owned test button focused");
+
+        // WebView2 may report transient activation around host focus. Observe its
+        // natural expiry; do not consume, reset, or manufacture activation.
+        if (!await WaitFor(core, "!navigator.userActivation.isActive && fixture.clicks === 0", attempts: 100))
+            throw new FixtureUnsupported("fixture activation did not naturally expire before input");
+        if (!await Eval(core, focused + " && !navigator.userActivation.isActive && fixture.clicks === 0") ||
+            !OwnedDesktop.IsForeground(hwnd) || core.Source != Page)
+            throw new FixtureUnsupported("owned focus or document changed while waiting for activation expiry");
+        Console.WriteLine("PiP phase: confirmed clean pre-input activation state");
 
         OwnedDesktop.Tap(hwnd, 0x0D); // Return on the owned, already focused page button.
+        Console.WriteLine("PiP phase: Return sent to the exact owned foreground window");
         if (!await WaitFor(core, "fixture.done !== ''"))
             throw new FixtureUnsupported("owned native input did not reach the test button");
         if (await Eval(core, "fixture.done === 'no-activation'"))
@@ -89,7 +101,9 @@ internal static class Program
             throw new FixtureUnsupported("the renderer reported native PiP unavailable");
         if (!await Eval(core, "fixture.clicks === 1 && fixture.trusted && fixture.active && fixture.done === 'requested'"))
             throw new InvalidOperationException("The trusted native request failed: " + await core.ExecuteScriptAsync("fixture.error"));
+        Console.WriteLine("PiP phase: trusted document activation and native request confirmed");
         await Until(core, "fixture.entered === 1 && document.pictureInPictureElement === clip");
+        Console.WriteLine("PiP phase: native enter event and video ownership confirmed");
         // Exiting PiP is documented and needs no new activation. Assert the real leave event.
         await core.ExecuteScriptAsync("document.exitPictureInPicture()");
         await Until(core, "fixture.left === 1 && document.pictureInPictureElement === null");
@@ -99,9 +113,9 @@ internal static class Program
     private static async Task<bool> Eval(CoreWebView2 core, string expression) =>
         JsonSerializer.Deserialize<bool>(await core.ExecuteScriptAsync(expression));
 
-    private static async Task<bool> WaitFor(CoreWebView2 core, string expression)
+    private static async Task<bool> WaitFor(CoreWebView2 core, string expression, int attempts = 50)
     {
-        for (int attempt = 0; attempt < 50; attempt++)
+        for (int attempt = 0; attempt < attempts; attempt++)
         {
             if (await Eval(core, expression)) return true;
             await Task.Delay(100);
