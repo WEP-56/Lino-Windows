@@ -11,6 +11,9 @@ public partial class MainWindow
     // No menu or public activation calls this staged entry.
     private static readonly bool ManagedPersistentBrowserEnabled=false;
     private Guid? managedPersistentSpaceId;
+    private bool managedPersistentControlsReady;
+    private bool EffectiveSidebar => managedPersistentControlsReady || settings.ShowSidebar;
+    private bool EffectiveToolbar => managedPersistentControlsReady || settings.ShowToolbar;
     private ManagedTemporaryProxySession? managedPersistentScope;
 
     internal bool HasManagedPersistentLatch=>managedPersistentSpaceId!=null;
@@ -102,10 +105,19 @@ public partial class MainWindow
             if (managedWindowClosed || Space.Id!=spaceId || Active!=startupTab ||
                 !Surface.HasAttachedManagedPersistentTab(spaceId,startupTab.Id,scope))
                 throw new InvalidOperationException("The exact managed Space tab could not attach. Ordinary browsing remains blocked.");
+            // Restore only this owned window's controls, not saved preferences.
+            managedPersistentControlsReady=true;
+            RailPane.IsEnabled=true;
+            ToolbarDock.IsEnabled=true;
+            ClampRail();
+            Render();
             return true;
         }
         catch
         {
+            managedPersistentControlsReady=false;
+            RailPane.IsEnabled=false;
+            ToolbarDock.IsEnabled=false;
             Surface.StopManagedAdmission();
             managedPersistentScope=null;
             profile.Windows.ReleaseHeldSpace(cursor);

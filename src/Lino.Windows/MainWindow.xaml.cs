@@ -361,11 +361,11 @@ public partial class MainWindow : Window
     }
     private void ClampRail(){
         RailColumn.MaxWidth=Math.Max(260, Math.Min(480,ActualWidth*.35));
-        bool visible=settings.ShowSidebar&&!fullscreen;
+        bool visible=EffectiveSidebar&&!fullscreen;
         RailColumn.MinWidth=visible?260:0;
         RailColumn.Width=new GridLength(visible?Math.Clamp(settings.SidebarWidth,260,RailColumn.MaxWidth):0);
         GutterColumn.Width=new GridLength(visible?3:0);
-        Splitter.Visibility=visible?Visibility.Visible:Visibility.Collapsed;
+        Splitter.Visibility=visible&&!HasManagedPersistentLatch?Visibility.Visible:Visibility.Collapsed;
         UpdateRailMonitoring();
         RailPane.Visibility=visible||FloatingRailOpen?Visibility.Visible:Visibility.Collapsed;
         SetPageInsets();
@@ -393,7 +393,7 @@ public partial class MainWindow : Window
         UpdateAddressHost();
         SetPageInsets();
         UpdateRailMonitoring();
-        CaptionSidebarPreview.Visibility=!fullscreen&&!settings.ShowSidebar&&!showToolbar?Visibility.Visible:Visibility.Collapsed;
+        CaptionSidebarPreview.Visibility=!HasManagedPersistentLatch&&!fullscreen&&!EffectiveSidebar&&!showToolbar?Visibility.Visible:Visibility.Collapsed;
         if(CaptionSidebarPreview.IsVisible)
             CaptionSidebarPreview.ToolTip=L("Preview sidebar  ·  ","临时打开侧栏  ·  ")+ShortcutBindings.Hint(settings.ShortcutOverrides,"Ctrl+Shift+S");
         RailHeaderLeft.Children.Clear();RailHeaderRight.Children.Clear();CompactAddressSlot.Children.Clear();compactAddressField=null;compactAddressCopy=null;
@@ -405,7 +405,7 @@ public partial class MainWindow : Window
         var railText=Label(Space.Name,12,"Secondary");railText.FontWeight=FontWeights.SemiBold;railName.Children.Add(railText);
         if(showToolbar){
             if(privateMode||session.Spaces.Count>1||Space.Icon!="•"||Space.Name!="Default")RailHeaderLeft.Children.Add(railName);
-            if(!privateMode)RailHeaderRight.Children.Add(IconButton("Settings",L("Settings","设置"),OpenSettings));
+            if(!ExcludesPublicIntegrations)RailHeaderRight.Children.Add(IconButton("Settings",L("Settings","设置"),OpenSettings));
         }
         if(!showToolbar){
             RailHeaderLeft.Children.Add(IconButton("Sidebar",L("Toggle sidebar","切换侧栏"),ToggleSidebar));
@@ -416,9 +416,9 @@ public partial class MainWindow : Window
                 identity.Margin=new Thickness(4,0,0,0);identity.IsHitTestVisible=false;
                 RailHeaderLeft.Children.Add(identity);
             }
-            if(!privateMode)RailHeaderRight.Children.Add(IconButton("Settings",L("Settings","设置"),OpenSettings));
+            if(!ExcludesPublicIntegrations)RailHeaderRight.Children.Add(IconButton("Settings",L("Settings","设置"),OpenSettings));
             RailHeaderRight.Children.Add(MenuButton());
-            if(!settings.ShowToolbar)BuildCompactAddress();
+            if(!EffectiveToolbar)BuildCompactAddress();
         }
         animateTabIndicator=active!=null && active.Id!=lastActiveIndicator;
         lastActiveIndicator=active?.Id;
@@ -442,14 +442,15 @@ public partial class MainWindow : Window
         else if(favs.Count==0) Favorites.Children.Add(DropHint(TabKind.Favorite));else{
             var tiles=new UniformGrid{Columns=Math.Min(3,favs.Count)}; foreach(var t in favs)tiles.Children.Add(TabRow(t,true));Favorites.Children.Add(tiles);
         }
-        Pinned.Visibility=SpaceDock.Visibility=privateMode?Visibility.Collapsed:Visibility.Visible;
+        Pinned.Visibility=privateMode?Visibility.Collapsed:Visibility.Visible;
+        SpaceDock.Visibility=privateMode||HasManagedPersistentLatch?Visibility.Collapsed:Visibility.Visible;
         var pins=Space.Tabs.Where(t=>t.Kind==TabKind.Pinned).ToList();
         if(pins.Count==0)Pinned.Children.Add(DropHint(TabKind.Pinned));else foreach(var t in pins)Pinned.Children.Add(TabRow(t,false));
         var newTab=new Button{Content=Inline("Add",L("New Tab","新建标签页"),13,"LinoTextPrimary"),HorizontalContentAlignment=HorizontalAlignment.Left,Height=36};newTab.SetResourceReference(StyleProperty,"ChromeButton");newTab.Click+=(_,_)=>OpenLauncher();TabList.Children.Add(newTab);
         foreach(var t in Space.Tabs.Where(t=>t.Kind==TabKind.Normal)) TabList.Children.Add(TabRow(t,false));
         if(!privateMode){WireDrop(Favorites,TabKind.Favorite);WireDrop(Pinned,TabKind.Pinned);}WireDrop(TabList,TabKind.Normal);
         SpaceButtons.Children.Clear();
-        foreach(var s in session.Spaces){
+        foreach(var s in session.Spaces.Where(_=>!HasManagedPersistentLatch)){
             var emoji=SpaceEmoji.Create(s.Icon,20);
             var dockItem=new Grid {Height=32,Width=32};
             dockItem.Children.Add(emoji);
@@ -559,11 +560,12 @@ public partial class MainWindow : Window
         return changed;
     }
     private void SelectTab(TabState t){
-        if(Active==t||HasManagedPersistentLatch&&!CanUseManagedPersistentSpace(Space.Id))return;
+        if(Active==t||HasManagedPersistentLatch&&(!Space.Tabs.Contains(t)||!CanUseManagedPersistentSpace(Space.Id)))return;
         profile.Windows.Select(cursor,Space.Id,t.Id);EndAddressEdit();Persist();Render();_=ShowActive();
     }
     private void OpenUrl(string url,SpaceState? owner=null){
-        if(!CanWriteWindowSpace((owner??Space).Id))return;
+        if(!CanWriteWindowSpace((owner??Space).Id) ||
+            HasManagedPersistentLatch && owner!=null && !ReferenceEquals(owner,Space))return;
         if (managedTemporaryWindow&&!ready) return;
         if(AddressBar.Resolve(url,settings,Space) is not { } uri)return;
         owner??=Space;var t=new TabState{Id=Guid.NewGuid(),Url=uri.AbsoluteUri,Title=HostTitle(uri.AbsoluteUri)};

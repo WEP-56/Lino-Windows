@@ -42,7 +42,7 @@ public partial class MainWindow
         Closed+=(_,_)=>{railHover.Stop();CloseFloatingAddress();CloseFloatingRail();};
     }
 
-    private bool AllowFloatingRail=>ready&&!settings.ShowSidebar&&!fullscreen&&WindowState!=WindowState.Minimized;
+    private bool AllowFloatingRail=>ready&&!EffectiveSidebar&&!fullscreen&&WindowState!=WindowState.Minimized;
     private void UpdateRailMonitoring()
     {
         if(!AllowFloatingRail){enteredRailAt=null;leftRailAt=null;CloseFloatingRail();}
@@ -54,7 +54,7 @@ public partial class MainWindow
     private void ToggleFloatingRail()
     {
         if(FloatingRailOpen){CloseFloatingRail(restoreFocus:true);return;}
-        if(settings.ShowSidebar){
+        if(EffectiveSidebar){
             var item=TabList.Children.OfType<Button>().FirstOrDefault();
             item?.Focus();
             return;
@@ -128,7 +128,7 @@ public partial class MainWindow
         floatingRail.IsOpen=false;
         floatingRailHost?.Children.Remove(RailPane);
         ShellGrid.Children.Add(RailPane);
-        RailPane.Visibility=settings.ShowSidebar&&!fullscreen?Visibility.Visible:Visibility.Collapsed;
+        RailPane.Visibility=EffectiveSidebar&&!fullscreen?Visibility.Visible:Visibility.Collapsed;
         floatingRail.Child=null;floatingRail=null;floatingRailHost=null;floatingRailCard=null;
         railGripDragging=false;railSuppressEdge=true;railKeyboardMode=false;beforeRailFocus=null;leftRailAt=null;enteredRailAt=null;
         if(restoreFocus&&wasKeyboardFocus){

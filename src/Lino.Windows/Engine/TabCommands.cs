@@ -12,6 +12,9 @@ public sealed partial class TabSurface
 
     void Navigate(Page page, string url)
     {
+        // WebView2 may start an HTTP request before NavigationStarting
+        // cancellation takes effect. Reject app navigation before native entry.
+        if (IsSpaceRendererBlocked?.Invoke(page.SpaceId)==true) return;
         if (!IsWebAddress(url))
         {
             page.Error = "Only HTTP and HTTPS addresses can be opened here.";
@@ -26,8 +29,16 @@ public sealed partial class TabSurface
         pages.GetValueOrDefault(tabId) is { Core: not null, Loading: false, Error: null, PrivateMode: false } page &&
         page.SpaceId == spaceId && page.Url == url;
 
-    public void Back() { if (selected?.Core is { CanGoBack: true } c) c.GoBack(); }
-    public void Forward() { if (selected?.Core is { CanGoForward: true } c) c.GoForward(); }
+    public void Back()
+    {
+        if (selected is { Core: { CanGoBack: true } core } page && IsSpaceRendererBlocked?.Invoke(page.SpaceId)!=true)
+            core.GoBack();
+    }
+    public void Forward()
+    {
+        if (selected is { Core: { CanGoForward: true } core } page && IsSpaceRendererBlocked?.Invoke(page.SpaceId)!=true)
+            core.GoForward();
+    }
     public void Stop() => selected?.Core?.Stop();
     public void Reload()
     {

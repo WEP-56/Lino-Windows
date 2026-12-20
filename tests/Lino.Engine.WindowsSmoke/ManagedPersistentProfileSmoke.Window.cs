@@ -4,6 +4,7 @@ using System.Net.Sockets;
 using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Threading;
 using Lino.Core;
 using Lino.Core.Privacy;
@@ -25,6 +26,10 @@ internal static partial class ManagedPersistentProfileSmoke
         string nonce=Guid.NewGuid().ToString("N");
         var destination=new Uri($"http://lino-held-window-{nonce}.invalid/route?run={nonce}");
         const string title="Owned normal MainWindow upstream marker";
+        const string secondTitle="Second owned tab via managed route";
+        var secondDestination=new Uri(destination,"/second?run="+nonce);
+        var peerSpaceId=Guid.NewGuid();
+        Guid? secondTabId=null;
         using var upstream=new TcpListener(IPAddress.Loopback,0){ExclusiveAddressUse=true};
         upstream.Start();
         var proxy=new SavedProxyProfile(Guid.NewGuid(),"Owned held-window upstream",$"http://{upstream.LocalEndpoint}");
@@ -36,12 +41,15 @@ internal static partial class ManagedPersistentProfileSmoke
         {
             var settings=seed.LoadSettings();
             settings.OnboardingComplete=true;
+            settings.ShowSidebar=false;
+            settings.ShowToolbar=false;
             settings.SavedProxies.Add(proxy);
             seed.SaveSettings(settings);
             var session=seed.LoadSession();
             var space=session.Spaces.Single();
             space.Id=target.FixtureSpaceId;
             space.Name="Owned held normal Space fixture";
+            session.Spaces.Add(new SpaceState{Id=peerSpaceId,Name="Unrelated synthetic Space"});
             session.SelectedSpaceId=space.Id;
             space.Tabs.Add(tab);
             space.SelectedTabId=tab.Id;
@@ -122,6 +130,8 @@ internal static partial class ManagedPersistentProfileSmoke
                     await ExclusivePersistentSpaceSmoke.CheckCookieAsync(core,seedMarker,storageAddress,token);
                     RequirePrivateBoundary(window);
                     VerifyLogicalAndHistory(profile,expectedNewVisit:true);
+                    await ExerciseOwnedControlsAsync(window,profile,surface);
+                    VerifyLogicalAndHistory(profile,expectedNewVisit:true);
                     Console.WriteLine("PASS actual held MainWindow restored its original tab and reached only the owned marker, kept normal history/cookie, and excluded public activation and Agent");
                 }
                 finally { surface.PageChanged-=Observe; }
@@ -155,13 +165,70 @@ internal static partial class ManagedPersistentProfileSmoke
 
         void VerifyLogicalAndHistory(BrowserProfile profile,bool expectedNewVisit)
         {
-            var space=profile.Session.Spaces.Single();
+            var space=profile.Session.Spaces.Single(state=>state.Id==target.FixtureSpaceId);
             var history=profile.Store.GetHistory(space.Id);
-            if(space.Id!=target.FixtureSpaceId || space.SelectedTabId!=tab.Id || space.Tabs.Single().Id!=tab.Id ||
+            if(space.Id!=target.FixtureSpaceId || space.SelectedTabId!=tab.Id || space.Tabs.Count!=(secondTabId.HasValue?2:1) || !space.Tabs.Any(saved=>saved.Id==tab.Id) ||
+                (secondTabId.HasValue&&!space.Tabs.Any(saved=>saved.Id==secondTabId&&saved.Url==secondDestination.AbsoluteUri)) ||
                 !ManagedSpaceIntent.ReservesOrdinaryRenderer(space.Preferences) ||
                 !history.Any(entry=>entry.Url==storageAddress) ||
                 history.Any(entry=>entry.Url==destination.AbsoluteUri)!=expectedNewVisit)
                 throw new InvalidOperationException("The original Space selection, logical tab, held intent or scoped normal history changed unexpectedly.");
+        }
+
+        async Task ExerciseOwnedControlsAsync(MainWindow window,BrowserProfile profile,TabSurface surface)
+        {
+            const BindingFlags members=BindingFlags.Instance|BindingFlags.NonPublic;
+            var space=profile.Session.Spaces.Single(state=>state.Id==target.FixtureSpaceId);
+            var peer=profile.Session.Spaces.Single(state=>state.Id==peerSpaceId);
+            var cursor=(WindowSessions.View)typeof(MainWindow).GetField("cursor",members)!.GetValue(window)!;
+            var tabList=(StackPanel)window.FindName("TabList");
+            var newTab=(Button)tabList.Children[0];
+            var address=(Button)window.FindName("AddressDisplay");
+            if(!newTab.IsEnabled || !newTab.IsVisible || !address.IsEnabled || !address.IsVisible ||
+                ((FrameworkElement)window.FindName("SpaceDock")).IsVisible ||
+                profile.Settings.ShowSidebar || profile.Settings.ShowToolbar)
+                throw new InvalidOperationException("Owned navigation and tab controls did not restore without changing the layout settings.");
+            typeof(MainWindow).GetMethod("SwitchSpace",members)!.Invoke(window,[peer]);
+            typeof(MainWindow).GetMethod("OpenUrl",members)!.Invoke(window,[secondDestination.AbsoluteUri,peer]);
+            if(cursor.SpaceId!=space.Id || peer.Tabs.Count!=0 || profile.HasRequestedSpaceEnvironment(peer.Id))
+                throw new InvalidOperationException("The managed window reached an unrelated Space through a shell command.");
+
+            var secondPage=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            void ObserveSecond(TabPageState state)
+            {
+                if(state.SpaceId!=space.Id.ToString() || state.TabId==tab.Id.ToString()) return;
+                if(!state.IsLoading && state.Error is { Length:>0 } error)
+                    secondPage.TrySetException(new InvalidOperationException("Owned second tab failed: "+error));
+                else if(state.Url==secondDestination.AbsoluteUri && state.Title==secondTitle) secondPage.TrySetResult();
+            }
+
+            service=ServeMarkerAsync(upstream,secondDestination,secondTitle,stop.Token);
+            surface.PageChanged+=ObserveSecond;
+            try
+            {
+                newTab.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                var launcher=typeof(MainWindow).GetField("modalLauncher",members)!.GetValue(window);
+                var editor=(TextBox?)launcher?.GetType().GetProperty("Editor")?.GetValue(launcher);
+                if(editor is null || !editor.IsVisible || PresentationSource.FromVisual(editor) is not { } source)
+                    throw new InvalidOperationException("The owned tab launcher did not open.");
+                editor.Text=secondDestination.AbsoluteUri;
+                editor.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,source,Environment.TickCount,Key.Enter)
+                    { RoutedEvent=Keyboard.PreviewKeyDownEvent });
+                await secondPage.Task.WaitAsync(token);
+                await service.WaitAsync(token);
+                secondTabId=space.Tabs.Single(candidate=>candidate.Id!=tab.Id).Id;
+                if(cursor.SelectedTab(space.Id)!=secondTabId || profile.HasRequestedSpaceEnvironment(space.Id))
+                    throw new InvalidOperationException("The owned new tab did not select and navigate exclusively through the managed profile.");
+
+                var originalRow=tabList.Children.OfType<Grid>().Select(row=>row.Children.OfType<Button>().First())
+                    .Single(button=>(string?)button.ToolTip==title+"\n"+destination.AbsoluteUri);
+                if(!originalRow.IsEnabled) throw new InvalidOperationException("The original owned tab selector is disabled.");
+                originalRow.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                if(cursor.SelectedTab(space.Id)!=tab.Id)
+                    throw new InvalidOperationException("The owned tab selector could not return to the original tab.");
+            }
+            finally { surface.PageChanged-=ObserveSecond; }
         }
 
         void RequirePrivateBoundary(MainWindow window)

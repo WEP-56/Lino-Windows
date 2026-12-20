@@ -18,9 +18,9 @@ public partial class MainWindow
     private bool suppressAddressEdge;
 
     private bool FloatingAddressOpen=>floatingAddress?.IsOpen==true;
-    private bool DockedAddressVisible=>!fullscreen&&Active!=null&&settings.ShowToolbar;
+    private bool DockedAddressVisible=>!fullscreen&&Active!=null&&EffectiveToolbar;
     private bool AllowFloatingAddress=>AddressPeekPolicy.IsAvailable(
-        Active!=null,settings.ShowToolbar,settings.SidebarRight,fullscreen,ready&&WindowState!=WindowState.Minimized);
+        Active!=null,EffectiveToolbar,settings.SidebarRight,fullscreen,ready&&WindowState!=WindowState.Minimized);
 
     private void UpdateAddressHost()
     {

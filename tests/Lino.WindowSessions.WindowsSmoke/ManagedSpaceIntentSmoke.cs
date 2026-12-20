@@ -23,7 +23,8 @@ internal static class ManagedSpaceIntentSmoke
         string restoredAddress=ProxyFixture.Origin+"/route?intent=restore";
         string externalAddress=ProxyFixture.Origin+"/route?intent=external";
         string allowedAddress=ProxyFixture.Origin+"/route?intent=ordinary";
-        string cachedAddress=ProxyFixture.Origin+"/route?intent=cached-navigation";
+        string cachedAddress=ProxyFixture.Origin+"/route?intent=cached-navigation-"+Guid.NewGuid().ToString("N");
+        string recoveredAddress=ProxyFixture.Origin+"/route?intent=ordinary-control-"+Guid.NewGuid().ToString("N");
         Guid reservedId,ordinaryId,unknownId;
         using(var seed=new BrowserStore(database))
         {
@@ -125,25 +126,56 @@ internal static class ManagedSpaceIntentSmoke
             // Synthetic in-memory-only reservation after controller creation:
             // this proves the same entry gate rejects a previously cached view.
             var core=grid.Children.OfType<WebView2>().Single(view=>view.IsVisible).CoreWebView2;
-            var canceled=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var nativeDispatch=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var controlLoaded=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             void Starting(object? sender,CoreWebView2NavigationStartingEventArgs args)
             {
-                if (args.Uri==cachedAddress) canceled.TrySetResult(args.Cancel);
+                if (args.Uri==cachedAddress) nativeDispatch.TrySetResult(args.Cancel);
+            }
+            void ControlPage(TabPageState state)
+            {
+                if(state.SpaceId!=ordinaryId.ToString() || state.Url!=recoveredAddress || state.IsLoading) return;
+                if(state.Error is not null) controlLoaded.TrySetException(new InvalidOperationException(state.Error));
+                else if(state.Title=="Ordinary unreserved Space marker") controlLoaded.TrySetResult();
             }
             core.NavigationStarting+=Starting;
+            surface.PageChanged+=ControlPage;
             ordinaryState.Preferences[ManagedSpaceIntent.Preference]=ManagedSpaceIntent.ReservedV1;
             try
             {
                 Check(!await surface.ShowAsync(ordinaryId.ToString(),ordinaryState.Tabs.Single().Id.ToString(),cachedAddress),
                     "ordinary renderer admission also rejects a previously cached tab");
                 surface.Navigate(cachedAddress);
-                Check(await canceled.Task.WaitAsync(TimeSpan.FromSeconds(5)) && !proxy.Received(cachedAddress),
-                    "native navigation from a cached renderer is canceled before contacting the proxy");
+                // This in-memory fixture exercises the app dispatch guard,
+                // not retroactive revocation of network activity in a live page.
+                await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                bool documentUnchanged=core.Source==allowedAddress;
+                ordinaryState.Preferences.Remove(ManagedSpaceIntent.Preference);
+
+                string Evidence()
+                {
+                    bool dispatched=nativeDispatch.Task.IsCompletedSuccessfully;
+                    return $"native dispatch={dispatched}, cancel observer={(dispatched ? nativeDispatch.Task.Result.ToString() : "not raised")}, "+
+                        $"denied marker at proxy={proxy.Received(cachedAddress)}, allowed control at proxy={proxy.Received(recoveredAddress)}, "+
+                        $"cached document unchanged={documentUnchanged}.";
+                }
+
+                // The exact same renderer and proxy must still carry a fresh
+                // permitted marker; it does not count as the denied request.
+                surface.Navigate(recoveredAddress);
+                try {await controlLoaded.Task.WaitAsync(TimeSpan.FromSeconds(15));}
+                catch(Exception error) when(error is TimeoutException or InvalidOperationException)
+                {throw new InvalidOperationException("Cached reserved app-navigation control failed: "+Evidence(),error);}
+                if(!documentUnchanged || nativeDispatch.Task.IsCompletedSuccessfully ||
+                    proxy.Received(cachedAddress) || !proxy.Received(recoveredAddress))
+                    throw new InvalidOperationException("Cached reserved app-navigation proof failed: "+Evidence());
+                Console.WriteLine("PASS cached reserved app navigation never entered WebView2 or reached the proxy; the same renderer carried the allowed control");
             }
             finally
             {
                 ordinaryState.Preferences.Remove(ManagedSpaceIntent.Preference);
                 core.NavigationStarting-=Starting;
+                surface.PageChanged-=ControlPage;
             }
         }
         finally { window.Close(); }
