@@ -120,6 +120,10 @@ internal sealed class OwnedLoopbackRelay : IAsyncDisposable
             catch (Exception) { return; } // An unavailable policy never authorizes a client.
             inspect.Token.ThrowIfCancellationRequested();
             if (elapsed.ElapsedMilliseconds>=InspectionMilliseconds) return;
+            // The callback approves only the exact still-established peer.
+            if (LoopbackTcpOwner.TryGetPeerProcessId(front)!=peer) return;
+            inspect.Token.ThrowIfCancellationRequested();
+            if (elapsed.ElapsedMilliseconds>=InspectionMilliseconds) return;
         }
 
         using var backend=await OwnedLoopbackConnection.ConnectAsync(child,backendPort,stop).ConfigureAwait(false);
