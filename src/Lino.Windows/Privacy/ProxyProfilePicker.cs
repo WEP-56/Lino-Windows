@@ -63,6 +63,12 @@ internal sealed class ProxyProfilePicker
         Populate(initialProfile,initialSystem);
     }
 
+    internal void FocusRoute()
+    {
+        options.BringIntoView();
+        options.Focus();
+    }
+
     private Option? Current => options.SelectedItem as Option;
     private SavedProxyProfile? Selected => Current is { Id: { } id } && id!=Guid.Empty
         ? draft.FirstOrDefault(profile=>profile.Id==id) : null;

@@ -1,6 +1,6 @@
 # 移植验收表
 
-基线：[LinoBrowser 6350d403](https://github.com/the-lino/LinoBrowser/tree/6350d4030cf241f60efd526d4f69f75fe7427d5c)。[逐项原版验收门槛](reference/UPSTREAM-PARITY-GATES.md) 和 [视觉基线](reference/VISUAL-BASELINE.md) 区分原作者发布的 macOS 实图和源码量取的布局；旧版原图不能冒充当前 Windows 的实拍。
+基线：[LinoBrowser 6350d403](https://github.com/the-lino/LinoBrowser/tree/6350d4030cf241f60efd526d4f69f75fe7427d5c)（历史基线；当前目标见 [v1.3.0 对齐清单](reference/UPSTREAM-1.3-PARITY.md)）。[逐项原版验收门槛](reference/UPSTREAM-PARITY-GATES.md) 和 [视觉基线](reference/VISUAL-BASELINE.md) 区分原作者发布的 macOS 实图和源码量取的布局；旧版原图不能冒充当前 Windows 的实拍。
 
 ## Windows 实现取舍
 

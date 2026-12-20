@@ -257,7 +257,11 @@ public partial class MainWindow : Window
             Item("Tab",L("Toggle toolbar","显示或隐藏工具栏"),ToggleToolbar,"Ctrl+Shift+D");
             Item("Globe",settings.ShowFullAddress?L("Hide Full URL","隐藏完整网址"):L("Show Full URL","显示完整网址"),ToggleFullAddress);
             Item("FullScreen",L("Full screen","全屏"),ToggleFullScreen,"F11");
-            if(!privateMode)Item("Settings",L("Settings","设置"),OpenSettings,"Ctrl+Comma");
+            if(!privateMode)
+            {
+                Item("Globe",L("Proxy for this Space…","此空间的代理…"),OpenSpaceProxy);
+                Item("Settings",L("Settings","设置"),OpenSettings,"Ctrl+Comma");
+            }
             menu.IsOpen=true;
         });
         return button;

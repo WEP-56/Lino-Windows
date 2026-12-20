@@ -40,6 +40,12 @@ internal static class Program
                         !aclRules.Any(r => r.AccessControlType == AccessControlType.Deny && net.Equals(r.IdentityReference)) ||
                         aclRules.Any(r => r.AccessControlType == AccessControlType.Allow && !identity.User.Equals(r.IdentityReference)))
                         throw new Exception("Unexpected bridge owner or ACL.");
+                    await AgentContract.WriteAsync(pipe,new JsonObject { ["method"]="tab.list" },AgentContract.RequestLimit,timeout.Token);
+                    // Let the server write before reading, as a descheduled client would.
+                    await Task.Delay(250,timeout.Token);
+                    var delayed = await AgentContract.ReadAsync(pipe,AgentContract.ReplyLimit,timeout.Token);
+                    if ((string?)delayed["tabs"]?[0]?["title"] != "Fixture tab")
+                        throw new Exception("The bridge dropped a reply before the client could read it.");
                 }
                 var (code, result) = await Invoke(args[0], "tabs --json");
                 if (code != 0 || (string?)result["tabs"]![0]!["url"] != "https://local.example" ||

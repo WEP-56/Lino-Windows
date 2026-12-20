@@ -14,7 +14,7 @@ internal static class SpacePrivacyDialog
 {
     // Commit the draft only after validating all fields. Caller owns SaveSession.
     public static bool Edit(Window owner, SpaceState space,IReadOnlyList<SavedProxyProfile> profiles,
-        IReadOnlyList<SpaceState> spaces,Func<IReadOnlyList<SavedProxyProfile>,bool> saveProfiles)
+        IReadOnlyList<SpaceState> spaces,Func<IReadOnlyList<SavedProxyProfile>,bool> saveProfiles,bool focusProxy=false)
     {
         var prefs = space.Preferences;
         var dialog = new Window { Title = L("Privacy & network","隐私与连接") + " · " + space.Name, Owner = owner, ShowInTaskbar = false,
@@ -69,6 +69,7 @@ internal static class SpacePrivacyDialog
         body.Children.Add(ToolWindow.Label(L("Select a saved endpoint, set one for this Space, or follow Windows settings. Credentials are not stored here.",
             "可选用已保存的代理、给此空间单独设置，或跟随 Windows。此处不存储代理账号密码。"),12.5,muted:true));
         var routes = new ProxyProfilePicker(dialog,body,prefs,profiles,spaces);
+        if (focusProxy) dialog.Loaded+=(_,_)=>routes.FocusRoute();
         bool quitOnSave = false;
         var error = ToolWindow.Label("",12.5); error.Margin = new Thickness(0,7,0,0); body.Children.Add(error);
         var cancel = ToolWindow.Button(L("Cancel","取消"),() => dialog.DialogResult = false); cancel.IsCancel=true;
