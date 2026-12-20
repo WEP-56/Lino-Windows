@@ -188,7 +188,7 @@ internal static partial class ManagedTemporarySpaceWindowSmoke
         Console.WriteLine("PASS actual managed window used both owned HTTP hops in order; first-hop refusal never contacted the reachable exit");
     }
 
-    private static async Task ServeChainEntryAsync(TcpListener first,IPEndPoint second,string authority,
+    internal static async Task ServeChainEntryAsync(TcpListener first,IPEndPoint second,string authority,
         string path,string address,string response,string body,bool reject,TaskCompletionSource wireReady,
         Task browserEnded,CancellationToken token)
     {
@@ -244,7 +244,7 @@ internal static partial class ManagedTemporarySpaceWindowSmoke
         throw new InvalidOperationException("The first hop exceeded its bounded request allowance.");
     }
 
-    private static async Task ServeChainExitAsync(TcpListener second,string authority,string path,string address,
+    internal static async Task ServeChainExitAsync(TcpListener second,string authority,string path,string address,
         string response,string body,Task markerForwarded,CancellationToken token)
     {
         using var peer=await second.AcceptTcpClientAsync(token);

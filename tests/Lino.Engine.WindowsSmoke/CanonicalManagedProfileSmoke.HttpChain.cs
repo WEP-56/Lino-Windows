@@ -1,0 +1,214 @@
+using System.IO;
+using System.Net;
+using System.Net.Sockets;
+using System.Runtime.InteropServices;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Threading;
+using Lino.Core;
+using Lino.Core.Privacy;
+using Lino.Windows;
+using Lino.Windows.Engine;
+using Microsoft.Web.WebView2.Wpf;
+
+namespace Lino.Engine.WindowsSmoke;
+
+internal static partial class CanonicalManagedProfileSmoke
+{
+    internal const string HttpChainSwitch="--canonical-managed-http-chain";
+
+    internal static int RunHttpChain(string archive)
+    {
+        try
+        {
+            if (!OperatingSystem.IsWindows() || RuntimeInformation.ProcessArchitecture!=Architecture.X64 ||
+                !Environment.UserInteractive || Environment.GetEnvironmentVariable("GITHUB_ACTIONS")!="true" ||
+                Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT")!="github-hosted" ||
+                Environment.GetEnvironmentVariable("LINO_CANONICAL_CHAIN_RUNNER")!="github-hosted" ||
+                Environment.GetEnvironmentVariable("GITHUB_REF")!="refs/heads/main" ||
+                Environment.GetEnvironmentVariable("GITHUB_WORKFLOW_REF")!=
+                    "WEP-56/Lino-Windows/.github/workflows/windows-canonical-managed-chain.yml@refs/heads/main")
+                throw new InvalidOperationException("Canonical chain smoke requires its distinct disposable GitHub-hosted Windows job.");
+            var app=new CanonicalChainApp(ClaimEmptyCanonicalRoot(),archive){ShutdownMode=ShutdownMode.OnExplicitShutdown};
+            return app.Run();
+        }
+        catch(Exception error){Console.Error.WriteLine(error);return 1;}
+    }
+
+    private sealed class CanonicalChainApp(string root,string archive) : App
+    {
+        protected override async void OnStartup(StartupEventArgs args)
+        {
+            // Use the real default App.Profile provider, but not product
+            // process registration, external activation or automatic windows.
+            int result=0;
+            try {await VerifyCanonicalChainAsync(this,root,archive);}
+            catch(Exception error){Console.Error.WriteLine(error);result=1;}
+            finally {Shutdown(result);}
+        }
+    }
+
+    private static async Task VerifyCanonicalChainAsync(App app,string root,string archive)
+    {
+        using var budget=new CancellationTokenSource(TimeSpan.FromSeconds(145));
+        var token=budget.Token;
+        using var origin=new Fixture();
+        using var first=new TcpListener(IPAddress.Loopback,0){ExclusiveAddressUse=true};
+        using var second=new TcpListener(IPAddress.Loopback,0){ExclusiveAddressUse=true};
+        first.Start();
+        second.Start();
+        var entry=new SavedProxyProfile(Guid.NewGuid(),"Canonical owned chain entry",$"http://{first.LocalEndpoint}");
+        var exit=new SavedProxyProfile(Guid.NewGuid(),"Canonical owned chain exit",$"http://{second.LocalEndpoint}");
+        var routes=new[]{entry,exit};
+        var chain=SavedHttpProxyChains.Create("Canonical known ordered pair",entry,exit,routes,[]);
+        string seedMarker="canonical-chain-"+Guid.NewGuid().ToString("N"), seedAddress=origin.Url+"probe?chain-seed";
+        Guid id,tabId;
+        using (var seed=new BrowserStore(Path.Combine(root,"browser.db")))
+        {
+            var settings=seed.LoadSettings();
+            settings.OnboardingComplete=true;
+            settings.RestoreSession=true;
+            settings.SavedProxies.AddRange(routes);
+            settings.SavedHttpChains=[chain];
+            seed.SaveSettings(settings);
+            var session=seed.LoadSession();
+            var space=session.Spaces.Single();
+            id=space.Id;
+            var tab=new TabState{Url="about:blank",Title="Original owned canonical tab"};
+            tabId=tab.Id;
+            space.Tabs.Add(tab);
+            space.SelectedTabId=tabId;
+            space.Preferences[SavedProxyProfiles.Preference]=entry.Id.ToString("D");
+            seed.SaveSession(session);
+            seed.RecordVisit(id,seedAddress,"Prior owned canonical chain history");
+            seed.ReserveManagedHttpChainOnRestart(session,settings,id,chain);
+        }
+        string udf=Path.Combine(root,"WebView2",id.ToString("N"));
+        Console.WriteLine("Canonical V3 phase: seed cookies/storage in the original ordinary default profile.");
+        await using (var before=new ExclusivePersistentSpaceSmoke.View())
+        {
+            await before.OpenAsync(udf,seedAddress,token);
+            if(!ManagedWebViewProfileTarget.MatchesOrdinaryProfile(before.Core,udf))
+                throw new InvalidOperationException("The seed did not use the exact canonical ordinary profile.");
+            await ExclusivePersistentSpaceSmoke.SeedAsync(before.Core,seedMarker,token);
+        }
+
+        var profile=app.Profile;
+        if(profile.ManagedStartupFixture is not null || !profile.IsSpaceRendererBlocked(id) ||
+           profile.HasRequestedSpaceEnvironment(id) || profile.Store.ReadManagedStartupRoutePlan(profile.Session,profile.Settings,id)!=null ||
+           profile.Store.ReadManagedStartupRoutePlan(profile.Session,profile.Settings,id,allowChain:true)!=new ManagedStartupRoute(entry,exit))
+            throw new InvalidOperationException("The real App.Profile did not hold the V3 route and deny default V2 admission.");
+        // The ordinary UI displays the held reservation without waking a renderer.
+        var resources=new ResourceDictionary{Source=new Uri("pack://application:,,,/LinoBrowser;component/Visual/Chrome.xaml")};
+        app.Resources.MergedDictionaries.Add(resources);
+        var held=new MainWindow(profile);
+        try
+        {
+            held.Show();
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            if(!((FrameworkElement)held.FindName("ErrorBox")).IsVisible ||
+               ((Button)held.FindName("PickHeldManagedArchive")).IsEnabled ||
+               ((TabSurface)held.FindName("Surface")).IsVisible || profile.HasRequestedSpaceEnvironment(id) ||
+               first.Pending() || second.Pending())
+                throw new InvalidOperationException("Ordinary canonical V3 restore enabled a renderer, route traffic or staged V3 launch.");
+        }
+        finally {held.Close();app.Resources.MergedDictionaries.Remove(resources);}
+
+        // Actual production App.Profile target and native engine. The product
+        // MainWindow V3 startup gate is not enabled by this test.
+        await CheckCanonicalChainWindowAsync(archive,profile,id,udf,seedAddress,seedMarker,first,second,false,token);
+        await CheckCanonicalChainWindowAsync(archive,profile,id,udf,seedAddress,seedMarker,first,second,true,token);
+        var saved=profile.Store.LoadSession().Spaces.Single();
+        if(saved.Id!=id || saved.SelectedTabId!=tabId || saved.Tabs.Single().Id!=tabId ||
+           !profile.Store.GetHistory(id).Any(entry=>entry.Url==seedAddress) || !profile.IsSpaceRendererBlocked(id))
+            throw new InvalidOperationException("The canonical named Space lost its logical tabs, held state or history.");
+        await using (var after=new ExclusivePersistentSpaceSmoke.View())
+        {
+            await after.OpenAsync(udf,seedAddress,token);
+            if(!ManagedWebViewProfileTarget.MatchesOrdinaryProfile(after.Core,udf))
+                throw new InvalidOperationException("Reopen did not use the original canonical profile.");
+            await ExclusivePersistentSpaceSmoke.CheckAsync(after.Core,seedMarker,seedAddress,token);
+        }
+        Console.WriteLine("PASS exact canonical App.Profile V3 HTTP chain, entry refusal without an exit connection, and normal storage after retirement");
+    }
+
+    private static async Task CheckCanonicalChainWindowAsync(string archive,BrowserProfile profile,Guid id,string udf,
+        string seedAddress,string seedMarker,TcpListener first,TcpListener second,bool reject,CancellationToken token)
+    {
+        using var stop=CancellationTokenSource.CreateLinkedTokenSource(token);
+        string scenario=reject?"entry refusal":"ordered marker";
+        string nonce=Guid.NewGuid().ToString("N"), host="lino-canonical-chain-"+nonce+".invalid";
+        string path="/canonical-chain-"+nonce, address=(reject?"https":"http")+"://"+host+path;
+        string authority=host+(reject?":443":":80");
+        string body=$"<title>{nonce}</title><link rel=\"icon\" href=\"data:,\">";
+        string response=$"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n";
+        var anchor=new WebView2{Width=1,Height=1,Focusable=false,IsHitTestVisible=false,
+            HorizontalAlignment=HorizontalAlignment.Left,VerticalAlignment=VerticalAlignment.Top};
+        var view=new WebView2();
+        var panel=new Grid();
+        panel.Children.Add(anchor);
+        panel.Children.Add(view);
+        var window=new Window{Width=520,Height=380,Content=panel,ShowInTaskbar=false};
+        var wire=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var browserEnded=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        ManagedTemporaryProxySession? scope=null;
+        Task? server=null;
+        Task<TcpClient>? unexpectedExit=null;
+        bool transferred=false;
+        try
+        {
+            Console.WriteLine($"Canonical V3 phase: start exact engine, {scenario}.");
+            window.Show();
+            await TabSurface.WaitUntilLoadedAsync(anchor,token);
+            transferred=true;
+            scope=await ManagedTemporaryProxySession.StartReservedPersistentAsync(anchor,id,archive,token,allowChain:true);
+            await TabSurface.WaitUntilLoadedAsync(view,token);
+            var core=await scope.AttachAsync(view,token);
+            if(!scope.OwnsReservedPersistentSpace(id) || !ManagedWebViewProfileTarget.MatchesOrdinaryProfile(core,udf) ||
+               profile.HasRequestedSpaceEnvironment(id) || first.Pending() || second.Pending())
+                throw new InvalidOperationException("The new canonical managed controller had a wrong profile or sent premature traffic.");
+            await ExclusivePersistentSpaceSmoke.CheckCookieAsync(core,seedMarker,seedAddress,token);
+            if(reject) unexpectedExit=second.AcceptTcpClientAsync(stop.Token).AsTask();
+            var entry=ManagedTemporarySpaceWindowSmoke.ServeChainEntryAsync(first,(IPEndPoint)second.LocalEndpoint,
+                authority,path,address,response,body,reject,wire,browserEnded.Task,stop.Token);
+            server=reject ? entry : Task.WhenAll(entry,ManagedTemporarySpaceWindowSmoke.ServeChainExitAsync(
+                second,authority,path,address,response,body,wire.Task,stop.Token));
+            if(!scope.AdmitNavigation(view,address)) throw new InvalidOperationException("The exact V3 browser could not admit the owned navigation.");
+            var navigation=WebViewFrontendGateSmoke.NavigateAsync(core,address,nonce,token);
+            await (await Task.WhenAny(navigation,server).WaitAsync(token));
+            if((await navigation)==reject) throw new InvalidOperationException($"Canonical chain {scenario} returned the wrong browser outcome.");
+            browserEnded.TrySetResult();
+            await wire.Task.WaitAsync(token);
+            if(!reject)await server.WaitAsync(token); // Refusal listener stays armed until exact retirement.
+            Console.WriteLine($"Canonical V3 phase: {scenario} confirmed; close the exact browser.");
+        }
+        finally
+        {
+            try
+            {
+                if(scope is not null) await scope.DisposeAsync();
+                else if(!transferred) anchor.Dispose();
+            }
+            finally
+            {
+                stop.Cancel();
+                window.Close();
+                try {if(server is not null)await WebViewFrontendGateSmoke.DrainServerAsync(server,stop.Token);}
+                finally
+                {
+                    if(unexpectedExit is not null)
+                    {
+                        try
+                        {
+                            using var unexpected=await unexpectedExit.WaitAsync(TimeSpan.FromSeconds(2));
+                            throw new InvalidOperationException("The reachable exit was contacted after entry refusal.");
+                        }
+                        catch(OperationCanceledException) when(stop.IsCancellationRequested){}
+                    }
+                }
+            }
+        }
+        if(first.Pending() || second.Pending())
+            throw new InvalidOperationException("Unexpected canonical chain traffic remained after the exact scope retired.");
+    }
+}

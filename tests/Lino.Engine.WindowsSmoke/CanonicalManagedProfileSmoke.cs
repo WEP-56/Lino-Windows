@@ -16,7 +16,7 @@ using Microsoft.Web.WebView2.Core;
 namespace Lino.Engine.WindowsSmoke;
 
 // Test assembly only. Never starts product App.OnStartup or a managed helper.
-internal static class CanonicalManagedProfileSmoke
+internal static partial class CanonicalManagedProfileSmoke
 {
     internal const string Switch="--canonical-managed-profile";
 
