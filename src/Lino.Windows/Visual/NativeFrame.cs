@@ -57,11 +57,18 @@ public partial class MainWindow
     private void InitNativeFrame()
     {
         frameHandle=new WindowInteropHelper(this).Handle;
-        // Order matters: allow our maximize/WorkArea hook to see the message
-        // before WPF WindowChrome processes the rest of the non-client area.
-        HwndSource.FromHwnd(frameHandle)?.AddHook(FrameMessage);
-        WindowChrome.SetWindowChrome(this,FrameChrome);
+        InstallFrameChrome();
         ApplyTheme();
+    }
+
+    private void InstallFrameChrome()
+    {
+        WindowChrome.SetWindowChrome(this,FrameChrome);
+        if (HwndSource.FromHwnd(frameHandle) is not { } source) return;
+        // HwndSource invokes the most recently added hook first. WindowChrome
+        // otherwise answers HTCLIENT over the maximize button before our hook.
+        source.RemoveHook(FrameMessage);
+        source.AddHook(FrameMessage);
     }
 
     private static void SetCaptionName(Button b,string label)
@@ -160,7 +167,7 @@ public partial class MainWindow
             ResizeMode=ResizeMode.CanResize;
             fullscreen=false;
             videoFullscreen=false;
-            WindowChrome.SetWindowChrome(this,FrameChrome);
+            InstallFrameChrome();
             if(restoreFrameValid)ApplyFrameBounds(restoreFrame);
             WindowCaption.Visibility=Visibility.Visible;
             WindowState=priorState;
