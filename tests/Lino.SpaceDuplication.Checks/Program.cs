@@ -104,6 +104,110 @@ try {
             "a stale browser-session revision cannot publish a new route");
     }
 
+    string intentPath=Path.Combine(root,"managed-intent-cas.db");
+    Guid intentId,unrelatedId,unknownId,tabId;
+    const string markerPage="https://fixture.test/managed-intent";
+    var route=new SavedProxyProfile(Guid.NewGuid(),"Owned synthetic route","http://127.0.0.1:19821");
+    var otherRoute=new SavedProxyProfile(Guid.NewGuid(),"Different synthetic route","http://127.0.0.1:19822");
+    using (var store = new BrowserStore(intentPath)) {
+        var session=store.LoadSession();
+        var chosen=session.Spaces.Single();
+        chosen.Name="Named persistent fixture";
+        chosen.Preferences[SavedProxyProfiles.Preference]=route.Id.ToString("D");
+        chosen.Preferences[BrowserPrivacy.Ads]="false";
+        var tab=new TabState { Url=markerPage, Title="Keep this tab", Kind=TabKind.Pinned, SavedUrl=markerPage };
+        chosen.Tabs.Add(tab);chosen.SelectedTabId=tab.Id;
+        intentId=chosen.Id;tabId=tab.Id;
+        var other=new SpaceState { Name="Unrelated fixture",Preferences={ [SavedProxyProfiles.Preference]=otherRoute.Id.ToString() }};
+        var unknown=new SpaceState { Name="Already reserved future fixture",
+            Preferences={ [SavedProxyProfiles.Preference]=route.Id.ToString(), [ManagedSpaceIntent.Preference]="future-intent" }};
+        unrelatedId=other.Id;unknownId=unknown.Id;
+        var deleted=new SpaceState { Name="Deleted fixture",Preferences={ [SavedProxyProfiles.Preference]=route.Id.ToString() }};
+        session.Spaces.AddRange([other,unknown,deleted]);
+        store.SaveSession(session);
+        store.RecordVisit(intentId,markerPage,"Retained history");
+        var settings=store.LoadSettings();
+        settings.SavedProxies.AddRange([route,otherRoute]);store.SaveSettings(settings);
+
+        bool Rejects(Action attempt)
+        {
+            try { attempt();return false; }
+            catch(Exception ex) when(ex is ArgumentException or InvalidOperationException or FormatException) { return true; }
+        }
+        bool Conflicts(Action attempt)
+        {
+            try { attempt();return false; }
+            catch(BrowserStateConflictException) { return true; }
+        }
+        Check(Rejects(()=>store.ReserveManagedSpaceOnRestart(session,settings,intentId,otherRoute)) &&
+            Rejects(()=>store.ReserveManagedSpaceOnRestart(session,settings,intentId,route with { Endpoint="https://127.0.0.1:19821" })) &&
+            Rejects(()=>store.ReserveManagedSpaceOnRestart(session,settings,intentId,route with { Endpoint="http://fixture:dummy@127.0.0.1:19821" })),
+            "reservation rejects the wrong bound ID, HTTPS, and even synthetic URL credentials");
+        Check(Rejects(()=>store.ReserveManagedSpaceOnRestart(session,settings,unknownId,route)) &&
+            store.LoadSession().Spaces.Single(space=>space.Id==unknownId).Preferences[ManagedSpaceIntent.Preference]=="future-intent",
+            "an existing unknown marker stays reserved and is never overwritten");
+
+        // A caller cannot fabricate an eligible live catalog if the durable
+        // catalog at that same revision is absent or ambiguous.
+        foreach (int count in new[]{0,2})
+        {
+            var durable=store.LoadSettings();
+            durable.SavedProxies=Enumerable.Repeat(route,count).Append(otherRoute).ToList();
+            store.SaveSettings(durable);
+            durable.SavedProxies=[route,otherRoute];
+            Check(Rejects(()=>store.ReserveManagedSpaceOnRestart(session,durable,intentId,route)) &&
+                !ManagedSpaceIntent.ReservesOrdinaryRenderer(store.LoadSession().Spaces.Single(space=>space.Id==intentId).Preferences),
+                $"reservation rejects {count} matching durable saved route records without writing intent");
+        }
+        settings=store.LoadSettings();settings.SavedProxies=[route,otherRoute];store.SaveSettings(settings);
+        var staleCatalog=settings;
+        settings=store.LoadSettings();
+        settings.SavedProxies[0]=route with { Endpoint="http://127.0.0.1:19825" };
+        store.SaveSettings(settings);
+        Check(Conflicts(()=>store.ReserveManagedSpaceOnRestart(session,staleCatalog,intentId,route)),
+            "reservation rejects a saved route changed by another settings revision");
+        settings.SavedProxies[0]=route;store.SaveSettings(settings);
+
+        var staleSession=store.LoadSession();
+        session.Spaces.Remove(deleted);
+        store.SaveSession(session);
+        Check(Conflicts(()=>store.ReserveManagedSpaceOnRestart(staleSession,settings,deleted.Id,route)),
+            "reservation rejects a Space deleted after the captured session revision");
+        var oldBinding=store.LoadSession();
+        chosen.Preferences[SavedProxyProfiles.Preference]=otherRoute.Id.ToString();
+        store.SaveSession(session);
+        Check(Conflicts(()=>store.ReserveManagedSpaceOnRestart(oldBinding,settings,intentId,route)),
+            "reservation rejects a Space whose binding changed after the captured session revision");
+        chosen.Preferences[SavedProxyProfiles.Preference]=route.Id.ToString("D");
+        store.SaveSession(session);
+
+        store.ReserveManagedSpaceOnRestart(session,settings,intentId,route);
+        Check(!ManagedSpaceIntent.ReservesOrdinaryRenderer(chosen.Preferences) &&
+            chosen.Tabs.Single()==tab && session.SelectedSpaceId==intentId &&
+            Conflicts(()=>store.SaveSession(session)),
+            "successful reservation leaves live objects untouched and their old CAS revision cannot erase it");
+        var latest=store.LoadSession();
+        Check(Rejects(()=>store.ReserveManagedSpaceOnRestart(latest,settings,intentId,route)),
+            "a second reservation cannot overwrite the existing known marker");
+    }
+    using (var reopenedIntent=new BrowserStore(intentPath)) {
+        var session=reopenedIntent.LoadSession();
+        var chosen=session.Spaces.Single(space=>space.Id==intentId);
+        var unrelated=session.Spaces.Single(space=>space.Id==unrelatedId);
+        var unknown=session.Spaces.Single(space=>space.Id==unknownId);
+        var persistedTab=chosen.Tabs.Single();
+        Check(chosen.Preferences[ManagedSpaceIntent.Preference]==ManagedSpaceIntent.ReservedV1 &&
+            chosen.Preferences[SavedProxyProfiles.Preference]==route.Id.ToString("D") &&
+            chosen.Preferences[BrowserPrivacy.Ads]=="false" && chosen.Preferences.Count==3 &&
+            session.SelectedSpaceId==intentId && chosen.SelectedTabId==tabId && persistedTab.Id==tabId &&
+            persistedTab.Url==markerPage && persistedTab.SavedUrl==markerPage && persistedTab.Kind==TabKind.Pinned &&
+            reopenedIntent.GetHistory(intentId).Count==1 &&
+            unrelated.Preferences.Single().Value==otherRoute.Id.ToString() &&
+            unknown.Preferences[ManagedSpaceIntent.Preference]=="future-intent" &&
+            reopenedIntent.LoadSettings().SavedProxies.SequenceEqual([route,otherRoute]),
+            "restart loads only the new reservation marker; route, tabs, history, other Spaces and settings remain unchanged");
+    }
+
     using (var reopened = new BrowserStore(path)) {
         var session=reopened.LoadSession();
         var source=session.Spaces.Single(s=>s.Id==originalId);

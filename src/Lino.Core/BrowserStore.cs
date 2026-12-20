@@ -187,6 +187,52 @@ public sealed class BrowserStore : IDisposable
         session.Revision=staged.Revision;
     }
 
+    /// <summary>Reserve an already bound, saved single HTTP route on disk for the
+    /// next launch. Deliberately does not publish to the live session or advance
+    /// its revision; a stale live writer must not erase the reservation.</summary>
+    public void ReserveManagedSpaceOnRestart(BrowserSession expectedSession,BrowserSettings expectedSettings,
+        Guid spaceId,SavedProxyProfile expectedRoute)
+    {
+        if (spaceId==Guid.Empty || expectedRoute.Id==Guid.Empty ||
+            !ProxyEndpoint.Normalize(expectedRoute.Endpoint).StartsWith("http://",StringComparison.Ordinal))
+            throw new ArgumentException("An existing Space and an unauthenticated saved HTTP route are required.");
+
+        var expectedSpace=expectedSession.Spaces.SingleOrDefault(space=>space.Id==spaceId)
+            ?? throw new InvalidOperationException("The selected persistent Space no longer exists.");
+        RequireCandidate(expectedSpace,expectedSettings.SavedProxies);
+        lock (gate)
+        {
+            using var tx=db.BeginTransaction();
+            if (ReadRevision(SessionRevision,tx)!=expectedSession.Revision ||
+                ReadRevision(SettingsRevision,tx)!=expectedSettings.Revision)
+                throw new BrowserStateConflictException();
+
+            var current=Scalar("SELECT value FROM spaces WHERE key=$id",tx,("$id",Key(spaceId))) is string json
+                ? Decode<SpaceState>(json) : throw new BrowserStateConflictException();
+            if (current.Id!=spaceId || current.Name!=expectedSpace.Name) throw new BrowserStateConflictException();
+            var settings=Scalar("SELECT value FROM app WHERE key='settings'",tx) is string saved
+                ? Decode<BrowserSettings>(saved) : throw new BrowserStateConflictException();
+            RequireCandidate(current,settings.SavedProxies);
+
+            current.Preferences.Add(ManagedSpaceIntent.Preference,ManagedSpaceIntent.ReservedV1);
+            NextRevision(SessionRevision,expectedSession.Revision,tx);
+            Exec("UPDATE spaces SET value=$value WHERE key=$id",tx,
+                ("$value",JsonSerializer.Serialize(current)),("$id",Key(spaceId)));
+            tx.Commit();
+        }
+
+        void RequireCandidate(SpaceState space,IReadOnlyList<SavedProxyProfile> catalog)
+        {
+            var matches=catalog.Where(profile=>profile.Id==expectedRoute.Id).ToArray();
+            if (string.IsNullOrWhiteSpace(space.Name) || ManagedSpaceIntent.ReservesOrdinaryRenderer(space.Preferences) ||
+                matches.Length!=1 || matches[0]!=expectedRoute ||
+                space.Preferences.ContainsKey(ProxyEndpoint.Preference) ||
+                !space.Preferences.TryGetValue(SavedProxyProfiles.Preference,out var binding) ||
+                !Guid.TryParse(binding,out var routeId) || routeId!=expectedRoute.Id)
+                throw new InvalidOperationException("The Space must have an unreserved, exact saved single HTTP binding.");
+        }
+    }
+
     public BrowserSettings LoadSettings()
     {
         lock (gate)

@@ -471,6 +471,10 @@ public partial class MainWindow : Window
         var t=Active;
         if(!privateMode&&profile.IsManagedSpaceReserved(Space.Id))
         {
+            if(videoFullscreen)SetFrameFullscreen(false,contentOwned:true);
+            EndAddressEdit();
+            CloseFloatingAddress();
+            shownTab=null;
             Surface.ClearSelection();
             Surface.Visibility=Visibility.Collapsed;
             ErrorText.Text=L("This Space is reserved for a managed proxy. Ordinary browsing is blocked.",
