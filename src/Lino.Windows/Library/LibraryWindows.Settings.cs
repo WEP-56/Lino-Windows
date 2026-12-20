@@ -3,6 +3,7 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using Lino.Core;
 using Lino.Core.Privacy;
+using Lino.Windows.Agent;
 using Microsoft.Web.WebView2.Core;
 using static Lino.Windows.ToolWindow;
 
@@ -113,11 +114,61 @@ internal static partial class LibraryWindows
             var find=new CheckBox { IsChecked=settings.AgentFindEnabled, IsEnabled=settings.AgentEnabled };
             AutomationProperties.SetName(find,L("Allow find-in-page requests","允许请求页内查找"));
             SwitchStyle(find);
-            toggle.Click+=(_,_)=>{settings.AgentEnabled=toggle.IsChecked==true;focus.IsEnabled=find.IsEnabled=settings.AgentEnabled;Save();};
+            var bridgeStatus=Label("",12,muted:true);
+            bridgeStatus.TextWrapping=TextWrapping.Wrap;
+            AutomationProperties.SetLiveSetting(bridgeStatus,AutomationLiveSetting.Polite);
+            void RefreshBridgeStatus()
+            {
+                bridgeStatus.Text=!settings.AgentEnabled
+                    ? L("Off. Local clients cannot connect.","已关闭。本机客户端无法连接。")
+                    : owner.IsLocalAgentListening
+                        ? L("Listening for clients under your Windows account. This does not indicate a paired client.",
+                            "正在监听同一 Windows 账户下的本机请求，不代表已有客户端配对。")
+                        : L("The local listener is unavailable. Turn access off and back on to retry.",
+                            "本机监听不可用。请关闭本机访问后再打开以重试。");
+                System.Windows.Automation.Peers.UIElementAutomationPeer.FromElement(bridgeStatus)
+                    ?.RaiseAutomationEvent(System.Windows.Automation.Peers.AutomationEvents.LiveRegionChanged);
+            }
+            toggle.Click+=(_,_)=>{
+                settings.AgentEnabled=toggle.IsChecked==true;
+                focus.IsEnabled=find.IsEnabled=settings.AgentEnabled;
+                Save();
+                RefreshBridgeStatus();
+            };
             find.Click+=(_,_)=>{settings.AgentFindEnabled=find.IsChecked==true;Save();};
             focus.Click+=(_,_)=>{settings.AgentTabFocusEnabled=focus.IsChecked==true;Save();};
             p.Children.Add(SettingsCard(focusExplanation,focus,"Sidebar"));
             p.Children.Add(SettingsCard(findExplanation,find,"Search"));
+            RefreshBridgeStatus();
+            p.Children.Add(bridgeStatus);
+            Heading(p,L("Connect a local MCP client","连接本机 MCP 客户端"));
+            var copyFeedback=Label("",12,muted:true);
+            copyFeedback.TextWrapping=TextWrapping.Wrap;
+            AutomationProperties.SetLiveSetting(copyFeedback,AutomationLiveSetting.Polite);
+            var copy=Button(L("Copy MCP JSON","复制 MCP 配置"),()=>{
+                string? config=LocalAgentSetup.ReadPackagedMcpConfig(AppContext.BaseDirectory);
+                if (config is null)
+                {
+                    copyFeedback.Text=L("The packaged lino-agent.exe is missing next to Lino Browser.",
+                        "Lino Browser 同目录缺少便携包附带的 lino-agent.exe。");
+                    return;
+                }
+                try
+                {
+                    Clipboard.SetText(config);
+                    copyFeedback.Text=L("Copied. Paste into your local MCP client's configuration when ready.",
+                        "已复制，按需粘贴到本机 MCP 客户端的配置中。");
+                }
+                catch (System.Runtime.InteropServices.ExternalException)
+                {
+                    copyFeedback.Text=L("Clipboard is busy. Try copying again.","剪贴板正忙，请再试一次。");
+                }
+            });
+            var setup=Label(L("Use the packaged helper with stdio. Copying does not start or enable local access.",
+                "使用便携包附带的程序通过 stdio 连接。复制不会启动或开启本机访问。"),12,muted:true);
+            setup.TextWrapping=TextWrapping.Wrap;
+            p.Children.Add(SettingsCard(setup,copy));
+            p.Children.Add(copyFeedback);
         }
         void Spaces()
         {

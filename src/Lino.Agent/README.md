@@ -34,3 +34,9 @@ Windows-only fixture (close Lino before running): `dotnet run --project tests/Li
 If the read-only bridge is disabled but the browser needs to open, run `lino-agent.exe launch`, then opt in under **Settings → Agent → Allow read-only local access** if you want these reads. No web operations run from this command.
 
 The opt-in Windows shell fixture `dotnet run --project tests/Lino.Chrome.WindowsSmoke -- --agent-find` exercises the real browser window, current-user pipe and confirmation dialog against two synthetic loopback documents. Close Lino first and leave the test window in the foreground; it uses a disposable in-memory session and separate WebView2 profile. Checks cover default No, a stale document, accepted local search, and clearing on navigation.
+
+Settings → Agent → **Copy MCP JSON** provides a local stdio stanza for the
+helper beside the installed browser, if present. Paste or adapt it in your MCP
+client yourself; copying never launches, opts in, or modifies another
+application. The listener status describes Lino's local endpoint, not a paired
+or authenticated client session.

@@ -14,6 +14,7 @@ public sealed class BrowserAgentHost : IDisposable
     readonly CancellationTokenSource stop = new();
     readonly NamedPipeServerStream pipe;
     readonly Task loop;
+    internal bool IsListening => !stop.IsCancellationRequested && !loop.IsCompleted;
     public BrowserAgentHost(Dispatcher dispatcher, Func<IReadOnlyList<AgentSpace>> readSpaces,
         Func<AgentFocusRequest, Action<bool>?>? prepareFocus = null)
     {

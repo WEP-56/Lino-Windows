@@ -9,6 +9,21 @@ var spaces = new[] { new AgentSpace("s1","Work","W",true,tabs), new AgentSpace("
 int count = 0;
 void Check(bool ok, string name) { if (!ok) throw new Exception(name); count++; }
 JsonObject Run(string json) => AgentContract.Query(JsonNode.Parse(json)!.AsObject(), spaces);
+var setupDir=Directory.CreateTempSubdirectory("lino MCP 中文 ");
+try
+{
+    Check(LocalAgentSetup.ReadPackagedMcpConfig(setupDir.FullName) is null,
+        "copy-only setup does not advertise a missing packaged helper");
+    var helper=Path.Combine(setupDir.FullName,"lino-agent.exe");
+    File.WriteAllText(helper,"synthetic file; must not execute");
+    var setup=JsonNode.Parse(LocalAgentSetup.ReadPackagedMcpConfig(setupDir.FullName)!)!
+        ["mcpServers"]!["lino"]!.AsObject();
+    Check(setup.Count==2 && (string?)setup["command"]==helper &&
+        setup["args"]!.AsArray().Count==1 && (string?)setup["args"]![0]=="mcp",
+        "copy-only config preserves the actual path and contains only the executable and stdio arguments");
+    Check(Directory.GetFiles(setupDir.FullName).SequenceEqual(new[]{helper}),"building MCP JSON writes no client configuration");
+}
+finally { setupDir.Delete(recursive:true); }
 var list = Run("""{"method":"tab.list"}""");
 Check((bool?)list["ok"] == true && list["tabs"]!.AsArray().Count == 2, "selected Space");
 Check((string?)list["tabs"]![0]!["url"] == "https://sub.example:8443" && !list.ToJsonString().Contains("pass"),"only origins");

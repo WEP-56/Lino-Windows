@@ -13,6 +13,10 @@ public partial class MainWindow
     private static bool agentFocusPending;
     private static long? agentFocusFinishedAt;
 
+    // Listener health is not client discovery: the request pipe has no pairing sessions.
+    internal bool IsLocalAgentListening => !IsPrivateWindow && settings.AgentEnabled &&
+        agentHost is { IsListening:true };
+
     private void RefreshAgentHost()
     {
         if (!ready || IsPrivateWindow) return;
