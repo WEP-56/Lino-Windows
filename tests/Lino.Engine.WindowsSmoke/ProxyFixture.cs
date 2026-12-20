@@ -17,18 +17,21 @@ sealed class ProxyFixture : IDisposable
     readonly ConcurrentQueue<string> requests = new();
     readonly string title;
     readonly bool spaceProfilePages;
+    readonly string origin;
     public string Endpoint => $"http://127.0.0.1:{Port}";
     public int Port { get; }
 
-    public ProxyFixture(string title, bool spaceProfilePages = false)
+    public ProxyFixture(string title, bool spaceProfilePages = false, string origin = Origin)
     {
         this.title = title;
         this.spaceProfilePages = spaceProfilePages;
+        this.origin = origin;
         listener.Start();
         Port = ((IPEndPoint)listener.LocalEndpoint).Port;
         _ = AcceptAsync(stop.Token);
     }
 
+    public int RequestCount => requests.Count;
     public bool Received(string absoluteUri) => requests.Contains(absoluteUri,StringComparer.Ordinal);
 
     async Task AcceptAsync(CancellationToken token)
@@ -60,7 +63,7 @@ sealed class ProxyFixture : IDisposable
                 for (int i = 0; i < 100 && (await reader.ReadLineAsync(readLimit.Token)) is { Length: >0 }; i++) { }
                 string? path = parts is [ "GET", var target, _ ] &&
                     Uri.TryCreate(target,UriKind.Absolute,out var uri) &&
-                    uri.GetLeftPart(UriPartial.Authority) == Origin ? uri.AbsolutePath : null;
+                    uri.GetLeftPart(UriPartial.Authority) == origin ? uri.AbsolutePath : null;
                 bool accepted = path == "/route" || (spaceProfilePages && (path is "/space-seed" or "/space-probe"));
                 if (accepted) requests.Enqueue(parts![1]);
                 var status = accepted ? "200 OK" : "404 Not Found";

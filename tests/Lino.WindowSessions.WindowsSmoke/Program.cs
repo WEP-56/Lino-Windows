@@ -5,6 +5,7 @@ using System.Windows.Controls;
 using System.Windows.Threading;
 using Lino.Core;
 using Lino.Core.Privacy;
+using Lino.Engine.WindowsSmoke;
 using Lino.Windows;
 using Lino.Windows.Engine;
 using Microsoft.Web.WebView2.Core;
@@ -183,15 +184,27 @@ internal static class Program
             }
         };
         int result=app.Run();
-        try{Directory.Delete(folder,true);}
-        catch(IOException){Console.WriteLine("Temporary test profile still in use: "+folder);}
+        // WebView2 may release the fixture's final temporary file after the
+        // HWND exits. Bound cleanup independently of the app's assertions.
+        for (int attempt=0;attempt<=10;attempt++)
+        {
+            try { if(Directory.Exists(folder))Directory.Delete(folder,true); break; }
+            catch(Exception ex) when(ex is IOException or UnauthorizedAccessException)
+            {
+                if(attempt==10) Console.WriteLine($"Temporary test profile still in use: {folder} ({ex.GetType().Name})");
+                else Thread.Sleep(200);
+            }
+        }
         return result;
     }
     private static async Task CheckRendererRetirement(MainWindow window, object profile, Type profileType,
         BrowserSession session, Guid previousSpace)
     {
         var tab=new TabState{Url="about:blank",Title="Renderer retirement probe"};
-        const string oldRoute="http://127.0.0.1:19701",newRoute="http://127.0.0.1:19702";
+        string origin=$"http://lino-apply-{Guid.NewGuid():N}.invalid";
+        using var routeA=new ProxyFixture("Apply route A",origin:origin);
+        using var routeB=new ProxyFixture("Apply route B",origin:origin);
+        string oldRoute=routeA.Endpoint,newRoute=routeB.Endpoint;
         var space=new SpaceState{Name="Renderer retirement fixture",Tabs={tab},
             Preferences={ [ProxyEndpoint.Preference]=oldRoute }};
         var windows=(WindowSessions)profileType.GetProperty("Windows",Internal)!.GetValue(profile)!;
@@ -205,15 +218,20 @@ internal static class Program
         Task<IDisposable?> Retire(CancellationToken token)=>(Task<IDisposable?>)retire.Invoke(window,[space.Id,token])!;
         CoreWebView2? VisibleCore()=>grid.Children.OfType<WebView2>().SingleOrDefault(view=>view.IsVisible)?.CoreWebView2;
 
-        async Task<CoreWebView2> OpenReadyAsync(string phase)
+        async Task<CoreWebView2> OpenReadyAsync(string phase, string address="about:blank", string? title=null)
         {
             Console.WriteLine($"Renderer retirement fixture: {phase}, starting visible ShowActive.");
             await ((Task)show.Invoke(window,[false])!).WaitAsync(TimeSpan.FromSeconds(20));
+            return await WaitForPageAsync(phase,address,title);
+        }
+
+        async Task<CoreWebView2> WaitForPageAsync(string phase,string address,string? title)
+        {
             using var clock=new CancellationTokenSource(TimeSpan.FromSeconds(10));
             while (true)
             {
-                if (VisibleCore() is { } core && core.BrowserProcessId!=0 && core.Source=="about:blank" &&
-                    (bool)hasDocument.Invoke(surface,[key,tabId,"about:blank"])!)
+                if (VisibleCore() is { } core && core.BrowserProcessId!=0 && core.Source==address &&
+                    (bool)hasDocument.Invoke(surface,[key,tabId,address])! && (title==null || core.DocumentTitle==title))
                 {
                     Console.WriteLine($"Renderer retirement fixture: {phase}, ready PID {core.BrowserProcessId}.");
                     return core;
@@ -221,7 +239,7 @@ internal static class Program
                 try { await Task.Delay(50,clock.Token); }
                 catch (OperationCanceledException ex)
                 {
-                    throw new TimeoutException($"Renderer retirement {phase}: no ready blank document; surface visible={surface.IsVisible}, native view count={grid.Children.Count}, visible core={VisibleCore()!=null}.",ex);
+                    throw new TimeoutException($"Renderer retirement {phase}: expected ready {address} ({title}); surface visible={surface.IsVisible}, native view count={grid.Children.Count}, A requests={routeA.RequestCount}, B requests={routeB.RequestCount}.",ex);
                 }
             }
         }
@@ -248,6 +266,11 @@ internal static class Program
             Check(string.Equals(reopened.Environment.UserDataFolder,folder,StringComparison.OrdinalIgnoreCase),
                 "released retirement lease permits the original logical tab to reopen in the same durable profile");
 
+            string initial=origin+"/route?phase=initial";
+            surface.Navigate(initial);
+            await WaitForPageAsync("initial fixed traffic",initial,"Apply route A");
+            Check(routeA.Received(initial) && !routeB.Received(initial),"initial traffic uses only owned proxy A");
+
             var apply=typeof(MainWindow).GetMethod("TryApplyFixedSpaceRouteAsync",Internal)!;
             var original=new Dictionary<string,string>(space.Preferences);
             var proposed=new Dictionary<string,string>(original){[ProxyEndpoint.Preference]=newRoute};
@@ -257,7 +280,13 @@ internal static class Program
             Check(!await Apply(new CancellationToken(canceled:true)) && VisibleCore()?.BrowserProcessId==reopenedPid &&
                 space.Preferences[ProxyEndpoint.Preference]==oldRoute,
                 "pre-canceled Apply now leaves the old renderer and fixed binding in place");
-            Console.WriteLine("Fixed-route product fixture: applying synthetic fixed route without navigating outside about:blank.");
+            string afterCancel=origin+"/route?phase=cancel";
+            surface.Navigate(afterCancel);
+            await WaitForPageAsync("after canceled Apply now",afterCancel,"Apply route A");
+            Check(routeA.Received(afterCancel) && routeB.RequestCount==0 && tab.Url==afterCancel,
+                "pre-canceled Apply now still sends a fresh request only through owned proxy A");
+            int oldRequests=routeA.RequestCount;
+            Console.WriteLine("Fixed-route product fixture: both owned loopback proxies remain available while applying the new binding.");
             Check(await Apply(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(13)),
                 "product Apply now retires the renderer and commits the fixed-only route");
             var saved=((BrowserStore)Field(window,"store")).LoadSession().Spaces.Single(item=>item.Id==space.Id);
@@ -265,9 +294,14 @@ internal static class Program
                 saved.Preferences[ProxyEndpoint.Preference]==newRoute &&
                 space.Tabs.Single()==tab && saved.Tabs.Single().Id==tab.Id && cursor.SelectedTab(space.Id)==tab.Id,
                 "product Apply now publishes the new durable route and keeps the existing tab identity");
-            var switched=await OpenReadyAsync("Apply now");
+            var switched=await OpenReadyAsync("Apply now",afterCancel,"Apply route B");
             Check(string.Equals(switched.Environment.UserDataFolder,folder,StringComparison.OrdinalIgnoreCase),
                 "product Apply now restores the selected tab in the same durable folder");
+            string afterSwitch=origin+"/route?phase=committed";
+            surface.Navigate(afterSwitch);
+            await WaitForPageAsync("committed fixed traffic",afterSwitch,"Apply route B");
+            Check(routeB.Received(afterSwitch) && !routeA.Received(afterSwitch) && routeA.RequestCount==oldRequests,
+                "after Apply now all new synthetic requests use owned proxy B, with no new traffic on A");
         }
         finally
         {

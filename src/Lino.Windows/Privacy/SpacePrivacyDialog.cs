@@ -144,8 +144,8 @@ internal static class SpacePrivacyDialog
             var apply=ToolWindow.Button(L("Apply now","立即应用"),async () =>
             {
                 if (Candidate() is not { } draft || MessageBox.Show(dialog,
-                    L("Reload this Space's selected tab using the new fixed proxy? Tab history for this renderer will reset. Other settings will not change.",
-                      "使用新的固定代理重新打开此空间的当前标签页？此标签页的前进和后退记录会重置，其他设置不变。"),
+                    L("Reload this Space's selected tab using the new fixed proxy? Back and forward history will reset, and unsaved input on the web page may be lost. Other settings will not change.",
+                      "使用新的固定代理重新打开此空间的当前标签页？此标签页的前进和后退记录会重置，网页上尚未保存的输入也可能丢失。其他设置不变。"),
                     L("Apply fixed proxy now","立即应用固定代理"),MessageBoxButton.YesNo,MessageBoxImage.Question,
                     MessageBoxResult.No)!=MessageBoxResult.Yes) return;
                 applying=true;sheet.IsEnabled=false;
