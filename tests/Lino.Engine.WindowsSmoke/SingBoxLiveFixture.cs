@@ -31,6 +31,7 @@ internal static class SingBoxLiveFixture
         if (!OperatingSystem.IsWindows() || !Environment.UserInteractive || RuntimeInformation.OSArchitecture!=Architecture.X64)
             throw new InvalidOperationException("Requires a disposable, interactive Windows x64 session with Evergreen WebView2.");
 
+        CheckManagedConfig();
         var directory=Directory.CreateTempSubdirectory("Lino-SingBox-Fixture-");
         try
         {
@@ -106,10 +107,11 @@ internal static class SingBoxLiveFixture
                 // not merely a listener at the expected address.
                 using (var ready=new CancellationTokenSource(TimeSpan.FromSeconds(5)))
                 {
-                    var proof=await ProbeConnectorAsync(child,guardPort,ReadOnlyMemory<byte>.Empty,ready.Token);
-                    if(!proof.Allowed || proof.Owner!=child.Id)
-                        throw new InvalidOperationException("The connector rejected the expected live child.");
+                    using var verified=await OwnedLoopbackConnection.ConnectAsync(child,guardPort,ready.Token);
+                    // Byte-free positive check: an abortive close avoids TIME_WAIT on the guard port.
+                    verified.LingerState=new LingerOption(true,0);
                 }
+                await OwnedConnectorSmoke.VerifyWrongPeerAsync(child);
 
                 var prefs=new Dictionary<string,string>{{SavedProxyProfiles.Preference,profile.Id.ToString()}};
                 surface.ProxyForSpace=id=>id==Space?SavedProxyProfiles.Resolve(prefs,[profile]):null;
@@ -159,6 +161,58 @@ internal static class SingBoxLiveFixture
             await VerifyReplacementAsync(child,guardPort);
         }
         finally { await DeleteFixtureAsync(directory); }
+    }
+
+    private static void CheckManagedConfig()
+    {
+        const int ingress=29150;
+        foreach(var (endpoint,type,host,port,https,socks) in new[]{
+            ("http://127.0.0.1:29151","http","127.0.0.1",29151,false,false),
+            ("https://proxy.example.test","http","proxy.example.test",443,true,false),
+            ("socks5://[::1]:29152","socks","::1",29152,false,true)
+        })
+        {
+            using var document=JsonDocument.Parse(ManagedSingBoxConfig.Build(new(Guid.NewGuid(),"Owned fixture",endpoint),ingress));
+            var root=document.RootElement;
+            var incoming=root.GetProperty("inbounds").EnumerateArray().Single();
+            var outgoing=root.GetProperty("outbounds").EnumerateArray().Single();
+            if(root.EnumerateObject().Count()!=4 ||
+               incoming.EnumerateObject().Count()!=4 ||
+               incoming.GetProperty("type").GetString()!="http" ||
+               incoming.GetProperty("listen").GetString()!="127.0.0.1" ||
+               incoming.GetProperty("listen_port").GetInt32()!=ingress ||
+               outgoing.EnumerateObject().Count()!=4+(https?1:0)+(socks?2:0) ||
+               outgoing.GetProperty("type").GetString()!=type ||
+               outgoing.GetProperty("server").GetString()!=host ||
+               outgoing.GetProperty("server_port").GetInt32()!=port ||
+               root.GetProperty("route").GetProperty("final").GetString()!=outgoing.GetProperty("tag").GetString())
+                throw new InvalidOperationException("Managed config must expose only loopback HTTP and a single explicit standard upstream.");
+            if(https)
+            {
+                var tls=outgoing.GetProperty("tls");
+                if(tls.EnumerateObject().Count()!=1 || !tls.GetProperty("enabled").GetBoolean())
+                    throw new InvalidOperationException("Managed HTTPS must enable TLS without overriding normal verification.");
+            }
+            if(socks && (outgoing.GetProperty("version").GetString()!="5" || outgoing.GetProperty("network").GetString()!="tcp"))
+                throw new InvalidOperationException("Managed SOCKS must use SOCKS5 over TCP.");
+        }
+        foreach(string invalid in new[]{
+            "http://127.0.0.1:29150","http://proxy.example.test:29150","http://127.0.0.1:0",
+            "http://user:pass@127.0.0.1:29151","http://0.0.0.0:29151","socks5://[::]:29151",
+            "http://127.0.0.1:29151/config","file://localhost:29151"
+        })
+        {
+            try { _=ManagedSingBoxConfig.Build(new(Guid.NewGuid(),"Rejected fixture",invalid),ingress); }
+            catch(FormatException) { continue; }
+            throw new InvalidOperationException("Managed config unexpectedly accepted an invalid or self-looping upstream.");
+        }
+        foreach(int invalid in new[]{0,65536})
+        {
+            try { _=ManagedSingBoxConfig.Build(new(Guid.NewGuid(),"Owned fixture","http://127.0.0.1:29151"),invalid); }
+            catch(ArgumentOutOfRangeException) { continue; }
+            throw new InvalidOperationException("Managed config unexpectedly accepted an invalid ingress port.");
+        }
+        Console.WriteLine("PASS typed managed config has one explicit standard upstream and rejects invalid/self-looping endpoints");
     }
 
     private static async Task DeleteFixtureAsync(DirectoryInfo directory)
