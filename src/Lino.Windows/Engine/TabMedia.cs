@@ -5,7 +5,7 @@ using Microsoft.Web.WebView2.Core;
 
 namespace Lino.Windows.Engine;
 
-public sealed record BrowserMediaState(string Title, bool Playing, bool HasVideo, double Volume, bool Muted, bool CanSeek = false);
+public sealed record BrowserMediaState(string Title, bool Playing, bool HasVideo, double Volume, bool Muted, bool CanSeek = false, bool TabMuted = false);
 
 public sealed partial class TabSurface
 {
@@ -63,6 +63,7 @@ public sealed partial class TabSurface
         m.currentTime = target;
         return true;
         """;
+    const string SetMuteMedia = "m.muted = mute; return true;";
     const string PreviewMedia = """
         if (m.readyState < 2 || !m.videoWidth || !m.videoHeight || m.mediaKeys) return null;
         const scale = Math.min(1, 384 / m.videoWidth, 216 / m.videoHeight);
@@ -140,7 +141,7 @@ public sealed partial class TabSurface
             if (page.Core is not { } core) return;
             var title=root[5].GetString();
             var state = new BrowserMediaState(string.IsNullOrWhiteSpace(title)?page.Title:title,root[0].GetBoolean(),root[1].GetBoolean(),
-                Math.Clamp(volume,0,1),root[3].GetBoolean() || core.IsMuted,root[4].GetBoolean());
+                Math.Clamp(volume,0,1),root[3].GetBoolean(),root[4].GetBoolean(),core.IsMuted);
             if (media.TryGetValue(page,out var old) && old == state) return;
             media[page]=state;
             MediaChanged?.Invoke(page.TabId,state);
@@ -161,6 +162,11 @@ public sealed partial class TabSurface
         pages.TryGetValue(tabId,out var page) && media.GetValueOrDefault(page)?.CanSeek == true
             ? ChangeMediaAsync(tabId,(forwards ? "const delta = 10;" : "const delta = -10;")+SeekWindow+SeekMedia)
             : Task.CompletedTask;
+    public Task SetMediaMutedAsync(string tabId,bool mute) =>
+        pages.TryGetValue(tabId,out var page) && page.Core is { IsMuted:false }
+            ? ChangeMediaAsync(tabId,(mute ? "const mute = true;" : "const mute = false;")+SetMuteMedia)
+            : Task.CompletedTask;
+
     public Task SetMediaVolumeAsync(string tabId,double volume) => double.IsFinite(volume)
         ? ChangeMediaAsync(tabId,"m.volume=" + JsonSerializer.Serialize(Math.Clamp(volume,0,1)) + "; return true;")
         : Task.CompletedTask;

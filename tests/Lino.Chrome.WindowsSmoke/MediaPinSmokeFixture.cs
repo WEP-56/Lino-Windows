@@ -48,6 +48,18 @@ internal static class MediaPinSmokeFixture
                 !AutomationProperties.GetName(source).Contains("First synthetic video") ||
                 FindControl<Button>(card,"MediaToggle") is not { IsEnabled:true })
                 throw new Exception("The source title and transport remain actionable controls.");
+            MenuItem MuteOption() => options.ContextMenu!.Items.OfType<MenuItem>()
+                .Single(i=>AutomationProperties.GetAutomationId(i)=="MediaElementMute");
+            if(!MuteOption().IsEnabled) throw new Exception("Ordinary media must expose its element mute control.");
+            cards["source"]=(cards["source"].State with { TabMuted=true },1);
+            Call("RefreshMedia");
+            owner.UpdateLayout();
+            options=FindControl<Button>(card,"MediaOptions")!;
+            if(MuteOption().IsEnabled) throw new Exception("Media options must not bypass whole-tab mute.");
+            cards["source"]=(cards["source"].State with { TabMuted=false },1);
+            Call("RefreshMedia");
+            owner.UpdateLayout();
+            options=FindControl<Button>(card,"MediaOptions")!;
             var dismiss=(MenuItem)options.ContextMenu.Items[options.ContextMenu.Items.Count-1];
             Call("RefreshMedia");
             dismiss.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));

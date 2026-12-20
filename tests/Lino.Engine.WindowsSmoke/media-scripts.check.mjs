@@ -8,11 +8,11 @@ const literal = key => {
 };
 const element=(attributes={})=>({readyState:3,paused:false,ended:false,currentTime:3,volume:.65,muted:false,...attributes});
 const noPreview=()=>{ throw new Error('Protected video must not allocate a canvas'); };
-const execute=(operation,nodes,canvas=noPreview,delta=10,metadata)=>new Function('document','delta','navigator',
+const execute=(operation,nodes,canvas=noPreview,delta=10,metadata,mute)=>new Function('document','delta','navigator','mute',
     literal('PickMedia')+(operation==='PreviewMedia'?'':literal('SeekWindow'))+literal(operation))({
     querySelectorAll:query=>{assert.equal(query,'video,audio');return nodes;},
     createElement:tag=>{assert.equal(tag,'canvas');return canvas();}
-},delta,{mediaSession:{metadata}});
+},delta,{mediaSession:{metadata}},mute);
 assert.equal(execute('ProbeMedia',[]),null);
 assert.equal(execute('ProbeMedia',[element({ended:true}), element({paused:true,currentTime:0})]),null);
 assert.deepEqual(execute('ProbeMedia',[element({paused:true,videoWidth:100,videoHeight:100}),element({volume:.2})]),[true,false,.2,false,false,'']);
@@ -56,4 +56,13 @@ assert.equal(title(23),'','non-string title falls back to the tab name');
 assert.equal(title('Track\n\u202EName'),'Track  Name','metadata strips control and direction overrides');
 assert.equal(title('x'.repeat(800)).length,160,'metadata length is bounded');
 assert.equal(title('x'.repeat(159)+'😀'),'x'.repeat(159),'a cut surrogate does not reach WPF');
-console.log('32 DOM-double media assertions passed; Windows runtime not exercised.');
+const other=element({paused:true,volume:.11});
+const playing=element({volume:.43});
+assert.equal(execute('SetMuteMedia',[other,playing],noPreview,10,undefined,true),true);
+assert.equal(playing.muted,true,'mute touches the selected media element');
+assert.equal(other.muted,false,'mute does not touch a different element');
+assert.equal(playing.volume,.43,'mute does not rewrite the volume');
+assert.equal(execute('SetMuteMedia',[other,playing],noPreview,10,undefined,false),true);
+assert.equal(playing.muted,false,'unmute restores sound at the existing volume');
+assert.equal(execute('SetMuteMedia',[],noPreview,10,undefined,true),null,'missing element cannot be muted');
+console.log('39 DOM-double media assertions passed; Windows runtime not exercised.');

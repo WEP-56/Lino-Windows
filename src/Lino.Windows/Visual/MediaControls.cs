@@ -124,6 +124,16 @@ public partial class MainWindow
                 LinoMotion.RevealOpacity(slider,.65,LinoMotion.Control);
             }
         });
+        var muteOption=new MenuItem {
+            Header=state.TabMuted?L("Tab is muted","标签页已静音"):state.Muted?
+                L("Unmute media","取消媒体静音"):L("Mute media","静音媒体"),
+            IsEnabled=!state.TabMuted
+        };
+        AutomationProperties.SetAutomationId(muteOption,"MediaElementMute");
+        muteOption.Click+=(_,_)=>{
+            if(IsCurrentMenu())_=Surface.SetMediaMutedAsync(id,!state.Muted);
+        };
+        menu.Items.Add(muteOption);
         if(candidates.Length>1)
         {
             var sessions=new MenuItem { Header=L($"Playing tabs ({candidates.Length})",$"媒体标签页（{candidates.Length}）") };
@@ -209,6 +219,8 @@ public partial class MainWindow
         titleText.FontWeight=FontWeights.SemiBold;
         details.Children.Add(titleText);
         var status=Label(state.Playing?L("Playing","正在播放"):L("Paused","已暂停"),11,"LinoTextSecondary");
+        if(state.TabMuted||state.Muted)
+            status.Text+=" · "+(state.TabMuted?L("Tab muted","标签页静音"):L("Muted","静音"));
         status.Margin=new Thickness(0,2,0,0);
         details.Children.Add(status);
         summary.Children.Add(details);

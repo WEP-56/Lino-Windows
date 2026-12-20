@@ -325,6 +325,20 @@ static class Program
         await Wait("native background media card pauses source",()=>media.TryGetValue("video",out var m)&&!m.Playing);
         await s.SetMediaVolumeAsync("video", .25);
         await Wait("native media card volume reaches source",()=>media.TryGetValue("video",out var m)&&Math.Abs(m.Volume-.25)<.01);
+        // This fixture starts muted for browser autoplay; test both element states
+        // independently of volume and of the browser's whole-tab mute.
+        await s.SetMediaMutedAsync("video",false);
+        await Wait("element unmutes without changing volume",()=>media.TryGetValue("video",out var m)&&
+            !m.Muted&&!m.TabMuted&&Math.Abs(m.Volume-.25)<.01);
+        await s.SetMediaMutedAsync("video",true);
+        await Wait("element mute is independent of volume",()=>media.TryGetValue("video",out var m)&&
+            m.Muted&&!m.TabMuted&&Math.Abs(m.Volume-.25)<.01);
+        s.SetMuted("video",true);
+        await Wait("native tab mute remains separate from the element",()=>media.TryGetValue("video",out var m)&&m.TabMuted);
+        await s.SetMediaMutedAsync("video",false);
+        s.SetMuted("video",false);
+        await Wait("media command does not bypass the muted tab",()=>media.TryGetValue("video",out var m)&&m.Muted&&!m.TabMuted);
+
         await s.ToggleMediaAsync("video");
         await Wait("native background media card resumes source",()=>media.TryGetValue("video",out var m)&&m.Playing);
         s.CloseTab("video");
