@@ -259,7 +259,7 @@ internal static partial class LibraryWindows
                 Heading(detail,L("Environment and privacy","环境与隐私"));
                 Hint(detail,Pref(target,BrowserPrivacy.Ads,true)?L("Ad request blocking is on.","广告请求拦截已启用。"):L("Ad request blocking is off.","广告请求拦截未启用。"));
                 var edit=Button(L("Privacy and connection settings…","隐私与连接设置…"),()=>{
-                    if(Lino.Windows.Privacy.SpacePrivacyDialog.Edit(w,target,settings.SavedProxies,owner.SpaceSettingsTargets,owner.SaveNamedProxies)){SaveSpace();RenderDetail(target);}
+                    if(Lino.Windows.Privacy.SpacePrivacyDialog.Edit(w,target,settings.SavedProxies,owner.SpaceSettingsTargets,owner.SaveNamedProxies,owner.RequiresSpaceProxyRestart)){SaveSpace();RenderDetail(target);}
                 });
                 edit.HorizontalAlignment=HorizontalAlignment.Left;detail.Children.Add(SettingsCard(edit));
                 Heading(detail,L("Clear data","清除数据"));

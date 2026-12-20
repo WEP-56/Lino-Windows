@@ -228,6 +228,42 @@ catch(ProxyImportLineException ex) {
 RejectNamed(()=>SavedProxyProfiles.ParseImport(new string(' ',SavedProxyProfiles.MaxImportCharacters+1),[alpha]),"Paste cannot exceed text bound");
 RejectNamed(()=>SavedProxyProfiles.ParseImport(string.Join('\n',Enumerable.Repeat("http://example.test",101)),[alpha]),"Duplicate lines still count toward the paste bound");
 
+var exportRecords = new[] {
+    SavedProxyProfiles.Create("北京 #100% / 😀","https://NAMED.test",[]),
+    SavedProxyProfiles.Create("IPv6","socks5://[::1]",[]),
+    SavedProxyProfiles.Create("HTTP","http://work.test:8080",[])
+};
+var exported = SavedProxyProfiles.ExportText(exportRecords,includeNames:true);
+using (var encoded = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(exported)))
+{
+    var reimported=SavedProxyProfiles.ParseImport(SavedProxyProfiles.ReadImportText(encoded),[]);
+    Check(true,reimported.Select(p=>(p.Name,p.Endpoint)).SequenceEqual(exportRecords.Select(p=>(p.Name,p.Endpoint))) &&
+        !reimported.Select(p=>p.Id).Intersect(exportRecords.Select(p=>p.Id)).Any(),
+        "UTF-8 export round trips canonical endpoints and escaped names, without exporting profile IDs");
+}
+var anonymous=SavedProxyProfiles.ExportText(exportRecords);
+Check(true,!anonymous.Contains('#')&&!anonymous.Contains("北京",StringComparison.Ordinal) &&
+    SavedProxyProfiles.ParseImport(anonymous,[]).Select(p=>p.Endpoint).SequenceEqual(exportRecords.Select(p=>p.Endpoint)),
+    "Export omits labels by default while keeping all endpoints importable");
+RejectNamed(()=>SavedProxyProfiles.ExportText([alpha,alpha with { Name="Alias" }]),
+    "Duplicate routes must not silently produce a lossy list");
+RejectNamed(()=>SavedProxyProfiles.ExportText([alpha with {Endpoint=credentialLine}]),
+    "Credential-bearing legacy data must not enter export");
+RejectNamed(()=>SavedProxyProfiles.ExportText([alpha with {Name="Unsafe\u202eName"}],includeNames:true),
+    "Malformed labels must not enter labeled export");
+RejectNamed(()=>SavedProxyProfiles.ExportText([alpha with {Name="\ud800"}],includeNames:true),
+    "Export rejects malformed UTF-16 labels instead of altering them");
+RejectNamed(()=>SavedProxyProfiles.ExportText([alpha,beta with {Name=alpha.Name}],includeNames:true),
+    "Duplicate included labels must not be renamed on import silently");
+RejectNamed(()=>SavedProxyProfiles.ExportText([]),"Export rejects an empty list");
+RejectNamed(()=>SavedProxyProfiles.ExportText(Enumerable.Range(1,101)
+    .Select(i=>new SavedProxyProfile(Guid.NewGuid(),"Name "+i,$"http://n{i}.test")).ToArray()),
+    "Export honors the importer’s entry bound");
+var oversized=Enumerable.Range(1,100).Select(i=>new SavedProxyProfile(Guid.NewGuid(),new string('京',58)+i.ToString("D2"),
+    $"http://n{i}.test")).ToArray();
+RejectNamed(()=>SavedProxyProfiles.ExportText(oversized,includeNames:true),
+    "Export honors the importer’s character limit after percent encoding");
+
 var localNamed=SavedProxyProfiles.ParseImport("socks://name.test#%E5%8C%97%E4%BA%AC\nhttps://other.test#北京\nhttp://third.test#alpha%2520value",[]);
 Check(true,localNamed.Select(x=>x.Endpoint).SequenceEqual(["socks5://name.test:1080","https://other.test:443","http://third.test:80"]),"Display labels are separate from route");
 Check(true,localNamed.Select(x=>x.Name).SequenceEqual(["北京","北京 (2)","alpha%20value"]),"Labels decode once and names stay distinct");

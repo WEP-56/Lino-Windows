@@ -21,7 +21,7 @@ internal static class SingBoxLiveFixture
     private const string Space="sing-box-disposable";
     private const string Tab="sing-box-probe";
     private const string BlockedTab="sing-box-reject";
-    private const int TableOwnerPidListener=3, Inet4=2;
+    private const int TableOwnerPidListener=3, TableOwnerPidAll=5, TcpEstablished=5, Inet4=2;
     private const uint InsufficientBuffer=122;
     private static readonly TimeSpan StartTimeout=TimeSpan.FromSeconds(12);
 
@@ -44,12 +44,12 @@ internal static class SingBoxLiveFixture
                 exe=ExtractExact(zip,directory.FullName,"sing-box.exe",84_000_000);
                 ExtractExact(zip,directory.FullName,"libcronet.dll",10_500_000);
             }
-            int proxyPort;
-            using (var reservation=new Socket(AddressFamily.InterNetwork,SocketType.Stream,ProtocolType.Tcp))
+            int proxyPort, guardPort;
+            using (var proxyReservation=ReserveLoopback())
+            using (var guardReservation=ReserveLoopback())
             {
-                reservation.ExclusiveAddressUse=true;
-                reservation.Bind(new IPEndPoint(IPAddress.Loopback,0));
-                proxyPort=((IPEndPoint)reservation.LocalEndPoint!).Port;
+                proxyPort=((IPEndPoint)proxyReservation.LocalEndPoint!).Port;
+                guardPort=((IPEndPoint)guardReservation.LocalEndPoint!).Port;
             }
 
             int originPort=new Uri(origin.Url).Port;
@@ -58,7 +58,10 @@ internal static class SingBoxLiveFixture
             // server, not DNS. The catch-all rejects external/background traffic.
             var config=new {
                 log=new { level="warn", timestamp=false },
-                inbounds=new[]{new { type="mixed",tag="fixture-in",listen="127.0.0.1",listen_port=proxyPort }},
+                inbounds=new[]{
+                    new { type="mixed",tag="fixture-in",listen="127.0.0.1",listen_port=proxyPort },
+                    new { type="mixed",tag="guard-in",listen="127.0.0.1",listen_port=guardPort }
+                },
                 outbounds=new[]{new { type="direct",tag="loopback-only" }},
                 route=new { rules=new object[]{
                     new { inbound=new[]{"fixture-in"},domain=new[]{SyntheticHost},port=new[]{originPort},
@@ -69,7 +72,8 @@ internal static class SingBoxLiveFixture
             string configPath=Path.Combine(directory.FullName,"fixture.json");
             await File.WriteAllBytesAsync(configPath,JsonSerializer.SerializeToUtf8Bytes(config));
             SavedProxyProfile profile;
-            using(var input=File.OpenRead(configPath)) profile=SingBoxListenerImport.Read(input,[]).Profiles.Single();
+            using(var input=File.OpenRead(configPath))
+                profile=SingBoxListenerImport.Read(input,[]).Profiles.Single(p=>new Uri(p.Endpoint).Port==proxyPort);
 
             var start=new ProcessStartInfo(exe){WorkingDirectory=directory.FullName,UseShellExecute=false,
                 CreateNoWindow=true,RedirectStandardError=true,RedirectStandardOutput=true};
@@ -80,13 +84,23 @@ internal static class SingBoxLiveFixture
             try
             {
                 var until=DateTime.UtcNow+StartTimeout;
-                while(!child.HasExited && DateTime.UtcNow<until && !OwnsListener(proxyPort,child.Id))
+                while(!child.HasExited && DateTime.UtcNow<until &&
+                      (!OwnsListener(proxyPort,child.Id) || !OwnsListener(guardPort,child.Id)))
                     await Task.Delay(50);
                 if(child.HasExited)
                     throw new InvalidOperationException("Pinned sing-box exited before listening: "+await errors);
-                if(!OwnsListener(proxyPort,child.Id))
-                    throw new InvalidOperationException("The pinned sing-box PID did not own the expected loopback TCP listener.");
+                if(!OwnsListener(proxyPort,child.Id) || !OwnsListener(guardPort,child.Id))
+                    throw new InvalidOperationException("The pinned sing-box PID did not own both loopback TCP listeners.");
                 Console.WriteLine("PASS checksum-pinned sing-box process owns its loopback listener");
+
+                // Positive control: demand the exact established server-side row,
+                // not merely a listener at the expected address.
+                using (var ready=new CancellationTokenSource(TimeSpan.FromSeconds(5)))
+                {
+                    var proof=await ProbeConnectorAsync(child,guardPort,ReadOnlyMemory<byte>.Empty,ready.Token);
+                    if(!proof.Allowed || proof.Owner!=child.Id)
+                        throw new InvalidOperationException("The connector rejected the expected live child.");
+                }
 
                 var prefs=new Dictionary<string,string>{{SavedProxyProfiles.Preference,profile.Id.ToString()}};
                 surface.ProxyForSpace=id=>id==Space?SavedProxyProfiles.Resolve(prefs,[profile]):null;
@@ -113,11 +127,12 @@ internal static class SingBoxLiveFixture
                     if(!child.HasExited) child.Kill(entireProcessTree:true);
                     await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
                     await Task.WhenAll(errors,output).WaitAsync(TimeSpan.FromSeconds(5));
-                    if (OwnsListener(proxyPort,child.Id))
+                    if (OwnsListener(proxyPort,child.Id) || OwnsListener(guardPort,child.Id))
                         throw new InvalidOperationException("Pinned fixture listener still exists after shutdown.");
                 }
             }
             Console.WriteLine("PASS pinned fixture process and listener shut down");
+            await VerifyReplacementAsync(child,guardPort);
         }
         finally { await DeleteFixtureAsync(directory); }
     }
@@ -159,23 +174,81 @@ internal static class SingBoxLiveFixture
         return path;
     }
 
-    private static bool OwnsListener(int port,int pid)
+    private static Socket ReserveLoopback()
+    {
+        var socket=new Socket(AddressFamily.InterNetwork,SocketType.Stream,ProtocolType.Tcp);
+        try
+        {
+            socket.ExclusiveAddressUse=true;
+            socket.Bind(new IPEndPoint(IPAddress.Loopback,0));
+            return socket;
+        }
+        catch { socket.Dispose(); throw; }
+    }
+
+    private static async Task VerifyReplacementAsync(Process child,int port)
+    {
+        // Ownership has changed to the fixture host PID, not another thread
+        // belonging to the child. Reuse the separate, unused browser guard port.
+        var replacement=new TcpListener(IPAddress.Loopback,port) { ExclusiveAddressUse=true };
+        try
+        {
+            replacement.Start();
+            using var time=new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var attempt=ProbeConnectorAsync(child,port,"GET /seed HTTP/1.1\r\nHost: localhost\r\n\r\n"u8.ToArray(),time.Token);
+            using var accepted=await replacement.AcceptTcpClientAsync(time.Token);
+            var proof=await attempt;
+            var bytes=new byte[1];
+            int received=await accepted.Client.ReceiveAsync(bytes.AsMemory(),SocketFlags.None,time.Token);
+            if(proof.Allowed || proof.Owner!=Environment.ProcessId || received!=0)
+                throw new InvalidOperationException("A different PID acquired the backend port; the connector must reject it and send zero bytes.");
+            Console.WriteLine("PASS the reused loopback port has a different established owner; refused before any request bytes");
+        }
+        finally { replacement.Stop(); }
+    }
+
+    private static async Task<(bool Allowed,int Owner)> ProbeConnectorAsync(Process expected,int port,
+        ReadOnlyMemory<byte> probe,CancellationToken cancellationToken)
+    {
+        using var client=new Socket(AddressFamily.InterNetwork,SocketType.Stream,ProtocolType.Tcp);
+        // The byte-free positive control uses an abortive close to avoid leaving
+        // TIME_WAIT on the guard listener before the deliberate rebind.
+        if(probe.IsEmpty) client.LingerState=new LingerOption(true,0);
+        await client.ConnectAsync(new IPEndPoint(IPAddress.Loopback,port),cancellationToken);
+        int clientPort=((IPEndPoint)client.LocalEndPoint!).Port;
+        int? owner;
+        // Observe the connected peer's tuple, even when the expected process
+        // is dead, so the negative control cannot pass without actual reuse.
+        while((owner=LoopbackOwner(TableOwnerPidAll,port,clientPort)) is null)
+            await Task.Delay(25,cancellationToken);
+        if(owner.Value!=expected.Id || expected.HasExited) return (false,owner.Value);
+        if(!probe.IsEmpty) await client.SendAsync(probe,SocketFlags.None,cancellationToken);
+        return (true,owner.Value);
+    }
+
+    private static bool OwnsListener(int port,int pid) => LoopbackOwner(TableOwnerPidListener,port)==pid;
+
+    private static int? LoopbackOwner(int tableClass,int port,int? peerPort=null)
     {
         uint size=0;
-        if(GetExtendedTcpTable(IntPtr.Zero,ref size,false,Inet4,TableOwnerPidListener,0)!=InsufficientBuffer ||
-            size<4 || size>4*1024*1024) return false;
+        if(GetExtendedTcpTable(IntPtr.Zero,ref size,false,Inet4,tableClass,0)!=InsufficientBuffer ||
+            size<4 || size>4*1024*1024) return null;
         var table=Marshal.AllocHGlobal((int)size);
         try
         {
-            if(GetExtendedTcpTable(table,ref size,false,Inet4,TableOwnerPidListener,0)!=0)return false;
+            if(GetExtendedTcpTable(table,ref size,false,Inet4,tableClass,0)!=0)return null;
             // MIB_TCPTABLE_OWNER_PID contains a count and 24-byte IPv4 rows.
             int rows=Marshal.ReadInt32(table);
-            if(rows<0 || rows>(size-4)/24) return false;
+            if(rows<0 || rows>(size-4)/24) return null;
             for(int row=4,i=0;i<rows;i++,row+=24)
                 if(Marshal.ReadInt32(table,row+4)==0x0100007f &&
                    BinaryPrimitives.ReverseEndianness((ushort)Marshal.ReadInt32(table,row+8))==port &&
-                   Marshal.ReadInt32(table,row+20)==pid) return true;
-            return false;
+                   (peerPort is null ||
+                    (Marshal.ReadInt32(table,row)==TcpEstablished &&
+                     Marshal.ReadInt32(table,row+12)==0x0100007f &&
+                     BinaryPrimitives.ReverseEndianness((ushort)Marshal.ReadInt32(table,row+16))==peerPort.Value)))
+                    return Marshal.ReadInt32(table,row+20);
+            return null;
         }
         finally { Marshal.FreeHGlobal(table); }
     }

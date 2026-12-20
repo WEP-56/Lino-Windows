@@ -14,7 +14,7 @@ internal static class SpacePrivacyDialog
 {
     // Commit the draft only after validating all fields. Caller owns SaveSession.
     public static bool Edit(Window owner, SpaceState space,IReadOnlyList<SavedProxyProfile> profiles,
-        IReadOnlyList<SpaceState> spaces,Func<IReadOnlyList<SavedProxyProfile>,bool> saveProfiles,bool focusProxy=false)
+        IReadOnlyList<SpaceState> spaces,Func<IReadOnlyList<SavedProxyProfile>,bool> saveProfiles,Func<Guid,bool> requiresProxyRestart,bool focusProxy=false)
     {
         var prefs = space.Preferences;
         var dialog = new Window { Title = L("Privacy & network","隐私与连接") + " · " + space.Name, Owner = owner, ShowInTaskbar = false,
@@ -94,13 +94,18 @@ internal static class SpacePrivacyDialog
             else draft[BrowserLanguage.Preference] = chosenLanguage;
             bool proxyChanged = SavedProxyProfiles.EffectiveRoute(prefs,profiles)!=SavedProxyProfiles.EffectiveRoute(draft,routes.Profiles) || spaces.Any(s=>s.Id!=space.Id &&
                 SavedProxyProfiles.EffectiveRoute(s.Preferences,profiles)!=SavedProxyProfiles.EffectiveRoute(s.Preferences,routes.Profiles));
-            quitOnSave = proxyChanged || !string.Equals(BrowserLanguage.Resolve(prefs),chosenLanguage,StringComparison.Ordinal);
+            bool catalogChanged = !profiles.SequenceEqual(routes.Profiles);
+            // Only a single binding edit can safely begin with new options on
+            // its first use. Keep the existing policies for shared catalog
+            // changes, language changes and all attempted environments.
+            quitOnSave = (proxyChanged && (catalogChanged || requiresProxyRestart(space.Id))) ||
+                !string.Equals(BrowserLanguage.Resolve(prefs),chosenLanguage,StringComparison.Ordinal);
             if (quitOnSave && MessageBox.Show(dialog,
                 L("Apply the new Space settings on the next start? Lino will save and quit now to close the old browser environment. Active downloads can be interrupted.",
                   "要在下次启动时应用新的空间设置吗？Lino 将保存并退出，关闭旧的浏览环境。正在进行的下载可能中断。"),
                 L("Save and quit","保存并退出"),MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No) != MessageBoxResult.Yes)
                 return;
-            if (!profiles.SequenceEqual(routes.Profiles) && !saveProfiles(routes.Profiles)) {
+            if (catalogChanged && !saveProfiles(routes.Profiles)) {
                 error.Text = L("The saved proxy list could not be updated.","代理配置未能保存。");return;
             }
             foreach (var (key,box) in toggles) draft[key] = box.IsChecked == true ? "true" : "false";

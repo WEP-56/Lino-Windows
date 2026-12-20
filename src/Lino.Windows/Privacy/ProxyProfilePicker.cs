@@ -81,6 +81,15 @@ internal sealed class ProxyProfilePicker
         hint.TextWrapping=TextWrapping.Wrap;
         body.Children.Add(hint);
         var picker=new ProxyProfilePicker(dialog,body,new Dictionary<string,string>(),before,readSpaces(),catalogOnly:true);
+        var exportRow=new WrapPanel { Margin=new Thickness(0,12,0,0) };
+        var includeNames=new CheckBox { Content=L("Include proxy names","包含代理名称"), VerticalAlignment=VerticalAlignment.Center,
+            Margin=new Thickness(0,0,8,0) };
+        exportRow.Children.Add(includeNames);
+        exportRow.Children.Add(ToolWindow.Button(L("Export saved proxies…","导出已保存的代理…"),
+            ()=>ExportCatalog(dialog,readCatalog(),includeNames.IsChecked==true)));
+        exportRow.ToolTip=L("Exports saved entries only. Unsaved edits and Space routes are not exported.",
+            "仅导出已保存条目，不导出未保存的修改或空间路由。");
+        body.Children.Add(exportRow);
         var error=ToolWindow.Label("",12,muted:true);
         error.TextWrapping=TextWrapping.Wrap;
         error.SetResourceReference(TextBlock.ForegroundProperty,"LinoDangerText");
@@ -139,6 +148,67 @@ internal sealed class ProxyProfilePicker
         DockPanel.SetDock(save,Dock.Right);buttons.Children.Add(save);body.Children.Add(buttons);
         if (dialog.ShowDialog()==true && quit)
             owner.Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Send,new Action(()=>Application.Current.Shutdown()));
+    }
+
+    private static void ExportCatalog(Window owner,IReadOnlyList<SavedProxyProfile> catalog,bool includeNames)
+    {
+        string title=L("Export saved proxies","导出已保存的代理");
+        string text;
+        try { text=SavedProxyProfiles.ExportText(catalog,includeNames); }
+        catch(FormatException)
+        {
+            MessageBox.Show(owner,L("The catalog must have 1 to 100 valid, distinct endpoints. Included names must be valid and unique.",
+                "代理列表须包含 1 至 100 个有效且不重复的地址；如导出名称，名称也须有效且不重复。"),
+                title,MessageBoxButton.OK,MessageBoxImage.Warning);
+            return;
+        }
+        var dialog=new Microsoft.Win32.SaveFileDialog { Title=title, FileName="lino-proxies.txt", DefaultExt=".txt",
+            AddExtension=true, OverwritePrompt=false, Filter=L("UTF-8 text (*.txt)|*.txt","UTF-8 文本 (*.txt)|*.txt") };
+        if (dialog.ShowDialog(owner)!=true) return;
+        try
+        {
+            string path=System.IO.Path.GetFullPath(dialog.FileName);
+            string directory=System.IO.Path.GetDirectoryName(path)??throw new InvalidOperationException();
+            // Don't follow mapped drives, UNC paths, or directory redirects out of the local target.
+            if (path.StartsWith(@"\\",StringComparison.Ordinal) ||
+                new System.IO.DriveInfo(System.IO.Path.GetPathRoot(path)??"").DriveType==System.IO.DriveType.Network)
+                throw new InvalidOperationException();
+            for (System.IO.DirectoryInfo? part=new(directory); part!=null; part=part.Parent)
+                if ((part.Attributes & System.IO.FileAttributes.ReparsePoint)!=0)
+                    throw new InvalidOperationException();
+            if (System.IO.File.Exists(path)) throw new System.IO.IOException();
+            string temporary=System.IO.Path.Combine(directory,$".lino-proxy-{Guid.NewGuid():N}.tmp");
+            bool created=false;
+            try
+            {
+                using (var output=new System.IO.FileStream(temporary,System.IO.FileMode.CreateNew,
+                    System.IO.FileAccess.Write,System.IO.FileShare.None))
+                {
+                    created=true;
+                    output.Write(System.Text.Encoding.UTF8.GetBytes(text));
+                    output.Flush(flushToDisk:true);
+                }
+                // A successful rename publishes the whole file. If the selected name
+                // already exists or appeared after the dialog, keep it untouched.
+                System.IO.File.Move(temporary,path);
+                created=false;
+            }
+            finally
+            {
+                if (created)
+                {
+                    try { System.IO.File.Delete(temporary); }
+                    catch(Exception e) when(e is System.IO.IOException or UnauthorizedAccessException) { }
+                }
+            }
+        }
+        catch(Exception e) when(e is System.IO.IOException or UnauthorizedAccessException or
+            ArgumentException or InvalidOperationException or NotSupportedException or System.Security.SecurityException)
+        {
+            MessageBox.Show(owner,L("Could not export. Choose a new file name in an ordinary local folder. Existing files are never overwritten.",
+                "无法导出。请在普通本地文件夹中选择新的文件名；不会覆盖现有文件。"),
+                title,MessageBoxButton.OK,MessageBoxImage.Warning);
+        }
     }
 
     internal void FocusRoute()

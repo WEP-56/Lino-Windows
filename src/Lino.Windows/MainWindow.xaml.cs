@@ -86,8 +86,7 @@ public partial class MainWindow : Window
         Surface.PasswordAutosaveForSpace = raw => Guid.TryParse(raw,out var spaceGuid)&&session.Spaces.FirstOrDefault(s=>s.Id==spaceGuid)?.Preferences.GetValueOrDefault("privacy.passwordAutosave")?.Equals("true",StringComparison.OrdinalIgnoreCase)==true;
         Surface.GeneralAutofillForSpace = raw => Guid.TryParse(raw,out var id) && session.Spaces.FirstOrDefault(s=>s.Id==id) is { } target &&
             (!bool.TryParse(target.Preferences.GetValueOrDefault("privacy.generalAutofill"),out var enabled) || enabled);
-        Surface.ProxyForSpace = raw => Guid.TryParse(raw,out var id) && session.Spaces.FirstOrDefault(s=>s.Id==id) is { } space
-            ? SavedProxyProfiles.Resolve(space.Preferences,settings.SavedProxies) : throw new FormatException("The Space no longer has a browser route.");
+        Surface.ProxyForSpace = ResolveSpaceProxy;
         Surface.LanguageForSpace = raw => Guid.TryParse(raw,out var id) && session.Spaces.FirstOrDefault(s=>s.Id==id) is { } space
             ? BrowserLanguage.Resolve(space.Preferences) : null;
         Surface.TrackingLevel = raw => Guid.TryParse(raw,out var id) && session.Spaces.FirstOrDefault(s=>s.Id==id) is { } target

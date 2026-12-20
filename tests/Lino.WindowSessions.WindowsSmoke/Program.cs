@@ -55,7 +55,13 @@ internal static class Program
                 Check(ReferenceEquals(common,Field(y,"session")),"two live normal windows share one catalog object");
                 Check(!ReferenceEquals(Field(x,"cursor"),Field(y,"cursor")),"both windows own different cursor objects");
                 Check(!ReferenceEquals(x.FindName("Surface"),y.FindName("Surface")),"both windows own their own WebView host");
+                bool RouteNeedsRestart(MainWindow window, Guid id) =>
+                    (bool)typeof(MainWindow).GetMethod("RequiresSpaceProxyRestart",Internal)!.Invoke(window,[id])!;
+                Check(!RouteNeedsRestart(x,aId) && !RouteNeedsRestart(y,bId),
+                    "empty Space and unvisited Space with a saved tab do not require restart");
                 Call(y,"SwitchSpace",common.Spaces.Single(s=>s.Id==bId));
+                Check(RouteNeedsRestart(x,bId) && RouteNeedsRestart(y,bId) && !RouteNeedsRestart(y,aId),
+                    "pending browser initialization is marked before a second window can save a route");
                 await Dispatcher.Yield(DispatcherPriority.ContextIdle);
                 Check(Cursor(x).SpaceId==aId&&Cursor(y).SpaceId==bId,"switching Space changes only the target window");
                 var workDock=((Panel)x.FindName("SpaceButtons")).Children.OfType<Button>()
@@ -115,6 +121,8 @@ internal static class Program
                     copy.Icon=="◆" && copy.Preferences[AddressBar.SpaceSearchEnginePreference]=="Kagi" && copy.Tabs.Count==0,
                     "real Space dock action makes an empty copy with source settings");
                 Check(Cursor(x).SpaceId==aId&&Cursor(y).SpaceId==copy.Id,"duplicate Space selects only the initiating window");
+                Check(RouteNeedsRestart(x,bId) && !RouteNeedsRestart(y,copy.Id),
+                    "a previously used Space stays marked while a new empty copy may change routes");
                 a.Close();a=null;
                 Check(y.IsVisible,"closing the first normal HWND leaves the second window alive");
                 y.Close();b=null;

@@ -9,6 +9,9 @@ namespace Lino.Windows;
 internal sealed class BrowserProfile : IDisposable
 {
     private readonly DispatcherTimer save = new() { Interval=TimeSpan.FromMilliseconds(250) };
+    // Monotonic for this profile's lifetime, shared by all normal windows on
+    // the dispatcher. Failed or closed attempts cannot make a Space unused.
+    private readonly HashSet<Guid> requestedSpaceEnvironments = [];
     private bool disposed,stale;
     internal BrowserStore Store { get; }
     internal BrowserSettings Settings { get; }
@@ -29,6 +32,9 @@ internal sealed class BrowserProfile : IDisposable
         Windows=new WindowSessions(Session);
         save.Tick+=(_,_)=>Flush();
     }
+
+    internal void MarkSpaceEnvironmentRequested(Guid spaceId) => requestedSpaceEnvironments.Add(spaceId);
+    internal bool HasRequestedSpaceEnvironment(Guid spaceId) => requestedSpaceEnvironments.Contains(spaceId);
 
     internal void Persist()
     {

@@ -10,6 +10,7 @@ public static class SavedProxyProfiles
     public const string Preference = "network.savedProxy";
     public const int MaxImportCharacters = 32_768;
 
+    private const int MaxEntries = 100;
     private static readonly UTF8Encoding StrictUtf8 = new(false,true);
 
     public static string ReadImportText(Stream input)
@@ -43,7 +44,7 @@ public static class SavedProxyProfiles
             number++;
             var line=raw.Trim();
             if (line.Length==0) continue;
-            if (++entries>100) throw new FormatException("Paste at most 100 proxy endpoints.");
+            if (++entries>MaxEntries) throw new FormatException("Paste at most 100 proxy endpoints.");
             string endpoint,label;
             try {
                 int fragment = line.IndexOf('#');
@@ -64,6 +65,36 @@ public static class SavedProxyProfiles
             result.Add(new SavedProxyProfile(Guid.NewGuid(),name,endpoint));
         }
         return result;
+    }
+
+    // Serialize a full reusable list or reject it; never publish a partial batch.
+    // IDs are local to an installation, and labels are separate from endpoints.
+    public static string ExportText(IReadOnlyList<SavedProxyProfile> catalog,bool includeNames=false)
+    {
+        if (catalog.Count is <1 or >MaxEntries) throw new FormatException("Export requires 1 to 100 proxy endpoints.");
+        var endpoints=new HashSet<string>(StringComparer.Ordinal);
+        var names=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var text=new StringBuilder();
+        foreach(var row in catalog)
+        {
+            var endpoint=ProxyEndpoint.Normalize(row.Endpoint);
+            if (!endpoints.Add(endpoint)) throw new FormatException("Duplicate endpoints would be merged on import.");
+            text.Append(endpoint);
+            if (includeNames)
+            {
+                string name=row.Name?.Trim()??"";
+                if (name.Length is <1 or >60 || !names.Add(name))
+                    throw new FormatException("Exported labels must contain 1 to 60 characters and be unique.");
+                try { _=StrictUtf8.GetByteCount(name); }
+                catch (EncoderFallbackException) { throw new FormatException("An exported label contains invalid text."); }
+                var encoded=Uri.EscapeDataString(name);
+                if (DecodeImportLabel(encoded)!=name) throw new FormatException("An exported label cannot be imported.");
+                text.Append('#').Append(encoded);
+            }
+            text.Append('\n');
+            if (text.Length>MaxImportCharacters) throw new FormatException("Proxy list is too large.");
+        }
+        return text.ToString();
     }
 
     private static string DecodeImportLabel(string raw)
