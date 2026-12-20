@@ -42,18 +42,20 @@ public partial class MainWindow
     private static IReadOnlyList<AgentSpace> ReadAgentSpaces()
     {
         var windows = PublicAgentWindows().ToArray();
-        if (windows.Length == 0) return [];
+        if (windows.Length == 0 || Application.Current.Windows.OfType<MainWindow>()
+            .Any(w => w.IsActive && w.IsPrivateWindow)) return [];
         var focused = windows.FirstOrDefault(w => w.IsActive)
             ?? windows.FirstOrDefault(w => w.profile.LastFocused == w) ?? windows[0];
-        if (!focused.settings.AgentEnabled) return [];
-        return focused.session.Spaces.Select(s => new AgentSpace(
-            s.Id.ToString(), s.Name, s.Icon, s.Id == focused.cursor.SpaceId,
-            s.Tabs.Select(t => {
+        if (!focused.settings.AgentEnabled || focused.ResolveAgentWorkspace() is not { } allowed ||
+            focused.session.Spaces.FirstOrDefault(s => s.Id == allowed) is not { } scope) return [];
+        return [new AgentSpace(
+            scope.Id.ToString(), scope.Name, scope.Icon, true,
+            scope.Tabs.Select(t => {
                 var id = t.Id.ToString();
                 var info = focused.LocalDetails(t);
-                return new AgentTab(id, info.Title, info.Url, t.Id == focused.cursor.SelectedTab(s.Id),
+                return new AgentTab(id, info.Title, info.Url, t.Id == focused.cursor.SelectedTab(scope.Id),
                     focused.pages.GetValueOrDefault(id)?.IsLoading == true);
-            }).ToArray())).ToArray();
+            }).ToArray())];
     }
 
     private static Action<bool>? PrepareAgentTabFocus(AgentFocusRequest request)
@@ -69,7 +71,9 @@ public partial class MainWindow
             w.ReadAgentTabDocument(active.Id) is not { } currentDocument ||
             w.ReadAgentTabDocument(target.Id) is not { } targetDocument) return null;
 
-        bool StillCurrent() => ReferenceEquals(agentHost, host) && w.AgentTabRequestAvailable(request.SpaceId,find) &&
+        var workspacePreference=w.settings.AgentWorkspaceId;
+        bool StillCurrent() => ReferenceEquals(agentHost, host) && w.settings.AgentWorkspaceId==workspacePreference &&
+            w.AgentTabRequestAvailable(request.SpaceId,find) &&
             w.Active == active && w.Space.Tabs.Contains(target) &&
             ReferenceEquals(w.ReadAgentTabDocument(active.Id), currentDocument) &&
             ReferenceEquals(w.ReadAgentTabDocument(target.Id), targetDocument);
@@ -99,9 +103,13 @@ public partial class MainWindow
         };
     }
 
+    private Guid? ResolveAgentWorkspace() => LocalAgentWorkspace.Resolve(settings.AgentWorkspaceId,cursor.SpaceId,
+        session.Spaces.Select(s=>s.Id),IsPrivateWindow);
+
     private bool AgentTabRequestAvailable(Guid space,bool find) => ready && IsActive && IsEnabled && !IsPrivateWindow &&
         !fullscreen && !videoFullscreen && settings.AgentEnabled &&
-        (find ? settings.AgentFindEnabled : settings.AgentTabFocusEnabled) && cursor.SpaceId == space;
+        (find ? settings.AgentFindEnabled : settings.AgentTabFocusEnabled) && cursor.SpaceId == space &&
+        ResolveAgentWorkspace()==space;
 
     private TabPageState? ReadAgentTabDocument(Guid id)
     {

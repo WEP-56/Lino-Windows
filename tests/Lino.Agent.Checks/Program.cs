@@ -24,6 +24,23 @@ try
     Check(Directory.GetFiles(setupDir.FullName).SequenceEqual(new[]{helper}),"building MCP JSON writes no client configuration");
 }
 finally { setupDir.Delete(recursive:true); }
+var currentScope=Guid.NewGuid();
+var fixedScope=Guid.NewGuid();
+var missingScope=Guid.NewGuid();
+Guid[] availableScopes=[currentScope,fixedScope];
+Check(LocalAgentWorkspace.Resolve(null,currentScope,availableScopes,false)==currentScope,
+    "default scope exposes only the selected normal Space");
+Check(LocalAgentWorkspace.Resolve(fixedScope,currentScope,availableScopes,false)==fixedScope,
+    "explicit workspace does not follow foreground changes");
+Check(LocalAgentWorkspace.Resolve(missingScope,currentScope,availableScopes,false) is null &&
+    LocalAgentWorkspace.Resolve(fixedScope,currentScope,[currentScope],false) is null,
+    "deleted or missing pinned workspace fails closed without following the current Space");
+Check(LocalAgentWorkspace.Resolve(fixedScope,currentScope,availableScopes,true) is null &&
+    LocalAgentWorkspace.Resolve(null,currentScope,availableScopes,true) is null,
+    "private sessions never establish a readable workspace");
+Check(LocalAgentWorkspace.Resolve(Guid.Empty,currentScope,availableScopes,false) is null &&
+    LocalAgentWorkspace.Resolve(null,missingScope,availableScopes,false) is null,
+    "invalid explicit or current workspace is never replaced with another Space");
 var list = Run("""{"method":"tab.list"}""");
 Check((bool?)list["ok"] == true && list["tabs"]!.AsArray().Count == 2, "selected Space");
 Check((string?)list["tabs"]![0]!["url"] == "https://sub.example:8443" && !list.ToJsonString().Contains("pass"),"only origins");

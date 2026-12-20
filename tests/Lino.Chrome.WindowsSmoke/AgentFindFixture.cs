@@ -58,6 +58,29 @@ static partial class Program
         string space=loaded!.SpaceId, tab=loaded.TabId;
         Console.WriteLine("Leave the fixture in the foreground; it only addresses its own native confirmation dialog.");
 
+        var settings=(BrowserSettings)typeof(MainWindow).GetField("settings",FixtureInstance)!.GetValue(window)!;
+        var session=(BrowserSession)typeof(MainWindow).GetField("session",FixtureInstance)!.GetValue(window)!;
+        var mutedSpace=new SpaceState { Name="Unselected fixture Space" };
+        session.Spaces.Add(mutedSpace);
+        async Task<JsonObject> ListSpaces() => await RequestFixtureAgent(new JsonObject { ["method"]="space.list" });
+        var defaultList=await ListSpaces();
+        Check(defaultList["spaces"]!.AsArray().Count==1 && (string?)defaultList["bound_space_id"]==space,
+            "production pipe lists only the current workspace by default");
+        var wrongSpace=await RequestFixtureAgent(new JsonObject { ["method"]="tab.list", ["space"]=mutedSpace.Id.ToString() });
+        Check((string?)wrongSpace["code"]=="SPACE_NOT_FOUND","explicit filter cannot read the other workspace");
+        settings.AgentWorkspaceId=mutedSpace.Id;
+        var pinned=await ListSpaces();
+        Check(pinned["spaces"]!.AsArray().Count==1 && (string?)pinned["bound_space_id"]==mutedSpace.Id.ToString(),
+            "explicit workspace restricts production metadata even when another Space is foreground");
+        var forbidden=await RequestFixtureFind(space,tab);
+        Check((string?)forbidden["code"]=="FIND_UNAVAILABLE" && !bar.IsVisible,
+            "app cannot request actions in a foreground Space outside the permitted workspace");
+        session.Spaces.Remove(mutedSpace);
+        Check((await ListSpaces())["spaces"]!.AsArray().Count==0,
+            "a missing selected workspace publishes no Spaces instead of auto-granting fallback");
+        session.Spaces.Add(mutedSpace);
+        settings.AgentWorkspaceId=null;
+
         var wrong=await RequestFixtureFind(space,Guid.NewGuid().ToString());
         Check((string?)wrong["code"]=="FIND_UNAVAILABLE" && !bar.IsVisible,
             "a different tab cannot prompt or open Find");
@@ -70,6 +93,14 @@ static partial class Program
         Check(!bar.IsVisible && input.Text=="","No leaves the native Find UI unchanged");
 
         lastRequest.SetValue(null,null); // only skip real 30s waits in this isolated test.
+        await Prompt(dialog=>{
+            settings.AgentWorkspaceId=mutedSpace.Id;
+            Answer(dialog,6);
+            return Task.CompletedTask;
+        });
+        Check(!bar.IsVisible && input.Text=="","Yes cannot apply a request after changing the workspace permission");
+        settings.AgentWorkspaceId=null;
+        lastRequest.SetValue(null,null);
         await Prompt(async dialog=>{
             surface.Navigate(server.Origin+"/next");
             await Until(()=>loaded is { IsLoading:false, Error:null, Title:"Fullscreen fixture next tab" },
@@ -113,13 +144,15 @@ static partial class Program
         }
     }
 
-    static async Task<JsonObject> RequestFixtureFind(string space,string tab)
+    static Task<JsonObject> RequestFixtureFind(string space,string tab) =>
+        RequestFixtureAgent(new JsonObject { ["method"]="tab.request_find", ["space"]=space, ["tab"]=tab, ["query"]=FixtureQuery });
+
+    static async Task<JsonObject> RequestFixtureAgent(JsonObject request)
     {
         using var pipe=new NamedPipeClientStream(".",FixturePipeName(),PipeDirection.InOut,
             PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly,TokenImpersonationLevel.Identification);
         using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(5));
         await pipe.ConnectAsync(timeout.Token);
-        var request=new JsonObject { ["method"]="tab.request_find", ["space"]=space, ["tab"]=tab, ["query"]=FixtureQuery };
         byte[] body=Encoding.UTF8.GetBytes(request.ToJsonString());
         await pipe.WriteAsync(BitConverter.GetBytes(body.Length),timeout.Token);
         await pipe.WriteAsync(body,timeout.Token);

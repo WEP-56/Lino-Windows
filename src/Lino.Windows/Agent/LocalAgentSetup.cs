@@ -17,3 +17,13 @@ internal static class LocalAgentSetup
         },new JsonSerializerOptions { WriteIndented=true });
     }
 }
+
+internal static class LocalAgentWorkspace
+{
+    internal static Guid? Resolve(Guid? configured,Guid current,IEnumerable<Guid> visibleSpaces,bool privateWindow)
+    {
+        if (privateWindow) return null;
+        var requested=configured ?? current;
+        return requested!=Guid.Empty && visibleSpaces.Contains(requested) ? requested : null;
+    }
+}

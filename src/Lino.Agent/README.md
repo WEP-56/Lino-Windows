@@ -1,10 +1,20 @@
 # Local Agent bridge
 
-With the Windows browser running, enable **Allow read-only local access** under Settings → Agent. It is off by default. The bridge has no TCP listener. Only local processes running as your Windows account are allowed: the server pipe grants the current user and denies network logons. Enabling it lets those processes read your Space names, tab titles and website origins. Disabling it closes the endpoint. Titles themselves may contain sensitive information.
+With the Windows browser running, enable **Allow read-only local access** under Settings → Agent. It is off by default. The bridge has no TCP listener. Only local processes running as your Windows account are allowed: the server pipe grants the current user and denies network logons. Enabling it lets those processes read the permitted Space name, tab titles and website origins. Disabling it closes the endpoint. Titles themselves may contain sensitive information.
 
-`lino-agent.exe status`, `spaces`, `space list`, and `tabs [--space <id|name>]` read the running browser. Use `--json` for structured output. Without a filter, tabs come from the selected Space. Duplicate names require an ID. The reported URL is the site origin: full URLs, file paths, query parameters, fragments, credentials, page contents and cookies are not exported.
+`lino-agent.exe status`, `spaces`, `space list`, and `tabs [--space <id|name>]` read the running browser. Use `--json` for structured output. Without a filter, tabs come from the allowed Space. An explicit filter cannot access another Space. The reported URL is the site origin: full URLs, file paths, query parameters, fragments, credentials, page contents and cookies are not exported.
 
 For a local MCP client, configure the executable path to `lino-agent.exe` with args `["mcp"]` and stdio transport. No server URL, token or web origin is involved. Read-only tools: `lino_space` and `lino_tab`, action `list`. Metadata operations work independently of the browser; tool calls return an explicit error if it is unavailable.
+
+### Workspace boundary
+
+**Agent workspace** in Settings → Agent follows the currently selected normal
+Space by default, or can be set to one explicitly chosen Space. A deleted
+selection grants no access until you explicitly select another scope. Private
+windows are excluded; a focused private window suspends metadata listing. The
+workspace choice limits metadata and does not grant foreground actions. A
+fixed workspace must still be selected in the foreground normal browser window
+before either optional action can be requested and separately approved.
 
 ### Optional tab switching
 
@@ -25,7 +35,7 @@ Windows-only fixture (close Lino before running): `dotnet run --project tests/Li
 
 | macOS entry point | Windows preview |
 | --- | --- |
-| `spaces`, `space list`, `tabs --space <id or name>`, JSON output | Available. Defaults to the UI-selected Space; no binding or persistent Agent session. The tab list includes stable full tab IDs, short display IDs, their Space, and loading state. Private windows are never reported. |
+| `spaces`, `space list`, `tabs --space <id or name>`, JSON output | Available. Scoped to the UI-selected normal Space or one explicitly chosen in Settings; no persistent Agent session. The tab list includes stable full tab IDs, short display IDs, their Space, and loading state. Private windows are never reported. |
 | `health` bridge call | Available as `lino-agent.exe health` (or `status`). A success confirms that the opted-in browser bridge answered. |
 | Native auto-launch, `setup`, client-specific Skills | `lino-agent.exe launch` explicitly starts or activates the adjacent Windows browser. Read commands never start it, opt it in, change PATH, or write into other clients' settings. |
 | stdio MCP tool discovery | `lino_space` and `lino_tab` for listing, plus optional `lino_request_tab_focus` and `lino_request_find_in_page` requests, with MCP version negotiation from 2024-11-05 through 2025-11-25. Unknown actions are rejected rather than treated as successful no-ops. |

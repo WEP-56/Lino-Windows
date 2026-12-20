@@ -11,6 +11,7 @@ namespace Lino.Windows;
 
 internal static partial class LibraryWindows
 {
+    private sealed record AgentWorkspaceChoice(Guid? Id,string Label,bool Available=true);
     private static string L(string en,string zh) => MainWindow.L(en,zh);
     internal static void Settings(MainWindow owner, BrowserStore store, BrowserSettings settings, SpaceState space, Action onSaved)
     {
@@ -141,6 +142,37 @@ internal static partial class LibraryWindows
             p.Children.Add(SettingsCard(findExplanation,find,"Search"));
             RefreshBridgeStatus();
             p.Children.Add(bridgeStatus);
+            Heading(p,L("Agent workspace","Agent 工作空间"));
+            var currentChoice=new AgentWorkspaceChoice(null,L("Current normal Space","当前普通空间"));
+            var workspaceChoices=new List<AgentWorkspaceChoice>{currentChoice};
+            foreach(var item in owner.SpaceSettingsTargets)
+            {
+                bool duplicate=owner.SpaceSettingsTargets.Any(other=>other.Id!=item.Id &&
+                    string.Equals(other.Name,item.Name,StringComparison.OrdinalIgnoreCase));
+                workspaceChoices.Add(new(item.Id,duplicate?$"{item.Name} · {item.Id.ToString()[..8]}":item.Name));
+            }
+            var pickedWorkspace=workspaceChoices.FirstOrDefault(item=>item.Id==settings.AgentWorkspaceId);
+            if (pickedWorkspace is null)
+            {
+                pickedWorkspace=new(settings.AgentWorkspaceId,L("Selected Space unavailable","所选空间不可用"),false);
+                workspaceChoices.Add(pickedWorkspace);
+            }
+            var workspace=new ComboBox { MinHeight=30, Width=160, ItemsSource=workspaceChoices,
+                DisplayMemberPath=nameof(AgentWorkspaceChoice.Label), SelectedItem=pickedWorkspace };
+            var workspaceItemStyle=new Style(typeof(ComboBoxItem),workspace.TryFindResource(typeof(ComboBoxItem)) as Style);
+            workspaceItemStyle.Setters.Add(new Setter(UIElement.IsEnabledProperty,
+                new System.Windows.Data.Binding(nameof(AgentWorkspaceChoice.Available))));
+            workspace.ItemContainerStyle=workspaceItemStyle;
+            AutomationProperties.SetName(workspace,L("Agent workspace","Agent 工作空间"));
+            workspace.SelectionChanged+=(_,_)=>{
+                if(workspace.SelectedItem is not AgentWorkspaceChoice { Available:true } item ||
+                    item.Id is Guid id && !owner.SpaceSettingsTargets.Any(space=>space.Id==id)) return;
+                settings.AgentWorkspaceId=item.Id;
+                Save();
+            };
+            p.Children.Add(SettingsCard(Label(L("Readable Space","允许读取的空间"),13,true),workspace,"Lock"));
+            Hint(p,L("Only one normal Space is visible to local clients. An unavailable fixed Space grants no access. Requests still require the target to be on screen and your approval.",
+                "本机客户端只能读取一个普通空间。固定空间不可用时不授予任何访问权限。操作请求仍需要目标空间在前台并经你确认。"));
             Heading(p,L("Connect a local MCP client","连接本机 MCP 客户端"));
             var copyFeedback=Label("",12,muted:true);
             copyFeedback.TextWrapping=TextWrapping.Wrap;
