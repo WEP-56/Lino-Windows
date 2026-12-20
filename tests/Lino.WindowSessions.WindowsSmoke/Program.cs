@@ -4,6 +4,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
 using Lino.Core;
+using Lino.Core.Privacy;
 using Lino.Windows;
 using Lino.Windows.Engine;
 using Microsoft.Web.WebView2.Core;
@@ -190,7 +191,9 @@ internal static class Program
         BrowserSession session, Guid previousSpace)
     {
         var tab=new TabState{Url="about:blank",Title="Renderer retirement probe"};
-        var space=new SpaceState{Name="Renderer retirement fixture",Tabs={tab}};
+        const string oldRoute="http://127.0.0.1:19701",newRoute="http://127.0.0.1:19702";
+        var space=new SpaceState{Name="Renderer retirement fixture",Tabs={tab},
+            Preferences={ [ProxyEndpoint.Preference]=oldRoute }};
         var windows=(WindowSessions)profileType.GetProperty("Windows",Internal)!.GetValue(profile)!;
         var cursor=Cursor(window);
         var surface=(TabSurface)window.FindName("Surface");
@@ -244,6 +247,27 @@ internal static class Program
             var reopened=await OpenReadyAsync("reopen");
             Check(string.Equals(reopened.Environment.UserDataFolder,folder,StringComparison.OrdinalIgnoreCase),
                 "released retirement lease permits the original logical tab to reopen in the same durable profile");
+
+            var apply=typeof(MainWindow).GetMethod("TryApplyFixedSpaceRouteAsync",Internal)!;
+            var original=new Dictionary<string,string>(space.Preferences);
+            var proposed=new Dictionary<string,string>(original){[ProxyEndpoint.Preference]=newRoute};
+            var catalog=((BrowserSettings)Field(window,"settings")).SavedProxies.ToArray();
+            Task<bool> Apply(CancellationToken token)=>(Task<bool>)apply.Invoke(window,[space.Id,original,proposed,catalog,token])!;
+            uint reopenedPid=reopened.BrowserProcessId;
+            Check(!await Apply(new CancellationToken(canceled:true)) && VisibleCore()?.BrowserProcessId==reopenedPid &&
+                space.Preferences[ProxyEndpoint.Preference]==oldRoute,
+                "pre-canceled Apply now leaves the old renderer and fixed binding in place");
+            Console.WriteLine("Fixed-route product fixture: applying synthetic fixed route without navigating outside about:blank.");
+            Check(await Apply(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(13)),
+                "product Apply now retires the renderer and commits the fixed-only route");
+            var saved=((BrowserStore)Field(window,"store")).LoadSession().Spaces.Single(item=>item.Id==space.Id);
+            Check(space.Preferences[ProxyEndpoint.Preference]==newRoute &&
+                saved.Preferences[ProxyEndpoint.Preference]==newRoute &&
+                space.Tabs.Single()==tab && saved.Tabs.Single().Id==tab.Id && cursor.SelectedTab(space.Id)==tab.Id,
+                "product Apply now publishes the new durable route and keeps the existing tab identity");
+            var switched=await OpenReadyAsync("Apply now");
+            Check(string.Equals(switched.Environment.UserDataFolder,folder,StringComparison.OrdinalIgnoreCase),
+                "product Apply now restores the selected tab in the same durable folder");
         }
         finally
         {

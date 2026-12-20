@@ -1,6 +1,8 @@
 using System.Runtime.InteropServices;
 using System.Windows;
+using Lino.Core;
 using Lino.Core.Privacy;
+using Microsoft.Data.Sqlite;
 
 namespace Lino.Windows;
 
@@ -58,11 +60,57 @@ public partial class MainWindow
         finally { if (!transfer) lease.Dispose(); }
     }
 
+    internal async Task<bool> TryApplyFixedSpaceRouteAsync(Guid spaceId,
+        IReadOnlyDictionary<string,string> expected,IReadOnlyDictionary<string,string> proposed,
+        IReadOnlyList<SavedProxyProfile> catalog,CancellationToken cancellationToken)
+    {
+        VerifyAccess();
+        if (privateMode || !ready || Space.Id!=spaceId || Active is not { } tab ||
+            cancellationToken.IsCancellationRequested) return false;
+        var space=Space;
+        var old=new Dictionary<string,string>(expected,StringComparer.Ordinal);
+        var draft=new Dictionary<string,string>(proposed,StringComparer.Ordinal);
+        var oldCatalog=catalog.ToArray();
+        bool StillCurrent()=>ready && ReferenceEquals(Space,space) && Active==tab;
+        bool InputsUnchanged()=>settings.SavedProxies.SequenceEqual(oldCatalog) && space.Preferences.Count==old.Count &&
+            old.All(pair=>space.Preferences.TryGetValue(pair.Key,out var value)&&value==pair.Value);
+        bool CanContinue()=>StillCurrent() && InputsUnchanged() && !cancellationToken.IsCancellationRequested &&
+            Application.Current.Windows.OfType<MainWindow>().Count(window=>window.profile==profile&&!window.privateMode)==1;
+        if (!CanContinue() || !SavedProxyProfiles.IsFixedBindingChange(old,draft,oldCatalog)) return false;
+
+        bool committed=false,conflict=false;
+        try
+        {
+            using var lease=await TryRetireCurrentSpaceRendererAsync(spaceId,cancellationToken);
+            if (lease==null || !CanContinue()) return false;
+            store.SaveFixedSpaceRoute(session,settings,spaceId,draft);
+            committed=true;
+            return true;
+        }
+        catch (BrowserStateConflictException)
+        {
+            conflict=true; // A different disk revision means stale settings cannot be reused safely.
+            return false;
+        }
+        catch (SqliteException)
+        {
+            return false;
+        }
+        finally
+        {
+            // A failed attempt never changes the live binding. Restore only a
+            // still-current tab with the unchanged, valid fixed route, never System.
+            if (!rendererSpaces.ContainsKey(tab.Id) && StillCurrent() &&
+                (committed || !conflict && InputsUnchanged()))
+                _=ShowActive();
+        }
+    }
+
     private void OpenSpaceProxy()
     {
         if (privateMode) return;
         if (Privacy.SpacePrivacyDialog.Edit(this,Space,settings.SavedProxies,SpaceSettingsTargets,SaveNamedProxies,RequiresSpaceProxyRestart,
-            focusProxy:true)) ProfileChanged();
+            focusProxy:true,applyFixedRoute:TryApplyFixedSpaceRouteAsync)) ProfileChanged();
     }
 
     internal bool SaveNamedProxies(IReadOnlyList<SavedProxyProfile> proxies)

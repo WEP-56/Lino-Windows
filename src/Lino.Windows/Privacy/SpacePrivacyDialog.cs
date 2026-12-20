@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Threading;
 using Lino.Core;
 using Lino.Core.Privacy;
@@ -14,7 +15,8 @@ internal static class SpacePrivacyDialog
 {
     // Commit the draft only after validating all fields. Caller owns SaveSession.
     public static bool Edit(Window owner, SpaceState space,IReadOnlyList<SavedProxyProfile> profiles,
-        IReadOnlyList<SpaceState> spaces,Func<IReadOnlyList<SavedProxyProfile>,bool> saveProfiles,Func<Guid,bool> requiresProxyRestart,bool focusProxy=false)
+        IReadOnlyList<SpaceState> spaces,Func<IReadOnlyList<SavedProxyProfile>,bool> saveProfiles,Func<Guid,bool> requiresProxyRestart,bool focusProxy=false,
+        Func<Guid,IReadOnlyDictionary<string,string>,IReadOnlyDictionary<string,string>,IReadOnlyList<SavedProxyProfile>,CancellationToken,Task<bool>>? applyFixedRoute=null)
     {
         var prefs = space.Preferences;
         var dialog = new Window { Title = L("Privacy & network","隐私与连接") + " · " + space.Name, Owner = owner, ShowInTaskbar = false,
@@ -115,6 +117,57 @@ internal static class SpacePrivacyDialog
             dialog.DialogResult = true;
         });
         save.IsDefault=true;ToolWindow.Accent(save);DockPanel.SetDock(save,Dock.Right);buttons.Children.Add(save);
+        if (focusProxy && applyFixedRoute!=null &&
+            SavedProxyProfiles.EffectiveRoute(prefs,profiles) is { Endpoint:not null, Broken:false })
+        {
+            var old=new Dictionary<string,string>(prefs,prefs.Comparer);
+            var catalog=profiles.ToArray();
+            var originalToggles=toggles.ToDictionary(pair=>pair.Key,pair=>pair.Value.IsChecked);
+            var originalStrict=strictTracking.IsChecked;
+            int originalLanguage=language.SelectedIndex;
+            string originalSites=allow.Text;
+            bool applying=false;
+
+            Dictionary<string,string>? Candidate()
+            {
+                if (applying || !catalog.SequenceEqual(routes.Profiles) || originalSites!=allow.Text ||
+                    originalLanguage!=language.SelectedIndex || originalStrict!=strictTracking.IsChecked ||
+                    toggles.Any(pair=>originalToggles[pair.Key]!=pair.Value.IsChecked)) return null;
+                try
+                {
+                    var draft=routes.ApplyTo(old);
+                    return SavedProxyProfiles.IsFixedBindingChange(old,draft,catalog) ? draft : null;
+                }
+                catch (FormatException) { return null; }
+            }
+
+            var apply=ToolWindow.Button(L("Apply now","立即应用"),async () =>
+            {
+                if (Candidate() is not { } draft || MessageBox.Show(dialog,
+                    L("Reload this Space's selected tab using the new fixed proxy? Tab history for this renderer will reset. Other settings will not change.",
+                      "使用新的固定代理重新打开此空间的当前标签页？此标签页的前进和后退记录会重置，其他设置不变。"),
+                    L("Apply fixed proxy now","立即应用固定代理"),MessageBoxButton.YesNo,MessageBoxImage.Question,
+                    MessageBoxResult.No)!=MessageBoxResult.Yes) return;
+                applying=true;sheet.IsEnabled=false;
+                error.Text=L("Waiting for the old browser to close…","正在等待旧浏览器关闭…");
+                bool success;
+                try { success=await applyFixedRoute(space.Id,old,draft,catalog,CancellationToken.None); }
+                finally { applying=false;sheet.IsEnabled=true; }
+                if (success) { quitOnSave=false; dialog.DialogResult=true; }
+                else error.Text=L("The route was not changed. Close other browser windows or use Save and quit.",
+                    "代理未更改。请关闭其他浏览器窗口，或使用“保存并退出”。");
+            });
+            void RefreshApply()=>apply.IsEnabled=Candidate()!=null;
+            dialog.Closing+=(_,args)=> { if (applying) args.Cancel=true; };
+            System.ComponentModel.CancelEventHandler keepOwnerOpen=(_,args)=> { if (applying) args.Cancel=true; };
+            owner.Closing+=keepOwnerOpen;
+            dialog.Closed+=(_,_)=>owner.Closing-=keepOwnerOpen;
+            body.AddHandler(Selector.SelectionChangedEvent,new SelectionChangedEventHandler((_,_)=>RefreshApply()),true);
+            body.AddHandler(TextBox.TextChangedEvent,new TextChangedEventHandler((_,_)=>RefreshApply()),true);
+            body.AddHandler(ToggleButton.CheckedEvent,new RoutedEventHandler((_,_)=>RefreshApply()),true);
+            body.AddHandler(ToggleButton.UncheckedEvent,new RoutedEventHandler((_,_)=>RefreshApply()),true);
+            DockPanel.SetDock(apply,Dock.Right);buttons.Children.Add(apply);RefreshApply();
+        }
         if (dialog.ShowDialog() != true) return false;
         if (quitOnSave) owner.Dispatcher.BeginInvoke(DispatcherPriority.Send, new Action(() => Application.Current.Shutdown()));
         return true;
