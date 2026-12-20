@@ -25,12 +25,11 @@ internal static class WebViewPinnedUtilitySmoke
         string path="/pinned-utility-"+marker;
         string authority="http://"+WebViewFrontendGateSmoke.HostName;
         var window=new Window {Width=360,Height=240,ShowInTaskbar=false,ShowActivated=false};
-        using var view=new WebView2();
+        var view=new WebView2();
         var foreignSeen=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         object gate=new();
         Process? foreign=null;
         ManagedWebViewStartupProbe? startup=null;
-        BrowserProcessExitWatch? exit=null;
         CoreWebView2? core=null;
         int upstreamCount=0, housekeeping=0, markerWindow=0, markerCount=0;
         var responseSent=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -53,6 +52,8 @@ internal static class WebViewPinnedUtilitySmoke
                 }
             },System.Windows.Threading.DispatcherPriority.Normal,inspection).Task.ConfigureAwait(false);
         });
+        var lifetime=new ManagedWebViewRetirement(window.Dispatcher,relay);
+        lifetime.OwnController(view);
         var server=ServeMarkerAsync(upstream,path,marker,
             ()=>{
                 Interlocked.Increment(ref upstreamCount);
@@ -62,7 +63,6 @@ internal static class WebViewPinnedUtilitySmoke
                     throw new InvalidOperationException("Duplicate synthetic marker request.");
             },responseSent,stopServer.Token);
 
-        bool opening=false;
         int expiredBaseline=-1;
         Exception? firstFailure=null;
         try
@@ -70,19 +70,19 @@ internal static class WebViewPinnedUtilitySmoke
             WebViewIsolation.RequireCompatibleConfiguration(fixedProxy:true);
             var options=new CoreWebView2EnvironmentOptions {ExclusiveUserDataFolderAccess=true,
                 AdditionalBrowserArguments=$"--proxy-server=http://127.0.0.1:{relay.Port}"};
-            var env=await CoreWebView2Environment.CreateAsync(null,folder,options).WaitAsync(token);
+            var env=await lifetime.BeginNative<CoreWebView2Environment>(
+                ()=>CoreWebView2Environment.CreateAsync(null,folder,options)).WaitAsync(token);
             RequireFolder(env,folder);
             var controller=env.CreateCoreWebView2ControllerOptions();
             controller.IsInPrivateModeEnabled=true;
             window.Content=view;
             window.Show();
-            opening=true;
-            await view.EnsureCoreWebView2Async(env,controller).WaitAsync(token);
+            await lifetime.BeginNative(()=>view.EnsureCoreWebView2Async(env,controller)).WaitAsync(token);
             core=view.CoreWebView2 ?? throw new InvalidOperationException("Missing isolated frontend controller.");
-            exit=new BrowserProcessExitWatch(core.Environment,core.BrowserProcessId);
+            lifetime.WatchExactBrowser(core,folder,core.BrowserProcessId);
             RequireFolder(core.Environment,folder);
             if(!core.Profile.IsInPrivateModeEnabled) throw new InvalidOperationException("Expected isolated InPrivate fixture.");
-            lock(gate) startup=new ManagedWebViewStartupProbe(view,folder,core.BrowserProcessId,relay.Deny);
+            lock(gate) startup=new ManagedWebViewStartupProbe(view,folder,core.BrowserProcessId,lifetime.StopAdmission);
             await startup.RunAndArmAsync(token,AssertNoUpstream);
 
             // A real unrelated process is denied even while the exact Utility is armed.
@@ -125,6 +125,8 @@ internal static class WebViewPinnedUtilitySmoke
             if(Volatile.Read(ref markerCount)!=1)
                 throw new InvalidOperationException("The exact armed Utility did not receive exactly one owned marker.");
             startup.Revoke();
+            if(!lifetime.IsStopping) throw new InvalidOperationException("Revocation did not stop native admission.");
+            RequireHeldFront(relay.Port);
             Volatile.Write(ref markerWindow,0);
             expiredBaseline=Volatile.Read(ref upstreamCount);
             if(await WebViewFrontendGateSmoke.NavigateAsync(core,authority+"/expired-"+Guid.NewGuid().ToString("N"),"expired",token) ||
@@ -134,17 +136,11 @@ internal static class WebViewPinnedUtilitySmoke
         catch(Exception ex) {firstFailure=ex;throw;}
         finally
         {
-            relay.Deny();
+            lifetime.StopAdmission();
             try
             {
-                try {view.Dispose();} finally {window.Close();}
-                if(exit is not null)
-                {
-                    using var retirement=new CancellationTokenSource(TimeSpan.FromSeconds(12));
-                    await exit.WaitForNormalExitAsync(retirement.Token);
-                    await relay.DisposeAsync();
-                }
-                else if(!opening) await relay.DisposeAsync();
+                if(!await lifetime.RetireAsync())
+                    throw new InvalidOperationException("Browser retirement was not proven; relay front quarantined.");
             }
             catch(Exception) when(firstFailure is not null)
             {
@@ -153,8 +149,7 @@ internal static class WebViewPinnedUtilitySmoke
             finally
             {
                 stopServer.Cancel();
-                startup?.Dispose();
-                exit?.Dispose();
+                try {startup?.Dispose();} finally {window.Close();}
                 try {await WebViewFrontendGateSmoke.DrainServerAsync(server,stopServer.Token);}
                 catch(Exception) when(firstFailure is not null)
                 {Console.Error.WriteLine("The marker server also failed; see the original test error.");}
@@ -220,6 +215,16 @@ internal static class WebViewPinnedUtilitySmoke
         int end=header.IndexOf("\r\n",StringComparison.Ordinal);
         return end>=0 && (header.AsSpan(0,end).SequenceEqual((expected+" HTTP/1.1").AsSpan()) ||
             header.AsSpan(0,end).SequenceEqual((expected+" HTTP/1.0").AsSpan()));
+    }
+
+    private static void RequireHeldFront(int port)
+    {
+        using var probe=new Socket(AddressFamily.InterNetwork,SocketType.Stream,ProtocolType.Tcp);
+        probe.ExclusiveAddressUse=true;
+        try {probe.Bind(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback,port));}
+        catch(SocketException ex) when(ex.SocketErrorCode is SocketError.AddressAlreadyInUse or SocketError.AccessDenied)
+        {return;}
+        throw new InvalidOperationException("A stopped managed front released its port before browser retirement.");
     }
 
     private static Process StartForeign(int port)
