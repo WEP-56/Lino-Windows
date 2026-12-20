@@ -15,10 +15,10 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 12
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@v5
         with:
           global-json-file: global.json
       - name: Agent contract and proxy configuration checks
@@ -64,18 +64,15 @@ jobs:
             project: Lino.Chrome.WindowsSmoke
             option: --agent-find
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@v5
         with:
           global-json-file: global.json
-      - name: Check desktop session prerequisite
+      - name: Prepare an interactive desktop and Evergreen WebView2
         shell: pwsh
-        run: |
-          if (-not [Environment]::UserInteractive) {
-            throw 'No interactive Windows session; native WebView2 checks have not run.'
-          }
+        run: ./scripts/ensure-webview2-ci.ps1
       - name: Run with a disposable browser profile
         shell: pwsh
         env:
@@ -96,12 +93,15 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 12
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@v5
         with:
           global-json-file: global.json
+      - name: Prepare an interactive desktop and Evergreen WebView2
+        shell: pwsh
+        run: ./scripts/ensure-webview2-ci.ps1
       - name: Check verified upstream binary with disposable loopback fixtures
         shell: pwsh
         run: ./scripts/check-sing-box-windows.ps1 -DisposableRunner
