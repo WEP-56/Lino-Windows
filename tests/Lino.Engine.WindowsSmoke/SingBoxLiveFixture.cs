@@ -33,6 +33,7 @@ internal static class SingBoxLiveFixture
         try
         {
             string exe=PinnedSingBoxRelease.VerifyAndExtract(archivePath,directory);
+            PinnedSingBoxLeaseSmoke.Run(archivePath,directory);
             int proxyPort, guardPort;
             using (var proxyReservation=ReserveLoopback())
             using (var guardReservation=ReserveLoopback())

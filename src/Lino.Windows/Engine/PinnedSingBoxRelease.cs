@@ -14,33 +14,45 @@ internal static class PinnedSingBoxRelease
     // The returned path is not a launch lease; ownership must remain stable through launch.
     internal static string VerifyAndExtract(string archivePath, DirectoryInfo destination)
     {
-        if (!Path.IsPathFullyQualified(archivePath) || !IsLocalPath(archivePath))
-            throw new ArgumentException("An explicit local archive path is required.", nameof(archivePath));
-
-        var archive = new FileInfo(Path.GetFullPath(archivePath));
-        var directory = new DirectoryInfo(Path.GetFullPath(destination.FullName));
-        if (!IsLocalPath(directory.FullName) || directory.Parent is null)
-            throw new IOException("The extraction directory must be a local subdirectory.");
-
-        RejectReparsePath(archive);
-        RejectReparsePath(directory);
-
+        var directory = ValidateDirectory(destination);
         if (directory.EnumerateFileSystemInfos().Any())
             throw new IOException("The extraction directory must be empty.");
 
-        using var input = File.Open(archive.FullName, FileMode.Open, FileAccess.Read, FileShare.Read);
-        if (input.Length > 40_000_000 ||
-            !Convert.ToHexString(SHA256.HashData(input)).Equals(AssetSha256, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException("The official pinned sing-box Windows x64 archive SHA-256 did not match.");
-
-        input.Position = 0;
+        using var input = OpenVerifiedArchive(archivePath);
         using var zip = new ZipArchive(input, ZipArchiveMode.Read, leaveOpen: true);
-        var executable = ExtractExact(zip, directory, "sing-box.exe", 84_000_000);
-        ExtractExact(zip, directory, "libcronet.dll", 10_500_000);
+        var executable = ExtractExact(ExecutableEntry(zip), directory, "sing-box.exe");
+        ExtractExact(CompanionEntry(zip), directory, "libcronet.dll");
         return executable;
     }
 
-    private static void RejectReparsePath(FileSystemInfo item)
+    internal static FileStream OpenVerifiedArchive(string archivePath)
+    {
+        if (!Path.IsPathFullyQualified(archivePath) || !IsLocalPath(archivePath))
+            throw new ArgumentException("An explicit local archive path is required.", nameof(archivePath));
+        var archive = new FileInfo(Path.GetFullPath(archivePath));
+        RejectReparsePath(archive);
+        var input = File.Open(archive.FullName, FileMode.Open, FileAccess.Read, FileShare.Read);
+        try
+        {
+            if (input.Length > 40_000_000 ||
+                !Convert.ToHexString(SHA256.HashData(input)).Equals(AssetSha256, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("The official pinned sing-box Windows x64 archive SHA-256 did not match.");
+            input.Position = 0;
+            return input;
+        }
+        catch { input.Dispose(); throw; }
+    }
+
+    internal static DirectoryInfo ValidateDirectory(DirectoryInfo destination)
+    {
+        var directory = new DirectoryInfo(Path.GetFullPath(destination.FullName));
+        if (!IsLocalPath(directory.FullName) || directory.Parent is null)
+            throw new IOException("The extraction directory must be a local subdirectory.");
+        RejectReparsePath(directory);
+        return directory;
+    }
+
+    internal static void RejectReparsePath(FileSystemInfo item)
     {
         // Check ancestors before walking underneath them. This is not an atomic launch lease.
         var path = new Stack<string>();
@@ -56,12 +68,20 @@ internal static class PinnedSingBoxRelease
         Path.GetPathRoot(path) is { Length: 3 } root && root[1] == ':' &&
         new DriveInfo(root).DriveType == DriveType.Fixed;
 
-    private static string ExtractExact(ZipArchive zip, DirectoryInfo directory, string name, long limit)
+    internal static ZipArchiveEntry ExecutableEntry(ZipArchive zip) => RequiredEntry(zip, "sing-box.exe", 84_000_000);
+    internal static ZipArchiveEntry CompanionEntry(ZipArchive zip) => RequiredEntry(zip, "libcronet.dll", 10_500_000);
+
+    private static ZipArchiveEntry RequiredEntry(ZipArchive zip, string name, long limit)
     {
         var entry = zip.Entries.SingleOrDefault(item => item.FullName.Equals(AssetRoot + name, StringComparison.Ordinal));
         if (entry is null || entry.Length <= 0 || entry.Length > limit)
             throw new InvalidDataException("A required file is missing or exceeds its size limit.");
 
+        return entry;
+    }
+
+    private static string ExtractExact(ZipArchiveEntry entry, DirectoryInfo directory, string name)
+    {
         // Only the hard-coded leaf names above reach this method, never archive paths.
         string path = Path.Combine(directory.FullName, name);
         using var source = entry.Open();
