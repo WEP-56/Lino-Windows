@@ -22,15 +22,18 @@ internal static partial class CanonicalManagedProfileSmoke
     // monotonic ordinary-environment request record for the held test Space.
     private static async Task CheckCanonicalNamedChainReserveMenuAsync(string root,CancellationToken token)
     {
-        using var first=new TcpListener(IPAddress.Loopback,0){ExclusiveAddressUse=true};
+        // This test checks cancellation state, not ordinary WebView2 background
+        // attempts. Keep the owned entry port bound but refuse all connections;
+        // the independent managed route tests still observe both listening hops.
+        using var first=new Socket(AddressFamily.InterNetwork,SocketType.Stream,ProtocolType.Tcp){ExclusiveAddressUse=true};
+        first.Bind(new IPEndPoint(IPAddress.Loopback,0));
         using var second=new TcpListener(IPAddress.Loopback,0){ExclusiveAddressUse=true};
-        first.Start();
         second.Start();
-        var entry=new SavedProxyProfile(Guid.NewGuid(),"Menu fixture entry",$"http://{first.LocalEndpoint}");
+        var entry=new SavedProxyProfile(Guid.NewGuid(),"Menu fixture entry",$"http://{first.LocalEndPoint}");
         var exit=new SavedProxyProfile(Guid.NewGuid(),"Menu fixture exit",$"http://{second.LocalEndpoint}");
         var chain=SavedHttpProxyChains.Create("Named pair for the native menu",entry,exit,[entry,exit],[]);
         string database=Path.Combine(root,"ordinary-menu-fixture.db");
-        Guid id;
+        Guid id,originalTabId;
         using (var seed=new BrowserStore(database))
         {
             var settings=seed.LoadSettings();
@@ -43,8 +46,9 @@ internal static partial class CanonicalManagedProfileSmoke
             var space=session.Spaces.Single();
             id=space.Id;
             var tab=new TabState { Url="about:blank",Title="Owned blank fixture tab" };
+            originalTabId=tab.Id;
             space.Tabs.Add(tab);
-            space.SelectedTabId=tab.Id;
+            space.SelectedTabId=originalTabId;
             space.Preferences[SavedProxyProfiles.Preference]=entry.Id.ToString("D");
             seed.SaveSession(session);
         }
@@ -57,7 +61,7 @@ internal static partial class CanonicalManagedProfileSmoke
         {
             window.Show();
             var surface=(TabSurface)window.FindName("Surface");
-            var tabId=profile.Session.Spaces.Single().SelectedTabId!.Value.ToString();
+            var tabId=originalTabId.ToString();
             await UntilAsync(()=>surface.HasReadyDocument(id.ToString(),tabId,"about:blank") &&
                 !profile.HasPendingNativeSpaceWork(id) && !surface.HasPendingNativeWork(id.ToString()), token);
             var more=((StackPanel)window.FindName("ToolbarActions")).Children.OfType<Button>().Single();
@@ -75,14 +79,9 @@ internal static partial class CanonicalManagedProfileSmoke
                 nint hwnd=new WindowInteropHelper(window).Handle;
                 var before=ReadState();
                 Console.WriteLine($"Reserve menu before click: {before}");
-                if(!before.WindowVisible || before.LiveMarker || before.DurableMarker || before.ExitPending)
-                    throw new InvalidOperationException($"Reserve menu did not begin in a clean held-intent state: {before}.");
-                if (before.EntryPending) await DrainProvenPreClickEmptyEntryAsync(first,token);
-                var readyState=ReadState();
-                Console.WriteLine($"Reserve menu immediately before click: {readyState}");
-                if(!readyState.WindowVisible || readyState.LiveMarker || readyState.DurableMarker ||
-                    readyState.EntryPending || readyState.ExitPending)
-                    throw new InvalidOperationException($"Reserve menu had unexpected state before any confirmation: {readyState}.");
+                if(!before.WindowVisible || before.LiveMarker || before.DurableMarker || !before.OriginalTabSelected ||
+                    before.ManagedStarted || before.ExitPending)
+                    throw new InvalidOperationException($"Reserve menu had unexpected ordinary state before any confirmation: {before}.");
                 var invoke=window.Dispatcher.InvokeAsync(()=>choice.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent)));
                 try
                 {
@@ -107,10 +106,9 @@ internal static partial class CanonicalManagedProfileSmoke
                 await invoke.Task.WaitAsync(token);
                 var after=ReadState();
                 Console.WriteLine($"Reserve menu after No: {after}");
-                if(!after.WindowVisible || after.LiveMarker || after.DurableMarker)
-                    throw new InvalidOperationException($"No changed live or durable intent, or closed the window: {after}.");
-                if(after.EntryPending || after.ExitPending)
-                    throw new InvalidOperationException($"Unexpected proxy connection pending after No, with both listeners clear before click: {after}.");
+                if(!after.WindowVisible || after.LiveMarker || after.DurableMarker || !after.OriginalTabSelected || after.ManagedStarted)
+                    throw new InvalidOperationException($"No changed live or durable intent, original tab or window state: {after}.");
+                if(after.ExitPending) throw new InvalidOperationException($"Unexpected exit proxy connection pending after No: {after}.");
                 Console.WriteLine("PASS real named two-hop reserve menu shows ordered hops, defaults No, and declining writes no marker");
             }
             finally { if(popup is not null) popup.IsOpen=false; }
@@ -121,27 +119,16 @@ internal static partial class CanonicalManagedProfileSmoke
             finally { Application.Current.Resources.MergedDictionaries.Remove(chrome); }
         }
 
-        ReserveMenuState ReadState()=>new(window.IsVisible,profile.IsManagedSpaceReserved(id),
-            ManagedSpaceIntent.ReservesOrdinaryRenderer(profile.Store.LoadSession().Spaces.Single().Preferences),
-            first.Pending(),second.Pending());
-
-        static async Task DrainProvenPreClickEmptyEntryAsync(TcpListener entry,CancellationToken caller)
+        ReserveMenuState ReadState()
         {
-            using var budget=CancellationTokenSource.CreateLinkedTokenSource(caller);
-            budget.CancelAfter(TimeSpan.FromSeconds(2));
-            for(int count=0; entry.Pending(); count++)
-            {
-                if(count>=8) throw new InvalidOperationException("Too many connections queued on the ordinary entry before the menu click.");
-                using var peer=await entry.AcceptTcpClientAsync(budget.Token);
-                try
-                {
-                    if(await peer.GetStream().ReadAsync(new byte[1].AsMemory(),budget.Token)!=0)
-                        throw new InvalidOperationException("The ordinary entry received nonempty traffic before the menu click.");
-                }
-                catch(OperationCanceledException ex) when(!caller.IsCancellationRequested)
-                {throw new InvalidOperationException("Could not prove pre-click queued entry connection closed with zero bytes.",ex);}
-                Console.WriteLine("Reserve menu pre-click baseline: ordinary entry peer closed with verified zero bytes.");
-            }
+            var live=profile.Session.Spaces.Single(space=>space.Id==id);
+            var durable=profile.Store.LoadSession().Spaces.Single(space=>space.Id==id);
+            var surface=(TabSurface)window.FindName("Surface");
+            return new(window.IsVisible,profile.IsManagedSpaceReserved(id),
+                ManagedSpaceIntent.ReservesOrdinaryRenderer(durable.Preferences),
+                live.SelectedTabId==originalTabId && durable.SelectedTabId==originalTabId &&
+                    surface.HasReadyDocument(id.ToString(),originalTabId.ToString(),"about:blank"),
+                window.HasManagedPersistentLatch || window.ManagedTemporaryPortForFixture is not null,second.Pending());
         }
 
         static async Task UntilAsync(Func<bool> ready,CancellationToken caller)
@@ -159,7 +146,8 @@ internal static partial class CanonicalManagedProfileSmoke
         }
     }
 
-    private sealed record ReserveMenuState(bool WindowVisible,bool LiveMarker,bool DurableMarker,bool EntryPending,bool ExitPending);
+    private sealed record ReserveMenuState(bool WindowVisible,bool LiveMarker,bool DurableMarker,bool OriginalTabSelected,
+        bool ManagedStarted,bool ExitPending);
 
     private static nint OwnReserveDialog(nint owner)
     {
