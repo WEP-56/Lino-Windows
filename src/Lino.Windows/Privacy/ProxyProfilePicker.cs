@@ -87,6 +87,8 @@ internal sealed class ProxyProfilePicker
         exportRow.Children.Add(includeNames);
         exportRow.Children.Add(ToolWindow.Button(L("Export saved proxies…","导出已保存的代理…"),
             ()=>ExportCatalog(dialog,readCatalog(),includeNames.IsChecked==true)));
+        exportRow.Children.Add(ToolWindow.Button(L("Export Lino JSON…","导出 Lino JSON…"),
+            ()=>ExportCatalog(dialog,readCatalog(),includeNames.IsChecked==true,versioned:true)));
         exportRow.ToolTip=L("Exports saved entries only. Unsaved edits and Space routes are not exported.",
             "仅导出已保存条目，不导出未保存的修改或空间路由。");
         body.Children.Add(exportRow);
@@ -150,11 +152,15 @@ internal sealed class ProxyProfilePicker
             owner.Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Send,new Action(()=>Application.Current.Shutdown()));
     }
 
-    private static void ExportCatalog(Window owner,IReadOnlyList<SavedProxyProfile> catalog,bool includeNames)
+    private static void ExportCatalog(Window owner,IReadOnlyList<SavedProxyProfile> catalog,bool includeNames,bool versioned=false)
     {
         string title=L("Export saved proxies","导出已保存的代理");
-        string text;
-        try { text=SavedProxyProfiles.ExportText(catalog,includeNames); }
+        byte[] data;
+        try
+        {
+            data=versioned?SavedProxyCatalogFile.Write(catalog,includeNames):
+                System.Text.Encoding.UTF8.GetBytes(SavedProxyProfiles.ExportText(catalog,includeNames));
+        }
         catch(FormatException)
         {
             MessageBox.Show(owner,L("The catalog must have 1 to 100 valid, distinct endpoints. Included names must be valid and unique.",
@@ -162,8 +168,11 @@ internal sealed class ProxyProfilePicker
                 title,MessageBoxButton.OK,MessageBoxImage.Warning);
             return;
         }
-        var dialog=new Microsoft.Win32.SaveFileDialog { Title=title, FileName="lino-proxies.txt", DefaultExt=".txt",
-            AddExtension=true, OverwritePrompt=false, Filter=L("UTF-8 text (*.txt)|*.txt","UTF-8 文本 (*.txt)|*.txt") };
+        string extension=versioned?".json":".txt";
+        var dialog=new Microsoft.Win32.SaveFileDialog {Title=title,FileName="lino-proxies"+extension,DefaultExt=extension,
+            AddExtension=true,OverwritePrompt=false,Filter=versioned?
+                L("Lino catalog (*.json)|*.json","Lino 代理目录 (*.json)|*.json"):
+                L("UTF-8 text (*.txt)|*.txt","UTF-8 文本 (*.txt)|*.txt")};
         if (dialog.ShowDialog(owner)!=true) return;
         try
         {
@@ -185,7 +194,7 @@ internal sealed class ProxyProfilePicker
                     System.IO.FileAccess.Write,System.IO.FileShare.None))
                 {
                     created=true;
-                    output.Write(System.Text.Encoding.UTF8.GetBytes(text));
+                    output.Write(data);
                     output.Flush(flushToDisk:true);
                 }
                 // A successful rename publishes the whole file. If the selected name
@@ -345,6 +354,22 @@ internal sealed class ProxyProfilePicker
         catch (FormatException) { return null; }
     }
 
+    private static System.IO.FileStream OpenLocalImport(string selected)
+    {
+        if (!System.IO.Path.IsPathFullyQualified(selected)) throw new InvalidOperationException();
+        string path=System.IO.Path.GetFullPath(selected);
+        if (path.StartsWith(@"\\",StringComparison.Ordinal) ||
+            new System.IO.DriveInfo(System.IO.Path.GetPathRoot(path)??"").DriveType is not
+                (System.IO.DriveType.Fixed or System.IO.DriveType.Removable or System.IO.DriveType.CDRom))
+            throw new InvalidOperationException();
+        var file=new System.IO.FileInfo(path);
+        for (System.IO.DirectoryInfo? part=file.Directory;part is not null;part=part.Parent)
+            if ((part.Attributes&System.IO.FileAttributes.ReparsePoint)!=0) throw new InvalidOperationException();
+        if ((file.Attributes&(System.IO.FileAttributes.ReparsePoint|System.IO.FileAttributes.Directory))!=0)
+            throw new InvalidOperationException();
+        return System.IO.File.Open(path,System.IO.FileMode.Open,System.IO.FileAccess.Read,System.IO.FileShare.Read);
+    }
+
     private void Import()
     {
         string title=L("Paste proxy endpoints","粘贴导入代理");
@@ -402,11 +427,7 @@ internal sealed class ProxyProfilePicker
                 Filter=L("Text files (*.txt)|*.txt","文本文件 (*.txt)|*.txt") };
             if (picker.ShowDialog(dialog)!=true) return;
             try {
-                var path=picker.FileName;
-                if (path.StartsWith(@"\\",StringComparison.Ordinal) ||
-                    new System.IO.DriveInfo(System.IO.Path.GetPathRoot(path)??"").DriveType==System.IO.DriveType.Network)
-                    throw new InvalidOperationException();
-                using var input=System.IO.File.OpenRead(path);
+                using var input=OpenLocalImport(picker.FileName);
                 entry.Text=SavedProxyProfiles.ReadImportText(input);
                 ClearPreview();
                 notice.Text=L("Text loaded. Preview before adding endpoints.","文本已载入，请先预览再添加。");
@@ -424,11 +445,7 @@ internal sealed class ProxyProfilePicker
             ClearPreview();
             try
             {
-                var path=picker.FileName;
-                if(path.StartsWith(@"\\",StringComparison.Ordinal) ||
-                    new System.IO.DriveInfo(System.IO.Path.GetPathRoot(path)??"").DriveType==System.IO.DriveType.Network)
-                    throw new InvalidOperationException();
-                using var input=System.IO.File.OpenRead(path);
+                using var input=OpenLocalImport(picker.FileName);
                 var imported=SingBoxListenerImport.Read(input,draft);
                 candidate=imported.Profiles;
                 notice.Text=L($"New local listeners: {candidate.Count}. Unsupported listeners skipped: {imported.Skipped}. Start sing-box separately.",
@@ -443,9 +460,31 @@ internal sealed class ProxyProfilePicker
         });
         openSingBox.ToolTip=L("Reads only explicit loopback HTTP, mixed or SOCKS listeners without authentication or TLS. Does not start sing-box.",
             "只读取明确绑定在回环地址、无认证及 TLS 的 HTTP、mixed 或 SOCKS 监听。不启动 sing-box。");
+        var openLocalCatalog=ToolWindow.Button(L("Open Lino JSON…","打开 Lino JSON…"),()=>{
+            var picker=new Microsoft.Win32.OpenFileDialog {CheckFileExists=true,Multiselect=false,
+                Filter=L("Lino catalog (*.json)|*.json","Lino 代理目录 (*.json)|*.json")};
+            if(picker.ShowDialog(dialog)!=true) return;
+            ClearPreview();
+            try
+            {
+                using var input=OpenLocalImport(picker.FileName);
+                var imported=SavedProxyCatalogFile.Read(input,draft);
+                candidate=imported.Profiles;
+                notice.Text=L($"New: {candidate.Count}. Duplicates skipped: {imported.Duplicates}. Unsupported skipped: {imported.Unsupported}.",
+                    $"新增 {candidate.Count} 项，跳过 {imported.Duplicates} 项重复记录和 {imported.Unsupported} 项不支持的记录。");
+                ShowPreview();
+            }
+            catch(Exception error) when(error is System.IO.IOException or UnauthorizedAccessException or
+                FormatException or ArgumentException or InvalidOperationException or NotSupportedException or System.Security.SecurityException)
+            {
+                notice.Text=L("Could not read a local Lino proxy catalog (version 1). Nothing was imported.",
+                    "无法读取本地 Lino 代理目录（版本 1），未导入任何记录。");
+            }
+        });
         var fileButtons=new WrapPanel { Margin=new Thickness(0,0,0,8) };
         open.Margin=new Thickness(0,0,8,0);
-        fileButtons.Children.Add(open);fileButtons.Children.Add(openSingBox);
+        openLocalCatalog.Margin=new Thickness(0,0,8,0);
+        fileButtons.Children.Add(open);fileButtons.Children.Add(openLocalCatalog);fileButtons.Children.Add(openSingBox);
         body.Children.Insert(body.Children.IndexOf(entry),fileButtons);
         preview.Margin=new Thickness(0,0,8,0);
         DockPanel.SetDock(preview,Dock.Right);buttons.Children.Add(preview);body.Children.Add(buttons);dialog.Content=sheet;

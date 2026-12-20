@@ -241,6 +241,49 @@ using (var encoded = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(exporte
         !reimported.Select(p=>p.Id).Intersect(exportRecords.Select(p=>p.Id)).Any(),
         "UTF-8 export round trips canonical endpoints and escaped names, without exporting profile IDs");
 }
+var catalogData=SavedProxyCatalogFile.Write(exportRecords,includeNames:true);
+using(var versioned=new MemoryStream(catalogData))
+{
+    var import=SavedProxyCatalogFile.Read(versioned,[]);
+    Check(true,import.Unsupported==0 && import.Duplicates==0 &&
+        import.Profiles.Select(p=>(p.Name,p.Endpoint)).SequenceEqual(exportRecords.Select(p=>(p.Name,p.Endpoint))) &&
+        !import.Profiles.Select(p=>p.Id).Intersect(exportRecords.Select(p=>p.Id)).Any(),
+        "Version 1 Lino JSON round trips standard endpoints, exact Unicode labels and order without reusing IDs");
+}
+using(var versioned=new MemoryStream(SavedProxyCatalogFile.Write(exportRecords)))
+{
+    var import=SavedProxyCatalogFile.Read(versioned,[]);
+    Check(true,import.Profiles.Select(p=>p.Endpoint).SequenceEqual(exportRecords.Select(p=>p.Endpoint)) &&
+        import.Profiles.All(p=>p.Name==p.Endpoint),
+        "Lino JSON omits labels by default without changing endpoint order");
+}
+var mixedCatalog="""
+    {"format":"lino.saved-proxies","version":1,"proxies":[
+      {"endpoint":"https://named.test","name":"Existing duplicate"},
+      {"endpoint":"http://first.test","name":"IPv6"},
+      {"endpoint":"socks5://second.test"},
+      {"endpoint":"http://user:synthetic-secret@credentials.test"},
+      {"endpoint":"vless://unsupported.test"},
+      {"endpoint":"http://skipped.test","password":"synthetic-secret"},
+      {"endpoint":"http://duplicate-key.test","endpoint":"http://different.test"},
+      {"endpoint":"http://bad-name.test","name":"invisible\u202e"}
+    ]}
+    """;
+using(var mixed=new MemoryStream(System.Text.Encoding.UTF8.GetBytes(mixedCatalog)))
+{
+    var import=SavedProxyCatalogFile.Read(mixed,exportRecords);
+    Check(true,import.Unsupported==5 && import.Duplicates==1 &&
+        import.Profiles.Select(p=>p.Endpoint).SequenceEqual(["http://first.test:80","socks5://second.test:1080"]) &&
+        import.Profiles[0].Name=="IPv6 (2)" && !import.Profiles.Any(p=>p.Name.Contains("synthetic-secret")),
+        "Local JSON previews only supported new rows, counts safe skips and preserves compatible order");
+}
+RejectNamed(()=>SavedProxyCatalogFile.Read(new MemoryStream(System.Text.Encoding.UTF8.GetBytes(
+    mixedCatalog.Replace("\"version\":1","\"version\":2",StringComparison.Ordinal))),[]),
+    "Unknown Lino catalog version is rejected rather than partially interpreted");
+RejectNamed(()=>SavedProxyCatalogFile.Read(new MemoryStream(new byte[SavedProxyCatalogFile.MaxBytes+1]),[]),
+    "Versioned catalog rejects files exceeding the byte limit");
+RejectNamed(()=>SavedProxyCatalogFile.Write([alpha with {Endpoint=credentialLine}]),
+    "Versioned export never serializes a saved proxy with credentials");
 var anonymous=SavedProxyProfiles.ExportText(exportRecords);
 Check(true,!anonymous.Contains('#')&&!anonymous.Contains("北京",StringComparison.Ordinal) &&
     SavedProxyProfiles.ParseImport(anonymous,[]).Select(p=>p.Endpoint).SequenceEqual(exportRecords.Select(p=>p.Endpoint)),
