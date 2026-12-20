@@ -115,9 +115,15 @@ internal static class MediaPinSmokeFixture
                 throw new Exception("Hiding only the preview must stop the preview and keep the player and playback.");
             popup.Close();
             owner.UpdateLayout();
+            // Redocking creates a new control. UpdateLayout builds its visual tree,
+            // but the real menu ignores clicks until its placement target is Loaded.
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
             if(mediaPreviewField.GetValue(owner)!=null)
                 throw new Exception("The same tab's preview preference must survive redocking.");
-            PreviewOption(card).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            var restoredOption=PreviewOption(card);
+            if(FindControl<Button>(card,"MediaOptions") is not { IsLoaded:true, IsVisible:true })
+                throw new Exception("The redocked media menu's placement target is not ready.");
+            restoredOption.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
             owner.UpdateLayout();
             if(mediaPreviewField.GetValue(owner) is not Image)
                 throw new Exception("Showing the preview must restore it in the dock.");
