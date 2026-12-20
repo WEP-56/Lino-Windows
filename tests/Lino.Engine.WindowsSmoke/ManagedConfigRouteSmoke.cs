@@ -109,7 +109,7 @@ internal static partial class ManagedConfigRouteSmoke
             new SavedProxyProfile(Guid.NewGuid(),"Owned WebView frontend upstream",$"http://127.0.0.1:{upstreamPort}"),ingressPort);
         await WithPinnedAsync(verifiedExe,config,ingressPort,async (child,_,token)=>
         {
-            await WebViewFrontendGateSmoke.RunAsync(child,ingressPort,upstream,profileRoot,token);
+            await WebViewPinnedUtilitySmoke.RunAsync(child,ingressPort,upstream,profileRoot,token);
         },TimeSpan.FromSeconds(55));
     }
 

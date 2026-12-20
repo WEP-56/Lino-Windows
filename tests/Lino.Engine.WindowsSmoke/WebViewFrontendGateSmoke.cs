@@ -17,7 +17,7 @@ namespace Lino.Engine.WindowsSmoke;
 internal static class WebViewFrontendGateSmoke
 {
     internal enum Result { BrowserPidVerified, RuntimeUtilityUnsupported }
-    private const string HostName="lino-webview-frontend.invalid";
+    internal const string HostName="lino-webview-frontend.invalid";
 
     internal static async Task<Result> RunAsync(Process child,int backendPort,TcpListener upstream,
         string profileRoot,CancellationToken cancellationToken=default)
@@ -147,7 +147,7 @@ internal static class WebViewFrontendGateSmoke
         return result;
     }
 
-    private static async Task<bool> NavigateAsync(CoreWebView2 core,string address,string title,CancellationToken token)
+    internal static async Task<bool> NavigateAsync(CoreWebView2 core,string address,string title,CancellationToken token)
     {
         ulong id=0;
         var load=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -174,7 +174,7 @@ internal static class WebViewFrontendGateSmoke
         }
     }
 
-    private static async Task ServeAsync(TcpListener upstream,string path,string title,Action accepted,TaskCompletionSource responseSent,CancellationToken token)
+    internal static async Task ServeAsync(TcpListener upstream,string path,string title,Action accepted,TaskCompletionSource responseSent,CancellationToken token)
     {
         using var socket=await upstream.AcceptTcpClientAsync(token);
         accepted();
@@ -199,7 +199,7 @@ internal static class WebViewFrontendGateSmoke
         catch (IOException) { } // Closing an already served tunnel is expected.
     }
 
-    private static async Task DrainServerAsync(Task server,CancellationToken token)
+    internal static async Task DrainServerAsync(Task server,CancellationToken token)
     {
         try { await server; }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }

@@ -14,6 +14,7 @@ internal sealed class OwnedLoopbackRelay : IAsyncDisposable
     private readonly Process child;
     private readonly int backendPort;
     private readonly Func<int,bool> authorize;
+    private readonly Func<int,Func<int?>,CancellationToken,Task>? observeDeniedPeer;
     private readonly CancellationTokenSource accepting=new(), forwarding=new();
     private readonly object lifecycle=new();
     private readonly Task[] workers;
@@ -25,7 +26,9 @@ internal sealed class OwnedLoopbackRelay : IAsyncDisposable
 
     // Caller retains the live Process until disposal completes. Authorization
     // is a fast synchronous check of the observed PID (no blocking I/O).
-    internal OwnedLoopbackRelay(Process expectedChild,int backendPort,Func<int,bool> authorizeFrontPeer)
+    // Diagnostic fixture only: the rejected socket is never exposed for I/O.
+    internal OwnedLoopbackRelay(Process expectedChild,int backendPort,Func<int,bool> authorizeFrontPeer,
+        Func<int,Func<int?>,CancellationToken,Task>? observeDeniedPeer=null)
     {
         ArgumentNullException.ThrowIfNull(expectedChild);
         ArgumentNullException.ThrowIfNull(authorizeFrontPeer);
@@ -37,6 +40,7 @@ internal sealed class OwnedLoopbackRelay : IAsyncDisposable
         child=expectedChild;
         this.backendPort=backendPort;
         authorize=authorizeFrontPeer;
+        this.observeDeniedPeer=observeDeniedPeer;
         listener=new Socket(AddressFamily.InterNetwork,SocketType.Stream,ProtocolType.Tcp);
         try
         {
@@ -116,8 +120,23 @@ internal sealed class OwnedLoopbackRelay : IAsyncDisposable
             while ((peer=LoopbackTcpOwner.TryGetPeerProcessId(front)) is null)
                 await Task.Delay(25,inspect.Token).ConfigureAwait(false);
             inspect.Token.ThrowIfCancellationRequested();
-            try { if (!authorize(peer.Value)) return; }
+            bool allowed;
+            try { allowed=authorize(peer.Value); }
             catch (Exception) { return; } // An unavailable policy never authorizes a client.
+            if (!allowed)
+            {
+                if (observeDeniedPeer is not null && !inspect.IsCancellationRequested &&
+                    elapsed.ElapsedMilliseconds<InspectionMilliseconds)
+                {
+                    int open=1;
+                    int? Recheck()=>Volatile.Read(ref open)==1 && !inspect.IsCancellationRequested &&
+                        elapsed.ElapsedMilliseconds<InspectionMilliseconds ? LoopbackTcpOwner.TryGetPeerProcessId(front) : null;
+                    try {await observeDeniedPeer(peer.Value,Recheck,inspect.Token).WaitAsync(inspect.Token).ConfigureAwait(false);}
+                    catch (Exception) { } // A diagnostic can never change a denial.
+                    finally {Volatile.Write(ref open,0);}
+                }
+                return;
+            }
             inspect.Token.ThrowIfCancellationRequested();
             if (elapsed.ElapsedMilliseconds>=InspectionMilliseconds) return;
             // The callback approves only the exact still-established peer.
