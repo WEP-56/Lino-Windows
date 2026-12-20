@@ -55,7 +55,7 @@ internal sealed class ManagedTemporaryProxySession : IAsyncDisposable
         string archivePath,SavedProxyProfile selected,CancellationToken caller,
         Action? assertNoUpstreamFixture=null,Action<int,Func<int?>,CancellationToken>? observeDeniedFixture=null,
         Func<Socket,CancellationToken,Task>? assertBackendRejectsPlainFixture=null,
-        ManagedUpstreamCredentials? credentials=null)
+        ManagedUpstreamCredentials? credentials=null,SavedProxyProfile? secondHop=null)
     {
         anchor.Dispatcher.VerifyAccess();
         PinnedSingBoxChild? child=null;
@@ -68,6 +68,12 @@ internal sealed class ManagedTemporaryProxySession : IAsyncDisposable
                 throw new InvalidOperationException("A fresh realized, blank WebView2 anchor is required.");
             string folder=ValidateFreshFolder(freshFolder);
             var profile=SavedProxyProfiles.Create(selected.Name,selected.Endpoint,[],selected.Id);
+            if(secondHop is not null)
+            {
+                if(credentials is not null) throw new FormatException("Two-hop launch does not accept upstream credentials.");
+                secondHop=SavedProxyProfiles.Create(secondHop.Name,secondHop.Endpoint,[],secondHop.Id);
+                ManagedSingBoxConfig.RequireHttpChain(profile,secondHop);
+            }
             WebViewIsolation.RequireCompatibleConfiguration(fixedProxy:true);
             int port;
             // The reservation is not a trust check: verify the child at
@@ -81,7 +87,7 @@ internal sealed class ManagedTemporaryProxySession : IAsyncDisposable
             using var deadline=CancellationTokenSource.CreateLinkedTokenSource(caller);
             deadline.CancelAfter(TimeSpan.FromSeconds(35));
             var token=deadline.Token;
-            child=await Task.Run(()=>PinnedSingBoxChild.StartAsync(archivePath,profile,port,token,credentials),token);
+            child=await Task.Run(()=>PinnedSingBoxChild.StartAsync(archivePath,profile,port,token,credentials,secondHop),token);
             await WaitForOwnedIngressAsync(child,port,token);
             if(assertBackendRejectsPlainFixture is not null)
             {
@@ -92,6 +98,9 @@ internal sealed class ManagedTemporaryProxySession : IAsyncDisposable
             session=new ManagedTemporaryProxySession(anchor,folder,child,port,observeDeniedFixture);
             session.lifetime.OwnController(anchor);
             anchorAdopted=true;
+            if(secondHop is not null && (new Uri(profile.Endpoint).Port==session.relay.Port ||
+                new Uri(secondHop.Endpoint).Port==session.relay.Port))
+                throw new FormatException("A chain endpoint cannot share the browser's managed listener port.");
             using var stop=token.Register(session.StopAdmission);
             await session.InitializeAsync(token,assertNoUpstreamFixture);
             token.ThrowIfCancellationRequested();

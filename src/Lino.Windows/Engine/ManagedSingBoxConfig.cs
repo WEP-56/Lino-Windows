@@ -25,7 +25,7 @@ internal static class ManagedSingBoxConfig
     }
 
     internal static byte[] BuildForTemporaryBrowser(SavedProxyProfile profile,int ingressPort,BackendInboundTls? tls=null,
-        ManagedUpstreamCredentials? credentials=null)
+        ManagedUpstreamCredentials? credentials=null,SavedProxyProfile? secondHop=null)
     {
         ValidateIngressPort(ingressPort);
         // Match the request's destination, never the chosen upstream server.
@@ -39,6 +39,13 @@ internal static class ManagedSingBoxConfig
                 "172.16.0.0/12","192.168.0.0/16","::/128","::1/128","::ffff:0:0/96","fc00::/7","fe80::/10"
             ])
         ];
+        if(secondHop is not null)
+        {
+            if(credentials is not null || tls is null)
+                throw new FormatException("Two-hop launch requires managed backend TLS and no upstream credentials.");
+            RequireHttpChain(profile,secondHop);
+            return Serialize(ingressPort,CreateChain(profile,secondHop,ingressPort),UpstreamTag,blocked,tls);
+        }
         var outbound=CreateOutbound(profile,ingressPort,UpstreamTag);
         if(credentials is null) return Serialize(ingressPort,[outbound],UpstreamTag,blocked,tls);
         credentials.RequireFor(profile);
@@ -50,6 +57,19 @@ internal static class ManagedSingBoxConfig
     internal static byte[] Build(SavedProxyProfile firstHop,SavedProxyProfile secondHop,int ingressPort)
     {
         ValidateIngressPort(ingressPort);
+        return Serialize(ingressPort,CreateChain(firstHop,secondHop,ingressPort),UpstreamTag);
+    }
+
+    internal static void RequireHttpChain(SavedProxyProfile first,SavedProxyProfile second)
+    {
+        if(!ProxyEndpoint.Normalize(first.Endpoint).StartsWith("http://",StringComparison.Ordinal) ||
+           !ProxyEndpoint.Normalize(second.Endpoint).StartsWith("http://",StringComparison.Ordinal))
+            throw new FormatException("A managed two-hop window requires two unauthenticated HTTP proxies.");
+        _=CreateChain(first,second,0); // Validate both profiles independently of a later allocated listener.
+    }
+
+    private static Outbound[] CreateChain(SavedProxyProfile firstHop,SavedProxyProfile secondHop,int ingressPort)
+    {
         var first=CreateOutbound(firstHop,ingressPort,FirstHopTag);
         var second=CreateOutbound(secondHop,ingressPort,UpstreamTag) with { Detour=FirstHopTag };
         if(firstHop.Id==secondHop.Id || (first.ServerPort==second.ServerPort &&
@@ -57,7 +77,7 @@ internal static class ManagedSingBoxConfig
             throw new FormatException("Managed proxy hops must use distinct saved profiles and authorities.");
 
         // The route selects the exit; that exit reaches its server via the first hop.
-        return Serialize(ingressPort,[first,second],UpstreamTag);
+        return [first,second];
     }
 
     private static void ValidateIngressPort(int ingressPort)

@@ -19,13 +19,13 @@ using Microsoft.Web.WebView2.Wpf;
 
 namespace Lino.Engine.WindowsSmoke;
 
-internal static class ManagedTemporarySpaceWindowSmoke
+internal static partial class ManagedTemporarySpaceWindowSmoke
 {
     private const BindingFlags Hidden=BindingFlags.NonPublic|BindingFlags.Instance;
 
     internal static async Task RunAsync(string archivePath)
     {
-        using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(120));
+        using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(180));
         var token=deadline.Token;
         using var upstream=new MarkerUpstream();
         using var stopServer=CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -69,6 +69,7 @@ internal static class ManagedTemporarySpaceWindowSmoke
                 throw new InvalidOperationException("The rejected startup changed the owner window, preferences, tabs or history.");
             Console.WriteLine("PASS invalid pinned archive closed the exact staged managed window without upstream or owner changes");
             await RejectUntrustedHttpsAsync(owner,ownerProfile,archivePath,token);
+            await CheckHttpChainWindowsAsync(owner,ownerProfile,archivePath,token);
             managed=await owner.OpenManagedTemporarySpaceAsync(
                 new ManagedTemporarySpaceDialog.Selection(proxy,archivePath),token)
                 ?? throw new InvalidOperationException("The staged managed Temporary Space did not open.");

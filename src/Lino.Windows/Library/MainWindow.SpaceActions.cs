@@ -4,6 +4,7 @@ using Lino.Windows.Engine;
 using Lino.Windows.Privacy;
 using Microsoft.Web.WebView2.Wpf;
 using Lino.Core;
+using Lino.Core.Privacy;
 using Microsoft.Data.Sqlite;
 
 namespace Lino.Windows;
@@ -23,10 +24,17 @@ public partial class MainWindow
     {
         VerifyAccess();
         using var credentials=selection.Credentials;
-        bool SelectionIsLive()=>settings.SavedProxies.Count(p=>p.Id==selection.Profile.Id)==1 &&
-            settings.SavedProxies.Contains(selection.Profile);
+        bool IsLive(SavedProxyProfile profile)=>settings.SavedProxies.Count(p=>p.Id==profile.Id)==1 &&
+            settings.SavedProxies.Contains(profile);
+        var secondHop=selection.SecondHop;
+        bool SelectionIsLive()=>IsLive(selection.Profile) && (secondHop is null || IsLive(secondHop));
         if (privateMode || !ready || !SelectionIsLive() || cancellationToken.IsCancellationRequested) return null;
         credentials?.RequireFor(selection.Profile);
+        if(secondHop is not null)
+        {
+            if(credentials is not null) throw new FormatException("Two-hop launch does not accept upstream credentials.");
+            ManagedSingBoxConfig.RequireHttpChain(selection.Profile,secondHop);
+        }
         var window=new MainWindow(new BrowserSettings{ Theme=settings.Theme, Language=settings.Language },null,null,
             temporarySpace:true,managedTemporary:true);
         var lifetime=CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -50,7 +58,7 @@ public partial class MainWindow
             string folder=ManagedTemporaryProxySession.FreshTemporaryFolder();
             anchorTransferred=true;
             window.managedStartup=ManagedTemporaryProxySession.StartAsync(anchor,folder,selection.ArchivePath,selection.Profile,token,
-                credentials:credentials);
+                credentials:credentials,secondHop:secondHop);
             var scope=await window.managedStartup;
             token.ThrowIfCancellationRequested();
             if (!ready || !SelectionIsLive()) throw new InvalidOperationException("The selected saved route changed.");

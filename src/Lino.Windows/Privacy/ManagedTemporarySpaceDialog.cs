@@ -11,10 +11,12 @@ namespace Lino.Windows.Privacy;
 
 internal static class ManagedTemporarySpaceDialog
 {
-    internal sealed record Selection(SavedProxyProfile Profile,string ArchivePath,ManagedUpstreamCredentials? Credentials=null);
+    internal sealed record Selection(SavedProxyProfile Profile,string ArchivePath,ManagedUpstreamCredentials? Credentials=null,
+        SavedProxyProfile? SecondHop=null);
 
     // Enable only after the real window-to-pinned-child HTTPS path is verified.
     private static readonly bool SessionHttpsAuthenticationEnabled=false;
+    private static readonly bool SessionHttpChainEnabled=false;
 
     // Only collects a draft. The launcher must revalidate the live catalog and
     // verify the archive before starting any process or opening a window.
@@ -63,6 +65,21 @@ internal static class ManagedTemporarySpaceDialog
             };
             body.Children.Add(requireAuthentication);
         }
+        CheckBox? useChain=null;
+        ComboBox? secondPicker=null;
+        SavedProxyProfile[] secondChoices=[];
+        if(SessionHttpChainEnabled)
+        {
+            useChain=new CheckBox
+            {
+                Content=L("Use two HTTP proxies for this window","仅在本窗口使用两个 HTTP 代理"),
+                IsEnabled=false,Margin=new Thickness(0,6,0,0)
+            };
+            secondPicker=new ComboBox {MinHeight=32,Visibility=Visibility.Collapsed};
+            AutomationProperties.SetName(secondPicker,L("Second saved HTTP proxy","第二个已保存的 HTTP 代理"));
+            body.Children.Add(useChain);
+            body.Children.Add(secondPicker);
+        }
         if (choices.Count == 0)
             body.Children.Add(ToolWindow.Label(L("No eligible saved proxies.", "没有可用的已保存代理。"), 12, muted: true));
 
@@ -104,13 +121,23 @@ internal static class ManagedTemporarySpaceDialog
         {
             if (proxy.SelectedIndex < 0 || archivePath is not { } path) return;
             var selected=choices[proxy.SelectedIndex];
-            var credentials=requireAuthentication?.IsChecked==true?PromptCredentials(dialog,selected):null;
-            if(requireAuthentication?.IsChecked==true && credentials is null) return;
-            result=new(selected,path,credentials);
+            var second=useChain?.IsChecked==true && secondPicker!.SelectedIndex>=0?
+                secondChoices[secondPicker.SelectedIndex]:null;
+            if(useChain?.IsChecked==true && second is null) return;
+            bool wantsCredentials=second is null && requireAuthentication?.IsChecked==true;
+            var credentials=wantsCredentials?PromptCredentials(dialog,selected):null;
+            if(wantsCredentials && credentials is null) return;
+            result=new(selected,path,credentials,second);
             dialog.DialogResult = true;
         });
         proceed.IsEnabled = false;
-        void Refresh() => proceed.IsEnabled = proxy.SelectedIndex >= 0 && archivePath is not null;
+        void Refresh()
+        {
+            if(secondPicker is not null)
+                secondPicker.Visibility=useChain?.IsChecked==true?Visibility.Visible:Visibility.Collapsed;
+            proceed.IsEnabled=proxy.SelectedIndex>=0 && archivePath is not null &&
+                (useChain?.IsChecked!=true || secondPicker!.SelectedIndex>=0);
+        }
         proxy.SelectionChanged += (_, _) =>
         {
             if(requireAuthentication is not null)
@@ -119,8 +146,23 @@ internal static class ManagedTemporarySpaceDialog
                 requireAuthentication.IsEnabled=proxy.SelectedIndex>=0 &&
                     choices[proxy.SelectedIndex].Endpoint.StartsWith("https://",StringComparison.Ordinal);
             }
+            if(useChain is not null && secondPicker is not null)
+            {
+                useChain.IsChecked=false;
+                secondChoices=proxy.SelectedIndex>=0?choices.Where(candidate=>CanPair(choices[proxy.SelectedIndex],candidate)).ToArray():[];
+                secondPicker.ItemsSource=secondChoices.Select(profile=>$"{profile.Name} ({profile.Endpoint})").ToArray();
+                useChain.IsEnabled=secondChoices.Length>0;
+            }
             Refresh();
         };
+        if(useChain is not null && secondPicker is not null)
+        {
+            useChain.Checked+=(_,_)=>{if(requireAuthentication is not null) requireAuthentication.IsChecked=false;Refresh();};
+            useChain.Unchecked+=(_,_)=>Refresh();
+            secondPicker.SelectionChanged+=(_,_)=>Refresh();
+            if(requireAuthentication is not null)
+                requireAuthentication.Checked+=(_,_)=>useChain.IsChecked=false;
+        }
         choose.Click += (_, _) => Refresh();
         buttons.Children.Add(cancel);
         proceed.Margin = new Thickness(8, 0, 0, 0);
@@ -133,6 +175,12 @@ internal static class ManagedTemporarySpaceDialog
             return null;
         }
         catch {result?.Credentials?.Dispose();throw;}
+    }
+
+    private static bool CanPair(SavedProxyProfile first,SavedProxyProfile second)
+    {
+        try {ManagedSingBoxConfig.RequireHttpChain(first,second);return true;}
+        catch(FormatException) {return false;}
     }
 
     private static ManagedUpstreamCredentials? PromptCredentials(Window owner,SavedProxyProfile profile)
