@@ -1,7 +1,10 @@
 using System.IO;
 using System.Net;
+using System.Net.Security;
 using System.Net.Sockets;
 using System.Reflection;
+using System.Security;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Windows;
 using System.Windows.Controls;
@@ -22,7 +25,7 @@ internal static class ManagedTemporarySpaceWindowSmoke
 
     internal static async Task RunAsync(string archivePath)
     {
-        using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(75));
+        using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(120));
         var token=deadline.Token;
         using var upstream=new MarkerUpstream();
         using var stopServer=CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -32,6 +35,7 @@ internal static class ManagedTemporarySpaceWindowSmoke
             Source=new Uri("pack://application:,,,/LinoBrowser;component/Visual/Chrome.xaml")
         };
         Application.Current.Resources.MergedDictionaries.Add(resources);
+        var ownerDirectory=Directory.CreateTempSubdirectory("Lino-Managed-Owner-");
         MainWindow? owner=null, managed=null;
         bool managedClosed=false;
         var settings=new BrowserSettings { OnboardingComplete=true };
@@ -47,6 +51,7 @@ internal static class ManagedTemporarySpaceWindowSmoke
         try
         {
             owner=new MainWindow(ownerProfile);
+            ((TabSurface)owner.FindName("Surface")).ConfigureProfileRoot(ownerDirectory.FullName);
             owner.Show();
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
             if (!owner.IsLoaded) throw new InvalidOperationException("The managed Space test owner did not load.");
@@ -63,6 +68,7 @@ internal static class ManagedTemporarySpaceWindowSmoke
                 parentSpace.Tabs.Count!=originalTabCount || ownerProfile.Store.GetHistory(parentSpace.Id).Count!=0)
                 throw new InvalidOperationException("The rejected startup changed the owner window, preferences, tabs or history.");
             Console.WriteLine("PASS invalid pinned archive closed the exact staged managed window without upstream or owner changes");
+            await RejectUntrustedHttpsAsync(owner,ownerProfile,archivePath,token);
             managed=await owner.OpenManagedTemporarySpaceAsync(
                 new ManagedTemporarySpaceDialog.Selection(proxy,archivePath),token)
                 ?? throw new InvalidOperationException("The staged managed Temporary Space did not open.");
@@ -141,10 +147,129 @@ internal static class ManagedTemporarySpaceWindowSmoke
                 {
                     stopServer.Cancel();
                     try { await WebViewFrontendGateSmoke.DrainServerAsync(server,stopServer.Token); }
-                    finally { Application.Current.Resources.MergedDictionaries.Remove(resources); }
+                    finally
+                    {
+                        Application.Current.Resources.MergedDictionaries.Remove(resources);
+                        DeleteOwnerFixtureProfile(ownerDirectory);
+                    }
                 }
             }
         }
+    }
+
+    private static async Task RejectUntrustedHttpsAsync(MainWindow owner,BrowserProfile ownerProfile,
+        string archivePath,CancellationToken token)
+    {
+        using var upstream=new TcpListener(IPAddress.Loopback,0){ExclusiveAddressUse=true};
+        upstream.Start();
+        var certificates=ManagedConfigRouteSmoke.CreateFixtureHttpsCertificates();
+        using var ca=certificates.Root;
+        using var leaf=certificates.Leaf;
+        var tls=SslStreamCertificateContext.Create(leaf,new X509Certificate2Collection{ca},offline:true);
+        var profile=new SavedProxyProfile(Guid.NewGuid(),"Owned untrusted HTTPS proxy",$"https://{upstream.LocalEndpoint}");
+        using var password=new SecureString();
+        foreach(char value in Guid.NewGuid().ToString("N")) password.AppendChar(value);
+        using var credentials=new ManagedUpstreamCredentials(profile,"fixture-"+Guid.NewGuid().ToString("N"),password);
+        var settings=ownerProfile.Settings;
+        settings.SavedProxies.Add(profile);
+        var catalog=settings.SavedProxies.ToArray();
+        var ownerSpace=ownerProfile.Session.Spaces.Single();
+        var ownerTabs=ownerSpace.Tabs.Select(tab=>tab.Id).ToArray();
+        var ownerPrefs=ownerSpace.Preferences.ToArray();
+        var before=Application.Current.Windows.OfType<MainWindow>().ToHashSet();
+        MainWindow? window=null;
+        bool closed=false;
+        using var stop=CancellationTokenSource.CreateLinkedTokenSource(token);
+        Task? service=null;
+        try
+        {
+            // Use the actual staged MainWindow entry, with production default
+            // trust. This fixture never touches the child's certificate config.
+            window=await owner.OpenManagedTemporarySpaceAsync(new(profile,archivePath,credentials),token)
+                ?? throw new InvalidOperationException("The explicit HTTPS startup returned no managed window.");
+            window.Closed+=(_,_)=>closed=true;
+            try
+            {
+                credentials.RequireFor(profile);
+                throw new InvalidOperationException("The startup HTTPS credential was reusable.");
+            }
+            catch(FormatException) { }
+            if(upstream.Pending()) throw new InvalidOperationException("The HTTPS proxy was contacted before a user tab.");
+            int front=window.ManagedTemporaryPortForFixture ?? throw new InvalidOperationException("No private managed front.");
+            RequirePortHeld(front);
+
+            var tlsRejected=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            service=RejectAllAsync(tlsRejected,stop.Token);
+            var surface=(TabSurface)window.FindName("Surface");
+            var failedTab=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            string address=$"https://lino-untrusted-{Guid.NewGuid():N}.invalid/first-tab";
+            void OnPage(TabPageState page)
+            {
+                if(!page.IsLoading && page.Error is {Length:>0}) failedTab.TrySetResult();
+            }
+            surface.PageChanged+=OnPage;
+            try
+            {
+                typeof(MainWindow).GetMethod("OpenUrl",Hidden)!.Invoke(window,[address,null]);
+                var proof=Task.WhenAll(failedTab.Task,tlsRejected.Task);
+                await (await Task.WhenAny(proof,service).WaitAsync(token));
+                if(!proof.IsCompletedSuccessfully || ((UIElement)window.FindName("ErrorBox")).Visibility!=Visibility.Visible)
+                    throw new InvalidOperationException("Untrusted HTTPS did not fail visibly before any marker or request succeeded.");
+            }
+            finally {surface.PageChanged-=OnPage;}
+
+            window.Close();
+            var retirement=window.ManagedTemporaryRetirement;
+            if(!retirement.IsCompleted) RequirePortHeld(front);
+            await retirement.WaitAsync(token);
+            await RequirePortClosedAsync(front,token);
+            if(!closed || !before.SetEquals(Application.Current.Windows.OfType<MainWindow>()) ||
+                !owner.IsVisible || !settings.AgentEnabled || settings.AgentWorkspaceId!=ownerSpace.Id ||
+                !settings.SavedProxies.SequenceEqual(catalog) || !ownerSpace.Tabs.Select(tab=>tab.Id).SequenceEqual(ownerTabs) ||
+                !ownerSpace.Preferences.SequenceEqual(ownerPrefs) || ownerProfile.Store.GetHistory(ownerSpace.Id).Count!=0)
+                throw new InvalidOperationException("Rejected HTTPS changed the owner, its catalog, tabs, routes or history.");
+            Console.WriteLine("PASS managed MainWindow discarded one-shot credentials and visibly failed an untrusted HTTPS proxy before credential transmission");
+        }
+        finally
+        {
+            try
+            {
+                if(window is not null && !closed) window.Close();
+                if(window is not null) await window.ManagedTemporaryRetirement.WaitAsync(TimeSpan.FromSeconds(20));
+            }
+            finally
+            {
+                stop.Cancel();
+                try {if(service is not null) await WebViewFrontendGateSmoke.DrainServerAsync(service,stop.Token);}
+                finally {settings.SavedProxies.Remove(profile);}
+            }
+        }
+
+        async Task RejectAllAsync(TaskCompletionSource observed,CancellationToken cancellation)
+        {
+            for(int attempt=0;attempt<24;attempt++)
+            {
+                // Any plaintext first record or TLS success fails the fixture;
+                // the handler accepts only a rejected TLS handshake in this case.
+                await ManagedConfigRouteSmoke.ServeHttpsAuthFixtureAsync(upstream,tls,"","",false,cancellation);
+                observed.TrySetResult();
+            }
+            throw new InvalidOperationException("Untrusted HTTPS proxy exceeded the fixture retry bound.");
+        }
+    }
+
+    private static void DeleteOwnerFixtureProfile(DirectoryInfo folder)
+    {
+        string path=Path.TrimEndingDirectorySeparator(folder.FullName);
+        string parent=Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.GetTempPath()));
+        if(!string.Equals(Path.GetDirectoryName(path),parent,StringComparison.OrdinalIgnoreCase) ||
+            !folder.Name.StartsWith("Lino-Managed-Owner-",StringComparison.Ordinal))
+            throw new InvalidOperationException("Unexpected disposable owner profile path.");
+        try
+        {
+            if(folder.Exists && (folder.Attributes&FileAttributes.ReparsePoint)==0) folder.Delete(recursive:true);
+        }
+        catch(Exception error) when(error is IOException or UnauthorizedAccessException) { }
     }
 
     private static async Task CheckManagedMenuAsync(MainWindow window,bool expected,CancellationToken token)

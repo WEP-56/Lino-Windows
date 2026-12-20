@@ -18,7 +18,16 @@ internal static class SpaceIsolationSmoke
         async Task Open(string space, string tab, string page, string title, string check)
         {
             var address = fixture.Url + page;
-            await surface.ShowAsync(space, tab, address);
+            // Separate renderer startup from the single test navigation.
+            // A navigation verdict is meaningful only for a live controller.
+            if (!await surface.ShowAsync(space,tab,null).WaitAsync(TimeSpan.FromSeconds(20)))
+                throw new InvalidOperationException($"{check}: renderer admission was refused.");
+            var guest=VisibleGuest();
+            if (guest?.CoreWebView2 is not { BrowserProcessId:>0 } core)
+                throw new InvalidOperationException($"{check}: no native renderer after startup. {Describe(tab)}");
+            if (core.Profile.IsInPrivateModeEnabled!=temporary.Contains(space))
+                throw new InvalidOperationException($"{check}: wrong native profile mode.");
+            surface.Navigate(address);
             await Wait(tab,address,title,check);
         }
         async Task Wait(string tab, string address, string title, string check)
@@ -34,13 +43,24 @@ internal static class SpaceIsolationSmoke
                         Console.WriteLine("PASS " + check);
                         return;
                     }
+                    if (state.Url==address && state.Title is "A:present" or "A:none" or "empty:present" or "empty:none")
+                        throw new InvalidOperationException($"{check}: received the wrong storage/cookie result, {state.Title}; expected {title}.");
                 }
                 await Task.Delay(50);
             }
-            throw new Exception($"{check}: unexpected or missing page result ({observed.GetValueOrDefault(tab)?.Title}).");
+            throw new TimeoutException($"{check}: expected {address} ({title}). {Describe(tab)}");
         }
-        bool SelectedIsInPrivate() => ((Grid)surface.Content).Children.OfType<WebView2>()
-            .Single(view => view.IsVisible).CoreWebView2.Profile.IsInPrivateModeEnabled;
+
+        WebView2? VisibleGuest()=>((Grid)surface.Content).Children.OfType<WebView2>()
+            .SingleOrDefault(view=>view.IsVisible);
+        bool SelectedIsInPrivate()=>VisibleGuest()?.CoreWebView2?.Profile.IsInPrivateModeEnabled==true;
+        string Describe(string tab)
+        {
+            var state=observed.GetValueOrDefault(tab);
+            var native=VisibleGuest()?.CoreWebView2;
+            return $"page URL={state?.Url}, title={state?.Title}, loading={state?.IsLoading}, error={state?.Error}; " +
+                $"native URL={native?.Source}, title={native?.DocumentTitle}, PID={native?.BrowserProcessId}.";
+        }
 
         await Open("persistent-a","a-first","seed","seed","persistent Space A seeds owned loopback site data");
         await Open("persistent-a","a-next","probe?normal-a","A:present","a new tab in A shares its own cookies and local storage");
@@ -71,15 +91,19 @@ internal static class SpaceIsolationSmoke
         surface.CloseTab("temp-a");
         surface.CloseTab("temp-b");
 
-        string fresh = Guid.NewGuid().ToString("N");
-        temporary.Add(fresh);
+        string canceled = Guid.NewGuid().ToString("N");
+        temporary.Add(canceled);
         int openControllers = ((Grid)surface.Content).Children.Count;
-        var interrupted = surface.ShowAsync(fresh,"temp-interrupted",fixture.Url+"seed?interrupted");
+        var interrupted = surface.ShowAsync(canceled,"temp-interrupted",fixture.Url+"seed?interrupted");
         surface.CloseTab("temp-interrupted");
         await interrupted;
         if (((Grid)surface.Content).Children.Count!=openControllers)
             throw new Exception("Closing a temporary tab during initialization leaked a guest controller.");
         Console.WriteLine("PASS closing a temporary tab during initialization releases its guest");
+        // The canceled Space may still own a raw native create task. A "fresh"
+        // Temporary Space has a fresh identity/UDF, not the interrupted one.
+        string fresh=Guid.NewGuid().ToString("N");
+        temporary.Add(fresh);
         await Open(fresh,"temp-fresh","probe?temporary-fresh","empty:none","opening a fresh temporary Space does not restore closed Space data");
         surface.CloseTab("temp-fresh");
         await Open("persistent-a","a-final","probe?normal-final","A:present","closing temporary Spaces leaves the durable Space intact");

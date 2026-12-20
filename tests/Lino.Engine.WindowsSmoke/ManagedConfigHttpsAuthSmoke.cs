@@ -19,26 +19,9 @@ internal static partial class ManagedConfigRouteSmoke
     internal static async Task RunHttpsUpstreamAuthAsync(string verifiedExe)
     {
         const string target="lino-owned-https-marker.invalid:80";
-        DateTimeOffset now=DateTimeOffset.UtcNow;
-        using var rootKey=RSA.Create(2048);
-        var rootRequest=new CertificateRequest("CN=Lino HTTPS fixture "+Guid.NewGuid().ToString("N"),rootKey,
-            HashAlgorithmName.SHA256,RSASignaturePadding.Pkcs1);
-        rootRequest.CertificateExtensions.Add(new X509BasicConstraintsExtension(true,false,0,true));
-        rootRequest.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign,true));
-        rootRequest.CertificateExtensions.Add(new X509SubjectKeyIdentifierExtension(rootRequest.PublicKey,false));
-        using var root=rootRequest.CreateSelfSigned(now.AddMinutes(-5),now.AddHours(1));
-        using var rootPublic=X509CertificateLoader.LoadCertificate(root.RawData);
-        using var leafKey=RSA.Create(2048);
-        var leafRequest=new CertificateRequest("CN=127.0.0.1",leafKey,HashAlgorithmName.SHA256,RSASignaturePadding.Pkcs1);
-        var names=new SubjectAlternativeNameBuilder();
-        names.AddIpAddress(IPAddress.Loopback);
-        leafRequest.CertificateExtensions.Add(names.Build());
-        leafRequest.CertificateExtensions.Add(new X509BasicConstraintsExtension(false,false,0,true));
-        leafRequest.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature,true));
-        leafRequest.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(new OidCollection{new("1.3.6.1.5.5.7.3.1")},true));
-        using var leafPublic=leafRequest.Create(root,now.AddMinutes(-4),now.AddMinutes(30),RandomNumberGenerator.GetBytes(16));
-        using var leafWithKey=leafPublic.CopyWithPrivateKey(leafKey);
-        using var leaf=ForWindowsTls(leafWithKey);
+        var certificates=CreateFixtureHttpsCertificates();
+        using var rootPublic=certificates.Root;
+        using var leaf=certificates.Leaf;
         var serverContext=SslStreamCertificateContext.Create(leaf,new X509Certificate2Collection{rootPublic},offline:true);
         string user="fixture-"+Guid.NewGuid().ToString("N"), password=Guid.NewGuid().ToString("N");
 
@@ -88,7 +71,33 @@ internal static partial class ManagedConfigRouteSmoke
         Console.WriteLine("PASS HTTPS upstream carried authentication only over validated TLS; untrusted CA and wrong-name peers received no HTTP");
     }
 
-    private static async Task ServeHttpsAuthFixtureAsync(TcpListener upstream,SslStreamCertificateContext serverContext,
+    internal static (X509Certificate2 Root,X509Certificate2 Leaf) CreateFixtureHttpsCertificates()
+    {
+        DateTimeOffset now=DateTimeOffset.UtcNow;
+        using var rootKey=RSA.Create(2048);
+        var rootRequest=new CertificateRequest("CN=Lino HTTPS fixture "+Guid.NewGuid().ToString("N"),rootKey,
+            HashAlgorithmName.SHA256,RSASignaturePadding.Pkcs1);
+        rootRequest.CertificateExtensions.Add(new X509BasicConstraintsExtension(true,false,0,true));
+        rootRequest.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign,true));
+        rootRequest.CertificateExtensions.Add(new X509SubjectKeyIdentifierExtension(rootRequest.PublicKey,false));
+        using var root=rootRequest.CreateSelfSigned(now.AddMinutes(-5),now.AddHours(1));
+
+        using var leafKey=RSA.Create(2048);
+        var leafRequest=new CertificateRequest("CN=127.0.0.1",leafKey,HashAlgorithmName.SHA256,RSASignaturePadding.Pkcs1);
+        var names=new SubjectAlternativeNameBuilder();
+        names.AddIpAddress(IPAddress.Loopback);
+        leafRequest.CertificateExtensions.Add(names.Build());
+        leafRequest.CertificateExtensions.Add(new X509BasicConstraintsExtension(false,false,0,true));
+        leafRequest.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature,true));
+        leafRequest.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(new OidCollection{new("1.3.6.1.5.5.7.3.1")},true));
+        using var leafPublic=leafRequest.Create(root,now.AddMinutes(-4),now.AddMinutes(30),RandomNumberGenerator.GetBytes(16));
+        using var leafWithKey=leafPublic.CopyWithPrivateKey(leafKey);
+        var publicRoot=X509CertificateLoader.LoadCertificate(root.RawData);
+        try {return (publicRoot,ForWindowsTls(leafWithKey));}
+        catch {publicRoot.Dispose();throw;}
+    }
+
+    internal static async Task ServeHttpsAuthFixtureAsync(TcpListener upstream,SslStreamCertificateContext serverContext,
         string authority,string expected,bool expectSuccess,CancellationToken token)
     {
         using var peer=await upstream.AcceptTcpClientAsync(token);

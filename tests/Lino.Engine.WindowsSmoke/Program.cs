@@ -45,6 +45,7 @@ static class Program
                 else if (args is [ExclusiveWebViewUdfSmoke.Switch]) {
                     await ExclusiveWebViewUdfSmoke.RunAsync();
                     await ExclusiveWebViewPeerSmoke.RunAsync();
+                    await ExclusivePersistentSpaceSmoke.RunAsync(fixture);
                 }
                 else if (singBox) await SingBoxLiveFixture.RunAsync(surface,fixture,args[1]);
                 else await Check(surface,fixture,args.FirstOrDefault()).WaitAsync(TimeSpan.FromSeconds(120));
