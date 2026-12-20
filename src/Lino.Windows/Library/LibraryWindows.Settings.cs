@@ -114,6 +114,13 @@ internal static partial class LibraryWindows
             var find=new CheckBox { IsChecked=settings.AgentFindEnabled, IsEnabled=settings.AgentEnabled };
             AutomationProperties.SetName(find,L("Allow find-in-page requests","允许请求页内查找"));
             SwitchStyle(find);
+            var closeExplanation=new StackPanel();
+            closeExplanation.Children.Add(Label(L("Allow tab close requests","允许请求关闭标签页"),13,true));
+            closeExplanation.Children.Add(Label(L("Only the active ordinary tab can be closed, and only after you confirm.",
+                "仅限当前普通标签页，每次关闭前都要由你确认。"),12,muted:true));
+            var close=new CheckBox { IsChecked=settings.AgentTabCloseEnabled, IsEnabled=settings.AgentEnabled };
+            AutomationProperties.SetName(close,L("Allow tab close requests","允许请求关闭标签页"));
+            SwitchStyle(close);
             var bridgeStatus=Label("",12,muted:true);
             var connections=new StackPanel();
             void RefreshConnections()
@@ -148,11 +155,12 @@ internal static partial class LibraryWindows
             }
             toggle.Click+=(_,_)=>{
                 settings.AgentEnabled=toggle.IsChecked==true;
-                focus.IsEnabled=find.IsEnabled=settings.AgentEnabled;
+                focus.IsEnabled=find.IsEnabled=close.IsEnabled=settings.AgentEnabled;
                 Save();
                 RefreshBridgeStatus();
                 RefreshConnections();
             };
+            close.Click+=(_,_)=>{settings.AgentTabCloseEnabled=close.IsChecked==true;Save();};
             find.Click+=(_,_)=>{settings.AgentFindEnabled=find.IsChecked==true;Save();};
             focus.Click+=(_,_)=>{settings.AgentTabFocusEnabled=focus.IsChecked==true;Save();};
             RefreshBridgeStatus();
@@ -163,6 +171,7 @@ internal static partial class LibraryWindows
                 "关闭本机访问会停止监听。已粘贴到 MCP 客户端的配置不会被移除。"));
             p.Children.Add(SettingsCard(focusExplanation,focus,"Sidebar"));
             p.Children.Add(SettingsCard(findExplanation,find,"Search"));
+            p.Children.Add(SettingsCard(closeExplanation,close,"Close"));
             Heading(p,L("Agent workspace","Agent 工作空间"));
             var currentChoice=new AgentWorkspaceChoice(null,L("Current normal Space","当前普通空间"));
             var workspaceChoices=new List<AgentWorkspaceChoice>{currentChoice};

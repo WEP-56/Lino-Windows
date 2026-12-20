@@ -138,6 +138,14 @@ internal sealed class ProxyProfilePicker
                         "仍有空间使用待移除的代理。请先更改该空间的代理路由。");
                     return false;
                 }
+                if(currentSpaces.Any(space=>space.Preferences.ContainsKey(FixedProxyExceptions.Preference) &&
+                    SavedProxyProfiles.EffectiveRoute(space.Preferences,live)!=
+                    SavedProxyProfiles.EffectiveRoute(space.Preferences,after)))
+                {
+                    error.Text=L("Clear direct exceptions in the affected Space before changing its saved proxy endpoint.",
+                        "请先清除受影响空间的直连例外，再更改对应的已保存代理地址。");
+                    return false;
+                }
                 needsRestart=currentSpaces.Any(space=>
                     SavedProxyProfiles.EffectiveRoute(space.Preferences,live)!=
                     SavedProxyProfiles.EffectiveRoute(space.Preferences,after));

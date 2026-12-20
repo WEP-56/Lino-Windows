@@ -23,6 +23,14 @@ public partial class MainWindow
         return SavedProxyProfiles.Resolve(space.Preferences, settings.SavedProxies);
     }
 
+    private string? ResolveFixedProxyExceptions(string raw)
+    {
+        if(!Guid.TryParse(raw,out var id) || session.Spaces.FirstOrDefault(s=>s.Id==id) is not {} space)
+            throw new FormatException("The Space no longer has a browser route.");
+        if(!space.Preferences.TryGetValue(FixedProxyExceptions.Preference,out var binding)) return null;
+        return binding ?? throw new FormatException("Invalid direct exception settings.");
+    }
+
     internal bool RequiresSpaceProxyRestart(Guid spaceId) =>
         privateMode || !session.Spaces.Any(space => space.Id == spaceId) || profile.HasRequestedSpaceEnvironment(spaceId);
 
@@ -156,6 +164,7 @@ public partial class MainWindow
     {
         if (ManagedSpaceIntent.ReservesOrdinaryRenderer(space.Preferences) ||
             space.Preferences.ContainsKey(ProxyEndpoint.Preference) ||
+            space.Preferences.ContainsKey(FixedProxyExceptions.Preference) ||
             !space.Preferences.TryGetValue(SavedProxyProfiles.Preference,out var binding) ||
             !Guid.TryParse(binding,out var id)) return null;
         var route=ManagedRecoveryRoutes().SingleOrDefault(candidate=>candidate.Id==id);
@@ -376,7 +385,7 @@ public partial class MainWindow
 
     internal bool SaveNamedProxyCatalog(IReadOnlyList<SavedProxyProfile> proxies,IReadOnlyList<SavedHttpProxyChain> pairs)
     {
-        if(SharedManagedSpaceLatched || !ready) return false;
+        if(SharedManagedSpaceLatched || !ready || ChangesRouteWithExceptions(proxies)) return false;
         var oldProxies=settings.SavedProxies;
         var oldPairs=settings.SavedHttpChains;
         settings.SavedProxies=[..proxies];
@@ -393,9 +402,14 @@ public partial class MainWindow
         }
     }
 
+    private bool ChangesRouteWithExceptions(IReadOnlyList<SavedProxyProfile> proposed) =>
+        SpaceSettingsTargets.Any(space=>space.Preferences.ContainsKey(FixedProxyExceptions.Preference) &&
+            SavedProxyProfiles.EffectiveRoute(space.Preferences,settings.SavedProxies)!=
+            SavedProxyProfiles.EffectiveRoute(space.Preferences,proposed));
+
     internal bool SaveNamedProxies(IReadOnlyList<SavedProxyProfile> proxies)
     {
-        if (SharedManagedSpaceLatched) return false;
+        if (SharedManagedSpaceLatched || ChangesRouteWithExceptions(proxies)) return false;
         var old = settings.SavedProxies;
         settings.SavedProxies = [..proxies];
         if (profile.SaveSettings()) return true;

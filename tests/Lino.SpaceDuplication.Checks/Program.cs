@@ -181,6 +181,10 @@ try {
         chosen.Preferences[SavedProxyProfiles.Preference]=route.Id.ToString("D");
         store.SaveSession(session);
 
+        chosen.Preferences[FixedProxyExceptions.Preference]=FixedProxyExceptions.Bind(route.Endpoint,"owned.internal")!;
+        Check(Rejects(()=>store.ReserveManagedSpaceOnRestart(session,settings,intentId,route)),
+            "a Space with ordinary direct exceptions is not eligible for managed reserve");
+        chosen.Preferences.Remove(FixedProxyExceptions.Preference);
         store.ReserveManagedSpaceOnRestart(session,settings,intentId,route);
         Check(!ManagedSpaceIntent.ReservesOrdinaryRenderer(chosen.Preferences) &&
             chosen.Tabs.Single()==tab && session.SelectedSpaceId==intentId &&
@@ -208,6 +212,11 @@ try {
             reopenedIntent.LoadSettings().SavedProxies.SequenceEqual([route,otherRoute]),
             "restart loads only the frozen binding marker; route, tabs, history, other Spaces and settings remain unchanged");
 
+        var reservedWithExceptions=new Dictionary<string,string>(chosen.Preferences)
+        { [FixedProxyExceptions.Preference]=FixedProxyExceptions.Bind(route.Endpoint,"owned.internal")! };
+        Check(ManagedSpaceIntent.ResolveExactSavedRoute(reservedWithExceptions,[route,otherRoute]) is null &&
+            ManagedSpaceIntent.ReservesOrdinaryRenderer(reservedWithExceptions),
+            "unexpected direct exceptions keep a durable managed binding held, never fall back");
         var liveCatalog=reopenedIntent.LoadSettings();
         Check(ManagedSpaceIntent.ResolveExactSavedRoute(chosen.Preferences,liveCatalog.SavedProxies)==route &&
             ManagedSpaceIntent.ResolveExactSavedRoute(chosen.Preferences,

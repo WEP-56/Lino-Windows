@@ -5,5 +5,9 @@
     <ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup><ProjectReference Include="../../src/Lino.Windows/Lino.Windows.csproj" /></ItemGroup>
+  <ItemGroup>
+    <Compile Include="../Lino.ProxyAuth.WindowsSmoke/LoopbackHttp.cs" Link="Fixture/LoopbackHttp.cs" />
+    <Compile Include="../Lino.ProxyAuth.WindowsSmoke/FixtureIsolation.cs" Link="Fixture/FixtureIsolation.cs" />
+  </ItemGroup>
   <ItemGroup><EmbeddedResource Include="pip-probe.webm" LogicalName="Lino.Engine.WindowsSmoke.PipVideo" /></ItemGroup>
 </Project>

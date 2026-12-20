@@ -65,11 +65,11 @@ internal static class Mcp
             case "ping": return Result(new JsonObject());
             case "tools/list": return Result(new { tools = new object[] {
                 Tool("lino_space","List Spaces in the opted-in local browser.",false),
-                Tool("lino_tab","List tab titles and site origins in a Space; defaults to the selected Space.",true), FocusTool(false), FocusTool(true),
+                Tool("lino_tab","List tab titles and site origins in a Space; defaults to the selected Space.",true), FocusTool(false), FocusTool(true), FocusTool(false,close:true),
                 ConnectionTool(false),ConnectionTool(true) } });
             case "tools/call":
                 if (req["params"] is not JsonObject p || Str(p["name"]) is not string tool ||
-                    tool is not ("lino_space" or "lino_tab" or "lino_request_tab_focus" or "lino_request_find_in_page" or "lino_connect" or "lino_disconnect")) return Error(id, -32602, "Unknown tool.");
+                    tool is not ("lino_space" or "lino_tab" or "lino_request_tab_focus" or "lino_request_find_in_page" or "lino_request_tab_close" or "lino_connect" or "lino_disconnect")) return Error(id, -32602, "Unknown tool.");
                 if (p.ContainsKey("arguments") && p["arguments"] is not JsonObject) return Error(id, -32602, "Invalid arguments.");
                 var args = p["arguments"] as JsonObject ?? new();
                 if (tool is "lino_connect" or "lino_disconnect")
@@ -79,12 +79,12 @@ internal static class Mcp
                         ["method"]=tool=="lino_connect" ? "session.request" : "session.revoke"
                     }));
                 }
-                if (tool is "lino_request_tab_focus" or "lino_request_find_in_page") {
+                if (tool is "lino_request_tab_focus" or "lino_request_find_in_page" or "lino_request_tab_close") {
                     bool find = tool == "lino_request_find_in_page";
                     if (args.Count != (find ? 3 : 2) || !AgentContract.ReadId(args["space"], out _) ||
                         !AgentContract.ReadId(args["tab"], out _))
                         return Error(id, -32602, "Provide full Space and tab IDs from the tab list.");
-                    var proposal = new JsonObject { ["method"] = find ? "tab.request_find" : "tab.request_focus",
+                    var proposal = new JsonObject { ["method"] = find ? "tab.request_find" : tool == "lino_request_tab_close" ? "tab.request_close" : "tab.request_focus",
                         ["space"] = args["space"]!.DeepClone(), ["tab"] = args["tab"]!.DeepClone() };
                     if (find) {
                         if (!AgentContract.ReadFindQuery(args["query"], out var query))
@@ -119,19 +119,20 @@ internal static class Mcp
         annotations=new { readOnlyHint=false, destructiveHint=false, openWorldHint=false }
     };
 
-    static object FocusTool(bool find)
+    static object FocusTool(bool find,bool close=false)
     {
         var idType = new { type = "string", format = "uuid", description = "Full ID from the tab list" };
         var props = new Dictionary<string,object> { ["space"] = idType, ["tab"] = idType };
         if (find) props["query"] = new { type = "string", maxLength = AgentContract.MaxFindQuery };
         var action = find ? "Ask the person to find this text in the current loaded non-private tab. No page text or matches are returned."
+                                                    : close ? "Only when explicitly asked to close the foreground ordinary tab, request one browser confirmation. Unsaved work may be lost."
                           : "Ask the person to switch to an already open tab in the active non-private Space.";
         return new {
-            name = find ? "lino_request_find_in_page" : "lino_request_tab_focus",
+            name = find ? "lino_request_find_in_page" : close ? "lino_request_tab_close" : "lino_request_tab_focus",
             description = action + " Requires a separate browser opt-in and per-request confirmation. One request only; do not retry automatically. "
                 + "A successful result only means confirmation was requested.",
             inputSchema = new { type = "object", properties = props, required = props.Keys.ToArray(), additionalProperties = false },
-            annotations = new { readOnlyHint = false, destructiveHint = false, openWorldHint = false }
+            annotations = new { readOnlyHint = false, destructiveHint = close, openWorldHint = false }
         };
     }
 

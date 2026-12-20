@@ -9,7 +9,7 @@ using System.Text.Json.Nodes;
 namespace Lino.Windows.Agent;
 
 public sealed record AgentSpace(string Id, string Name, string Emoji, bool Active, IReadOnlyList<AgentTab> Tabs);
-public sealed record AgentFocusRequest(Guid SpaceId, Guid TabId, string? FindQuery = null);
+public sealed record AgentFocusRequest(Guid SpaceId, Guid TabId, string? FindQuery = null, bool Close = false);
 public sealed record AgentTab(string Id, string Title, string Url, bool Active, bool Loading = false);
 
 internal static class AgentContract
@@ -25,24 +25,26 @@ internal static class AgentContract
         out Action<bool>? finish)
     {
         finish = null;
-        bool find = req["method"] is JsonValue v && v.TryGetValue<string>(out var method) && method == "tab.request_find";
+        var method = req["method"] is JsonValue v && v.TryGetValue<string>(out var name) ? name : null;
+        bool find = method == "tab.request_find", close = method == "tab.request_close";
         if (!IsFocusRequest(req) || req.Count != (find ? 4 : 3) ||
             !ReadId(req["space"], out var space) || !ReadId(req["tab"], out var tab))
             return Error("INVALID_PARAMS", "Provide full Space and tab IDs from the tab list.");
         string? query = null;
         if (find && !ReadFindQuery(req["query"], out query))
             return Error("INVALID_PARAMS", "Provide a short visible single-line find query.");
-        finish = prepare?.Invoke(new(space, tab, query));
+        finish = prepare?.Invoke(new(space, tab, query, close));
         return finish == null
-            ? Error(find ? "FIND_UNAVAILABLE" : "FOCUS_UNAVAILABLE",
+            ? Error(find ? "FIND_UNAVAILABLE" : close ? "CLOSE_UNAVAILABLE" : "FOCUS_UNAVAILABLE",
                 "Request unavailable. Check the permission in Settings → Agent and keep the target Space in the active browser window.")
             : new() { ["ok"] = true, ["status"] = "confirmation_requested",
                 ["text"] = find ? "Confirmation requested in Lino. No find was performed by this command."
+                              : close ? "Confirmation requested in Lino. No tab was closed by this command."
                               : "Confirmation requested in Lino. The tab has not been switched by this command." };
     }
 
     internal static bool IsFocusRequest(JsonObject req) =>
-        req["method"] is JsonValue v && v.TryGetValue<string>(out var method) && method is "tab.request_focus" or "tab.request_find";
+        req["method"] is JsonValue v && v.TryGetValue<string>(out var method) && method is "tab.request_focus" or "tab.request_find" or "tab.request_close";
 
     internal const int MaxFindQuery = 80;
     internal static bool ReadFindQuery(JsonNode? node, out string? query)

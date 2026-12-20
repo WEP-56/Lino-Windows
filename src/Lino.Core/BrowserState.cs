@@ -65,6 +65,7 @@ public sealed class BrowserSettings
     public Guid? AgentWorkspaceId { get; set; }
     public bool AgentTabFocusEnabled { get; set; }
     public bool AgentFindEnabled { get; set; }
+    public bool AgentTabCloseEnabled { get; set; }
     // Retain the serialized preference name for existing settings files.
     public bool AutoPictureInPicture { get; set; } = true;
     public bool RestoreSession { get; set; } = true;

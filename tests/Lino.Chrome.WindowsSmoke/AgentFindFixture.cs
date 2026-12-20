@@ -169,6 +169,7 @@ static partial class Program
 
         await Until(()=>loaded is { IsLoading:false, Error:null, Title:"Fullscreen fixture next tab" },
             "the next document is ready for the revocation check");
+        await CheckClose();
         lastRequest.SetValue(null,null);
         await Prompt(dialog=>{
             Check((bool)typeof(MainWindow).GetMethod("RevokeAgentConnection",FixtureInstance)!.Invoke(window,[firstId])!,
@@ -191,12 +192,83 @@ static partial class Program
         });
         Check(!bar.IsVisible && input.Text=="","Yes cannot apply a previously requested action after switching local access off");
 
-        async Task Prompt(Func<nint,Task> exercise)
+        async Task CheckClose()
         {
-            var response=await RequestFixtureFind(space,tab,claim);
+            var normalSpace=session.Spaces.Single(s=>s.Id.ToString()==space);
+            int originalCount=normalSpace.Tabs.Count;
+            open.Invoke(window,[server.Origin+"/find-in-page"]);
+            await Until(()=>loaded is { IsLoading:false, Error:null, Title:"Find fixture ready" } && loaded.TabId!=tab,
+                "foreground close test loaded a second synthetic tab",attempts:450);
+            string target=loaded!.TabId;
+            var candidate=normalSpace.Tabs.Single(t=>t.Id.ToString()==target);
+            bool HasTarget()=>normalSpace.Tabs.Contains(candidate);
+            Task<JsonObject> Close(string targetId,Guid? credential=null,string? workspace=null) =>
+                RequestFixtureAgent(new JsonObject { ["method"]="tab.request_close",["space"]=workspace ?? space,["tab"]=targetId },credential ?? claim);
+            async Task Denied(Task<JsonObject> request,string code,string reason)
+            {
+                Check((string?)(await request)["code"]==code && HasTarget() && OwnPrompt(owner)==0,reason);
+            }
+            await Denied(Close(target),"CLOSE_UNAVAILABLE","close is independently disabled by default");
+            settings.AgentTabCloseEnabled=true;
+            await Denied(Close(target,workspace:mutedSpace.Id.ToString()),"CLOSE_UNAVAILABLE","another Space cannot request a close");
+            await Denied(Close(tab),"CLOSE_UNAVAILABLE","a background tab cannot be closed");
+            foreach(var kind in new[]{TabKind.Pinned,TabKind.Favorite})
+            {
+                candidate.Kind=kind;
+                await Denied(Close(target),"CLOSE_UNAVAILABLE","a pinned or favorite tab cannot be closed");
+            }
+            candidate.Kind=TabKind.Normal;
+
+            async Task ClosePrompt(Func<nint,Task> answer,Guid? credential=null)
+            {
+                lastRequest.SetValue(null,null);
+                await Prompt(answer,()=>Close(target,credential));
+            }
+            await ClosePrompt(dialog=>{
+                Check((SendMessage(dialog,0x400,0,0).ToInt64() & 0xffff)==7,"native close confirmation defaults to No");
+                Answer(dialog,7);
+                return Task.CompletedTask;
+            });
+            Check(HasTarget(),"No leaves the close target intact");
+            await ClosePrompt(async dialog=>{
+                surface.Navigate(server.Origin+"/next");
+                await Until(()=>loaded is { IsLoading:false, Error:null, Title:"Fullscreen fixture next tab" } && loaded.TabId==target,
+                    "the close target changed documents while approval was pending");
+                Answer(dialog,6);
+            });
+            Check(HasTarget(),"a Yes for the old document cannot close the navigated tab");
+
+            var singleUse=Guid.NewGuid();
+            var prior=((System.Collections.IEnumerable)connections.GetValue(window)!).Cast<object>().ToArray();
+            await Connect(singleUse,accept:true);
+            var added=((System.Collections.IEnumerable)connections.GetValue(window)!).Cast<object>().Except(prior).Single();
+            int singleUseId=(int)added.GetType().GetProperty("Id")!.GetValue(added)!;
+            await ClosePrompt(dialog=>{
+                Check((bool)typeof(MainWindow).GetMethod("RevokeAgentConnection",FixtureInstance)!.Invoke(window,[singleUseId])!,
+                    "close grant revoked while approval was pending");
+                Answer(dialog,6);
+                return Task.CompletedTask;
+            },singleUse);
+            await Denied(Close(target,singleUse),"SESSION_REQUIRED","a revoked pending close did not execute and cannot be retried");
+
+            await ClosePrompt(dialog=>{Answer(dialog,6);return Task.CompletedTask;});
+            Check(!HasTarget() && normalSpace.Tabs.Count==originalCount && normalSpace.Tabs.Any(t=>t.Id.ToString()==tab),
+                "approved close removes only the active named tab");
+            loaded=null;
+            typeof(MainWindow).GetMethod("Reopen",FixtureInstance)!.Invoke(window,null);
+            await Until(()=>loaded is { IsLoading:false, Error:null, Title:"Fullscreen fixture next tab" } && loaded.TabId==target && HasTarget(),
+                "normal reopen restores the closed tab",attempts:450);
+            typeof(MainWindow).GetMethod("SelectTab",FixtureInstance)!.Invoke(window,[normalSpace.Tabs.Single(t=>t.Id.ToString()==tab)]);
+            await Until(()=>loaded is { IsLoading:false, Error:null, Title:"Fullscreen fixture next tab" } && loaded.TabId==tab,
+                "return to the original Find tab",attempts:450);
+        }
+
+        async Task Prompt(Func<nint,Task> exercise,Func<Task<JsonObject>>? request=null)
+        {
+            var response=request is null ? await RequestFixtureFind(space,tab,claim) : await request();
             Check((string?)response["status"]=="confirmation_requested" &&
                 !response.ToJsonString().Contains(FixtureQuery,StringComparison.Ordinal),
-                "pipe acknowledges confirmation without returning query or matches");
+                "pipe acknowledges the proposal without exposing query or matches");
             nint dialog=0;
             try {
                 await Until(()=>(dialog=OwnPrompt(owner))!=0,"native Agent confirm dialog is owned by the test window");
@@ -334,7 +406,8 @@ static partial class Program
         var title=new StringBuilder(100);
         FixtureGetWindowText(dialog,title,title.Capacity);
         return title.ToString() is "Lino · Confirm find in page" or "Lino · 确认页内查找" or
-            "Lino · Approve local connection" or "Lino · 批准本机连接" ? dialog : 0;
+                        "Lino · Approve local connection" or "Lino · 批准本机连接" or
+            "Lino · Confirm tab close" or "Lino · 确认关闭标签页" ? dialog : 0;
     }
 
     [DllImport("kernel32.dll",EntryPoint="WaitNamedPipeW",CharSet=CharSet.Unicode,SetLastError=true)]

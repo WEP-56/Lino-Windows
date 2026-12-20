@@ -68,6 +68,7 @@ public sealed partial class TabSurface : ContentControl, IDisposable
         ((IKeyboardInputSink)page.View).TabInto(new TraversalRequest(FocusNavigationDirection.First));
     public Func<string,Task<string?>>? CreatePopupTabAsync { get; set; }
     public Func<string,string?>? ProxyForSpace { get; set; }
+    internal Func<string,string?>? FixedProxyExceptionsForSpace { get; set; }
     internal Action<string,Task>? NativeSpaceWorkStarted { get; set; }
     internal Func<string,bool>? IsSpaceRendererBlocked { get; set; }
     public Func<string,string?>? LanguageForSpace { get; set; }
@@ -277,8 +278,11 @@ public sealed partial class TabSurface : ContentControl, IDisposable
             };
             if (LanguageForSpace?.Invoke(spaceId) is { } language)
                 options.Language = language;
-            if (rawProxy != null)
-                options.AdditionalBrowserArguments = "--proxy-server=" + ProxyEndpoint.Normalize(rawProxy);
+            var exceptions=FixedProxyExceptionsForSpace?.Invoke(spaceId);
+            if(rawProxy is not null)
+                options.AdditionalBrowserArguments=FixedProxyExceptions.BrowserArguments(rawProxy,exceptions);
+            else if(exceptions is not null)
+                throw new FormatException("Direct exceptions require their original fixed proxy.");
             create = CreateIsolated(SpaceProfileFolder(spaceId), options);
             environments.Add(spaceId, create);
         }

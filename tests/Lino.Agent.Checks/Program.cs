@@ -80,7 +80,7 @@ int calls = 0;
 Task<JsonObject> Call(JsonObject req) { calls++; return Task.FromResult(AgentContract.Query(req, spaces)); }
 Task<JsonObject?> Rpc(string json) => Mcp.Handle(JsonNode.Parse(json), Call);
 Check(await Rpc("""{"jsonrpc":"2.0","method":"notifications/initialized"}""") == null, "notification");
-Check((await Rpc("""{"jsonrpc":"2.0","id":"abc","method":"tools/list"}"""))!["result"]!["tools"]!.AsArray().Count == 6, "advertised tools including explicit connect and disconnect");
+Check((await Rpc("""{"jsonrpc":"2.0","id":"abc","method":"tools/list"}"""))!["result"]!["tools"]!.AsArray().Count == 7, "advertised tools including explicit connect and disconnect");
 Check((await Rpc("""{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"lino_tab","arguments":{"action":"list","space":"s1"}}}"""))!["result"]!["content"]![0]!["text"]?.ToString().Contains("sub.example") == true, "MCP reads actual scope");
 Check((await Rpc("""{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"lino_tab","arguments":{"action":"open"}}}"""))!["error"] != null && calls == 1,"read-only method boundary");
 var focusArgs = new JsonObject {
@@ -151,6 +151,12 @@ Check((await FocusRpc(findArgs,"lino_request_find_in_page"))!["error"] != null, 
 var tools = (await Rpc("""{"jsonrpc":"2.0","id":1,"method":"tools/list"}"""))!["result"]!["tools"]!.AsArray();
 Check((bool?)tools[2]!["annotations"]!["readOnlyHint"] == false && (bool?)tools[2]!["annotations"]!["openWorldHint"] == false,
     "MCP advertises proposal as local and non-read-only");
+var closeArgs=new JsonObject { ["space"]=focusArgs["space"]!.DeepClone(),["tab"]=focusArgs["tab"]!.DeepClone() };
+await FocusRpc(closeArgs,"lino_request_tab_close");
+Check((string?)forwarded?["method"]=="tab.request_close" && tools.Any(tool=>(string?)tool?["name"]=="lino_request_tab_close" &&
+    (bool?)tool?["annotations"]?["destructiveHint"]==true),"close MCP proposal is discoverable, destructive, and forwarded as close");
+closeArgs["query"]="unsupported";
+Check((await FocusRpc(closeArgs,"lino_request_tab_close"))!["error"]!=null,"close rejects additional action arguments");
 using var ms = new MemoryStream();
 await AgentContract.WriteAsync(ms,list,AgentContract.ReplyLimit,default); ms.Position=0;
 Check(JsonNode.DeepEquals(list,await AgentContract.ReadAsync(ms,AgentContract.ReplyLimit,default)),"frame round trip");

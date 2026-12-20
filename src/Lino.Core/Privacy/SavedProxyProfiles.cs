@@ -160,7 +160,9 @@ public static class SavedProxyProfiles
         static bool IsOther(string key) => key!=Preference && key!=ProxyEndpoint.Preference;
         var before=EffectiveRoute(oldPreferences,catalog);
         var after=EffectiveRoute(draft,catalog);
-        return !before.Broken && !after.Broken && before.Endpoint!=null && after.Endpoint!=null &&
+        return !oldPreferences.ContainsKey(FixedProxyExceptions.Preference) &&
+            !draft.ContainsKey(FixedProxyExceptions.Preference) && !before.Broken && !after.Broken &&
+            before.Endpoint!=null && after.Endpoint!=null &&
             before.Endpoint!=after.Endpoint &&
             oldPreferences.Count(pair=>IsOther(pair.Key))==draft.Count(pair=>IsOther(pair.Key)) &&
             oldPreferences.All(pair=>!IsOther(pair.Key) || (draft.TryGetValue(pair.Key,out var value) && value==pair.Value));

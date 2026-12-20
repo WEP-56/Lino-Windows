@@ -68,6 +68,10 @@ internal static class Program
                     "pending browser initialization is marked before a second window can save a route");
                 await Dispatcher.Yield(DispatcherPriority.ContextIdle);
                 Check(Cursor(x).SpaceId==aId&&Cursor(y).SpaceId==bId,"switching Space changes only the target window");
+                var directSource=common.Spaces.Single(s=>s.Id==bId);
+                const string fixtureEndpoint="http://127.0.0.1:12345";
+                directSource.Preferences[ProxyEndpoint.Preference]=fixtureEndpoint;
+                directSource.Preferences[FixedProxyExceptions.Preference]=FixedProxyExceptions.Bind(fixtureEndpoint,"owned.fixture.invalid")!;
                 var workDock=((Panel)x.FindName("SpaceButtons")).Children.OfType<Button>()
                     .Single(e=>Equals(e.ToolTip,"Fixture work"));
                 var privateAction=workDock.ContextMenu!.Items.OfType<MenuItem>()
@@ -85,6 +89,8 @@ internal static class Program
                     isolated.Id!=bId && isolated.Tabs.Count==0 && Cursor(x).SpaceId==aId &&
                     Cursor(y).SpaceId==bId && common.Spaces.Count==2,
                     "Space private menu action opens a separate blank window without switching either normal window or adding to the catalog");
+                Check(!isolated.Preferences.ContainsKey(FixedProxyExceptions.Preference) && directSource.Preferences.ContainsKey(FixedProxyExceptions.Preference),
+                    "private copy does not inherit the normal Space's explicit direct exceptions");
                 Check(isolated.Preferences[AddressBar.SpaceSearchEnginePreference]=="Kagi" &&
                     !ReferenceEquals(isolated.Preferences,source.Preferences) && !isolatedSettings.AgentEnabled &&
                     Field(privateWindow,"temporaryWebProfile") is string temporary && temporary.StartsWith(Path.GetTempPath(),StringComparison.OrdinalIgnoreCase),
@@ -109,7 +115,11 @@ internal static class Program
                     tempSpace.Tabs.Count==0 && tempSpace.Preferences[AddressBar.SpaceSearchEnginePreference]=="Kagi" &&
                     common.Spaces.Count==2 && Cursor(x).SpaceId==aId && Cursor(y).SpaceId==bId,
                     "temporary Space menu opens a blank private workspace without changing the normal catalog");
+                Check(!tempSpace.Preferences.ContainsKey(FixedProxyExceptions.Preference) && directSource.Preferences.ContainsKey(FixedProxyExceptions.Preference),
+                    "temporary copy does not inherit the normal Space's explicit direct exceptions");
                 privateWindow.Close();privateWindow=null;
+                directSource.Preferences.Remove(FixedProxyExceptions.Preference);
+                directSource.Preferences.Remove(ProxyEndpoint.Preference);
                 Call(y,"OpenUrl","about:blank",null);
                 await Dispatcher.Yield(DispatcherPriority.ContextIdle);
                 Check(common.Spaces.Single(s=>s.Id==bId).Tabs.Count==2,"new tab enters the shared catalog once");

@@ -12,9 +12,9 @@ Each grant is in process memory and pinned to the ordinary Space approved in Lin
 
 ## Optional, separate requests
 
-Tab switching and in-page search are distinct default-off switches. An approved MCP client can call `lino_request_tab_focus` with `space` and `tab`, or `lino_request_find_in_page` with `space`, `tab`, and `query`. Keep the matching Space active in the foreground normal browser. Each proposal requires a separate default-No confirmation; accepting never grants another action. A stale document, changed Space, revoked connection, suspended browser or denied prompt does not execute the request. No page content or match counts are returned. Do not automatically retry requests.
+Tab switching, in-page search, and closing the foreground tab are distinct default-off switches. An approved MCP client can call `lino_request_tab_focus` with `space` and `tab`, or `lino_request_find_in_page` with `space`, `tab`, and `query`. Keep the matching Space active in the foreground normal browser. Each proposal requires a separate default-No confirmation; accepting never grants another action. A stale document, changed Space, revoked connection, suspended browser or denied prompt does not execute the request. No page content or match counts are returned. Do not automatically retry requests.
 
-There is no direct website navigation, script execution, batch API, element input or page/DOM export. `lino-agent.exe launch` is an explicit request to open the installed browser, not to pair or enable access.
+For an explicit request to close the current ordinary tab, an approved MCP client can call the separately enabled lino_request_tab_close with space and tab IDs. It cannot close a background, pinned, favorite, private, or managed tab. The confirmation defaults to No and warns about unsaved work; normal Reopen Closed Tab restores the tab, not lost form input. There is no direct website navigation, script execution, batch API, element input or page/DOM export. `lino-agent.exe launch` is an explicit request to open the installed browser, not to pair or enable access.
 
 ## Verification limits
 

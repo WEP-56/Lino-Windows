@@ -142,17 +142,17 @@ public partial class MainWindow
             agentFocusFinishedAt is { } last && Environment.TickCount64 - last < 30_000)
             return null;
         var w = PublicAgentWindows().FirstOrDefault(w => w.IsActive);
-        bool find = request.FindQuery != null;
-        if (w == null || !w.AgentTabRequestAvailable(request.SpaceId,find) ||
-            w.Active is not { } active || (active.Id == request.TabId) != find ||
-            w.Space.Tabs.FirstOrDefault(t => t.Id == request.TabId) is not { } target ||
+        bool find = request.FindQuery != null, close = request.Close;
+        if (w == null || !w.AgentTabRequestAvailable(request.SpaceId,find,close) ||
+            w.Active is not { } active || (active.Id == request.TabId) != (find || close) ||
+            w.Space.Tabs.FirstOrDefault(t => t.Id == request.TabId) is not { } target || close && target.Kind != TabKind.Normal ||
             w.ReadAgentTabDocument(active.Id) is not { } currentDocument ||
             w.ReadAgentTabDocument(target.Id) is not { } targetDocument) return null;
 
         var workspacePreference=w.settings.AgentWorkspaceId;
         bool StillCurrent() => hasGrant() && ReferenceEquals(agentHost, host) && w.settings.AgentWorkspaceId==workspacePreference &&
-            w.AgentTabRequestAvailable(request.SpaceId,find) &&
-            w.Active == active && w.Space.Tabs.Contains(target) &&
+            w.AgentTabRequestAvailable(request.SpaceId,find,close) &&
+            w.Active == active && w.Space.Tabs.Contains(target) && (!close || target.Kind == TabKind.Normal) &&
             ReferenceEquals(w.ReadAgentTabDocument(active.Id), currentDocument) &&
             ReferenceEquals(w.ReadAgentTabDocument(target.Id), targetDocument);
 
@@ -163,16 +163,21 @@ public partial class MainWindow
                 if (!delivered || !StillCurrent()) return;
                 var site = AgentContract.Origin(targetDocument.Url);
                 var title = AgentContract.ApprovalTitle(targetDocument.Title,targetDocument.Url);
-                var prompt = find
+                var prompt = close
+                    ? L($"A local tool requests closing this tab:\n\n{title}\n{site}\n\nUnsaved work in this tab may be lost. Close it?",
+                        $"一个本机工具请求关闭此标签页：\n\n{title}\n{site}\n\n未保存的内容可能丢失。关闭此页？")
+                    : find
                     ? L($"A local tool requests finding this text in the current tab:\n\n“{request.FindQuery}”\n\n{title}\n{site}\n\nSearch this page?",
                         $"一个本机工具请求在当前标签页查找：\n\n“{request.FindQuery}”\n\n{title}\n{site}\n\n查找此页？")
                     : L($"A local tool requests switching to this open tab:\n\n{title}\n{site}\n\nSwitch now?",
                         $"一个本机工具请求切换到这个已打开的标签页：\n\n{title}\n{site}\n\n现在切换吗？");
-                var caption = find ? L("Lino · Confirm find in page", "Lino · 确认页内查找")
+                var caption = close ? L("Lino · Confirm tab close", "Lino · 确认关闭标签页")
+                    : find ? L("Lino · Confirm find in page", "Lino · 确认页内查找")
                                    : L("Lino · Confirm tab switch", "Lino · 确认切换标签页");
                 if (MessageBox.Show(w,prompt,caption,MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)
                     != MessageBoxResult.Yes || !StillCurrent()) return;
                 if (request.FindQuery is { } query) w.OpenAgentFind(targetDocument,query);
+                else if(close) w.CloseTab(target);
                 else w.SelectTab(target);
             } finally {
                 agentFocusPending = false;
@@ -184,9 +189,9 @@ public partial class MainWindow
     private Guid? ResolveAgentWorkspace() => LocalAgentWorkspace.Resolve(settings.AgentWorkspaceId,cursor.SpaceId,
         session.Spaces.Where(s=>!profile.IsManagedSpaceReserved(s.Id)).Select(s=>s.Id),ExcludesPublicIntegrations);
 
-    private bool AgentTabRequestAvailable(Guid space,bool find) => ready && IsActive && IsEnabled && !ExcludesPublicIntegrations &&
+    private bool AgentTabRequestAvailable(Guid space,bool find,bool close) => ready && IsActive && IsEnabled && !ExcludesPublicIntegrations &&
         !fullscreen && !videoFullscreen && settings.AgentEnabled &&
-        (find ? settings.AgentFindEnabled : settings.AgentTabFocusEnabled) && cursor.SpaceId == space &&
+        (find ? settings.AgentFindEnabled : close ? settings.AgentTabCloseEnabled : settings.AgentTabFocusEnabled) && cursor.SpaceId == space &&
         ResolveAgentWorkspace()==space;
 
     private TabPageState? ReadAgentTabDocument(Guid id)

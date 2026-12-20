@@ -151,6 +151,8 @@ public sealed class BrowserStore : IDisposable
         };
         // Managed intent identifies only the original persistent Space.
         copy.Preferences.Remove(ManagedSpaceIntent.Preference);
+        // Direct exceptions are separately authorized for the source Space only.
+        copy.Preferences.Remove(FixedProxyExceptions.Preference);
         var staged = new BrowserSession
         {
             Spaces = [..session.Spaces, copy],
@@ -260,6 +262,7 @@ public sealed class BrowserStore : IDisposable
             {
                 current.Preferences[SavedProxyProfiles.Preference]=expectedRoute.Id.ToString("D");
                 current.Preferences.Remove(ProxyEndpoint.Preference);
+                current.Preferences.Remove(FixedProxyExceptions.Preference);
                 current.Preferences.Remove(ManagedSpaceIntent.Preference);
             }
             else current.Preferences.Add(ManagedSpaceIntent.Preference,marker!);
@@ -282,6 +285,7 @@ public sealed class BrowserStore : IDisposable
             }
             else if (ManagedSpaceIntent.ReservesOrdinaryRenderer(space.Preferences) ||
                 space.Preferences.ContainsKey(ProxyEndpoint.Preference) ||
+                space.Preferences.ContainsKey(FixedProxyExceptions.Preference) ||
                 !space.Preferences.TryGetValue(SavedProxyProfiles.Preference,out var binding) ||
                 !Guid.TryParse(binding,out var routeId) || routeId!=expectedRoute.Id)
                 throw new InvalidOperationException("The Space must have an unreserved, exact saved single HTTP binding.");

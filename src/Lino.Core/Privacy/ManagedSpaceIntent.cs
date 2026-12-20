@@ -28,6 +28,7 @@ public static class ManagedSpaceIntent
     {
         if (!preferences.TryGetValue(Preference,out var raw) || raw is null || raw.Length>384 ||
             preferences.ContainsKey(ProxyEndpoint.Preference) ||
+            preferences.ContainsKey(FixedProxyExceptions.Preference) ||
             !preferences.TryGetValue(SavedProxyProfiles.Preference,out var binding) ||
             !Guid.TryParse(binding,out var boundId)) return null;
 

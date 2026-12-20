@@ -349,6 +349,25 @@ using(var portable=new MemoryStream(System.Text.Encoding.UTF8.GetBytes(malformed
 RejectNamed(()=>SavedProxyCatalogFile.Write([pairEntry,pairExit with {Endpoint="http://changed.invalid:8020"}],pairs:[pair]),
     "Export fails instead of silently substituting an edited saved pair endpoint");
 
+const string fixedEndpoint="http://proxy-host.invalid:8111";
+var directRules=FixedProxyExceptions.Bind(fixedEndpoint,"UPPER.x.invalid, café.invalid\nupper.x.invalid");
+var directPrefs=new Dictionary<string,string> { [FixedProxyExceptions.Preference]=directRules! };
+Check(true,directRules==$"{fixedEndpoint}|upper.x.invalid,xn--caf-dma.invalid" &&
+    FixedProxyExceptions.Display(directPrefs)=="upper.x.invalid,xn--caf-dma.invalid" &&
+    FixedProxyExceptions.BrowserArguments(fixedEndpoint,directRules)==
+        $"--proxy-server={fixedEndpoint} --proxy-bypass-list=upper.x.invalid;xn--caf-dma.invalid" &&
+    FixedProxyExceptions.BrowserArguments(fixedEndpoint,null)==$"--proxy-server={fixedEndpoint}" &&
+    FixedProxyExceptions.Bind(null,"")==null,
+    "Exact fixed-proxy direct exceptions normalize IDNs; default arguments stay unchanged");
+foreach(string invalidHost in new[]{"localhost","sub.localhost","intranet","127.0.0.1","127.000.0.1",
+    "[::1]","10.0.0.0/8",".example.com","*.example.com","https://example.com","example.com:80",
+    "example.com/path","example.com;other.invalid","x.invalid --no-proxy-server","<local>","<-loopback>","example.com."})
+    RejectNamed(()=>FixedProxyExceptions.Bind(fixedEndpoint,invalidHost),"Reject non-domain direct-exception syntax: "+invalidHost);
+RejectNamed(()=>FixedProxyExceptions.Bind(null,"example.com"),"System routing cannot carry an explicit direct exception");
+RejectNamed(()=>FixedProxyExceptions.BrowserArguments("http://different.invalid:8111",directRules),
+    "A direct exception cannot carry over to a different fixed endpoint");
+RejectNamed(()=>FixedProxyExceptions.BrowserArguments(fixedEndpoint,fixedEndpoint+"|example.com;*"),
+    "Stored direct-exception bindings are revalidated before browser arguments");
 var anonymous=SavedProxyProfiles.ExportText(exportRecords);
 Check(true,!anonymous.Contains('#')&&!anonymous.Contains("北京",StringComparison.Ordinal) &&
     SavedProxyProfiles.ParseImport(anonymous,[]).Select(p=>p.Endpoint).SequenceEqual(exportRecords.Select(p=>p.Endpoint)),

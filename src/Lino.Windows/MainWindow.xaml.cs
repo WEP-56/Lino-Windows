@@ -75,6 +75,7 @@ public partial class MainWindow : Window
             {
                 first.Preferences=new Dictionary<string,string>(privateSpacePreferences);
                 first.Preferences.Remove(ManagedSpaceIntent.Preference);
+                first.Preferences.Remove(FixedProxyExceptions.Preference);
             }
         }
         Mark.Data = Geometry.Parse(LinoMark.Data);
@@ -99,6 +100,7 @@ public partial class MainWindow : Window
         Surface.GeneralAutofillForSpace = raw => Guid.TryParse(raw,out var id) && session.Spaces.FirstOrDefault(s=>s.Id==id) is { } target &&
             (!bool.TryParse(target.Preferences.GetValueOrDefault("privacy.generalAutofill"),out var enabled) || enabled);
         Surface.ProxyForSpace = ResolveSpaceProxy;
+        Surface.FixedProxyExceptionsForSpace=ResolveFixedProxyExceptions;
         if (!privateMode)
         {
             Surface.NativeSpaceWorkStarted = (raw,task) =>

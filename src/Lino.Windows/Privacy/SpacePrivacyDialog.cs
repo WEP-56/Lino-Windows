@@ -71,6 +71,32 @@ internal static class SpacePrivacyDialog
         body.Children.Add(ToolWindow.Label(L("Select a saved endpoint, set one for this Space, or follow Windows settings. Credentials are not stored here.",
             "可选用已保存的代理、给此空间单独设置，或跟随 Windows。此处不存储代理账号密码。"),12.5,muted:true));
         var routes = new ProxyProfilePicker(dialog,body,prefs,profiles,spaces);
+        string exceptionLabel=L("Direct exceptions for this fixed proxy","此固定代理的直连例外");
+        var exceptionText=ToolWindow.Entry(exceptionLabel,FixedProxyExceptions.Display(prefs));
+        exceptionText.MaxLength=FixedProxyExceptions.MaxText;
+        exceptionText.AcceptsReturn=true;
+        exceptionText.MinHeight=55;
+        var exceptionHint=ToolWindow.Label(
+            L("Listed domains connect directly, exposing your connection to those sites. Exact domain names only (up to 16), separated by commas or newlines. No subdomain matching, IPs, wildcard, ports or URLs. Not available in managed Spaces.",
+              "列出的域名会直连，网站可见你的真实连接。仅支持精确域名（最多 16 个），用逗号或换行分隔。不含子域名，不支持 IP、通配符、端口或网址；托管空间不可用。"),12.5,muted:true);
+        exceptionHint.TextWrapping=TextWrapping.Wrap;
+        var exceptionTitle=ToolWindow.Label(exceptionLabel,13,true);
+        body.Children.Add(exceptionTitle);
+        body.Children.Add(exceptionHint);
+        body.Children.Add(exceptionText);
+        void RefreshExceptions()
+        {
+            bool show=false;
+            if(!ManagedSpaceIntent.ReservesOrdinaryRenderer(prefs))
+            {
+                try {show=SavedProxyProfiles.Resolve(routes.ApplyTo(prefs),routes.Profiles) is not null;}
+                catch(FormatException) { }
+            }
+            exceptionTitle.Visibility=exceptionHint.Visibility=exceptionText.Visibility=show?Visibility.Visible:Visibility.Collapsed;
+        }
+        body.AddHandler(Selector.SelectionChangedEvent,new SelectionChangedEventHandler((_,_)=>RefreshExceptions()),true);
+        body.AddHandler(TextBox.TextChangedEvent,new TextChangedEventHandler((_,_)=>RefreshExceptions()),true);
+        RefreshExceptions();
         if (focusProxy) dialog.Loaded+=(_,_)=>routes.FocusRoute();
         bool quitOnSave = false;
         var error = ToolWindow.Label("",12.5); error.Margin = new Thickness(0,7,0,0); body.Children.Add(error);
@@ -83,6 +109,32 @@ internal static class SpacePrivacyDialog
                 error.Text = L(ex.Message,"请选择有效的代理配置，或输入不含账号密码和路径的 HTTP、HTTPS 或 SOCKS5 地址。");
                 return;
             }
+            var oldRoute=SavedProxyProfiles.EffectiveRoute(prefs,profiles);
+            var newRoute=SavedProxyProfiles.EffectiveRoute(draft,routes.Profiles);
+            draft.Remove(FixedProxyExceptions.Preference);
+            if(newRoute.Endpoint is not null && !ManagedSpaceIntent.ReservesOrdinaryRenderer(prefs))
+            {
+                try
+                {
+                    var binding=FixedProxyExceptions.Bind(newRoute.Endpoint,exceptionText.Text);
+                    if(binding is not null)
+                    {
+                        if(prefs.ContainsKey(FixedProxyExceptions.Preference) && oldRoute.Endpoint!=newRoute.Endpoint)
+                        {
+                            error.Text=L("Clear these direct exceptions before switching fixed proxies. You can add them again after saving the new proxy.",
+                                "切换固定代理前请先清空直连例外。保存新代理后可重新添加。");
+                            exceptionText.Focus(); return;
+                        }
+                        draft[FixedProxyExceptions.Preference]=binding;
+                    }
+                }
+                catch(FormatException)
+                {
+                    error.Text=L("Enter up to 16 exact domain names separated by commas or newlines. No IPs or wildcard patterns.",
+                        "请输入最多 16 个精确域名，以逗号或换行分隔。不支持 IP 或通配符。");
+                    exceptionText.Focus(); return;
+                }
+            }
             var sites = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var token in allow.Text.Split([',','，','；',';', ' ', '\r','\n','\t'],StringSplitOptions.RemoveEmptyEntries)) {
                 if (BrowserPrivacy.NormalizeSite(token) is not { } host) {
@@ -94,7 +146,8 @@ internal static class SpacePrivacyDialog
             string? chosenLanguage = language.SelectedIndex > 0 ? languageOptions[language.SelectedIndex].Tag : null;
             if (chosenLanguage is null) draft.Remove(BrowserLanguage.Preference);
             else draft[BrowserLanguage.Preference] = chosenLanguage;
-            bool proxyChanged = SavedProxyProfiles.EffectiveRoute(prefs,profiles)!=SavedProxyProfiles.EffectiveRoute(draft,routes.Profiles) || spaces.Any(s=>s.Id!=space.Id &&
+            bool proxyChanged = oldRoute!=newRoute ||
+                prefs.GetValueOrDefault(FixedProxyExceptions.Preference)!=draft.GetValueOrDefault(FixedProxyExceptions.Preference) || spaces.Any(s=>s.Id!=space.Id &&
                 SavedProxyProfiles.EffectiveRoute(s.Preferences,profiles)!=SavedProxyProfiles.EffectiveRoute(s.Preferences,routes.Profiles));
             bool catalogChanged = !profiles.SequenceEqual(routes.Profiles);
             // Only a single binding edit can safely begin with new options on
@@ -117,7 +170,7 @@ internal static class SpacePrivacyDialog
             dialog.DialogResult = true;
         });
         save.IsDefault=true;ToolWindow.Accent(save);DockPanel.SetDock(save,Dock.Right);buttons.Children.Add(save);
-        if (focusProxy && applyFixedRoute!=null &&
+        if (focusProxy && applyFixedRoute!=null && !prefs.ContainsKey(FixedProxyExceptions.Preference) &&
             SavedProxyProfiles.EffectiveRoute(prefs,profiles) is { Endpoint:not null, Broken:false })
         {
             var old=new Dictionary<string,string>(prefs,prefs.Comparer);
@@ -130,7 +183,8 @@ internal static class SpacePrivacyDialog
 
             Dictionary<string,string>? Candidate()
             {
-                if (applying || !catalog.SequenceEqual(routes.Profiles) || originalSites!=allow.Text ||
+                if (applying || !string.IsNullOrWhiteSpace(exceptionText.Text) ||
+                    !catalog.SequenceEqual(routes.Profiles) || originalSites!=allow.Text ||
                     originalLanguage!=language.SelectedIndex || originalStrict!=strictTracking.IsChecked ||
                     toggles.Any(pair=>originalToggles[pair.Key]!=pair.Value.IsChecked)) return null;
                 try

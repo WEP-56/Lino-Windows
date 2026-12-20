@@ -1,0 +1,37 @@
+name: Native WebView2 page time-zone display (optional)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  synthetic-native-time-display:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - name: Verify first inline script on synthetic top-level pages
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or -not [Environment]::UserInteractive) {
+            'UNSUPPORTED: requires a disposable interactive GitHub-hosted Windows session.' >> $env:GITHUB_STEP_SUMMARY
+            exit 78
+          }
+          ./scripts/ensure-webview2-ci.ps1
+          dotnet build -c Release tests/Lino.TimeDisplay.WindowsSmoke
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet run --no-build -c Release --project tests/Lino.TimeDisplay.WindowsSmoke
+          $result = $LASTEXITCODE
+          if ($result -eq 0) {
+            'PASS: native top-level first-script time-zone display, winter/summer offsets, fresh controller, invalid ID and reset.' >> $env:GITHUB_STEP_SUMMARY
+          } else {
+            'NOT VERIFIED: native page time-zone display canary did not complete.' >> $env:GITHUB_STEP_SUMMARY
+          }
+          exit $result
