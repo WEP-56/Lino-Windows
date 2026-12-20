@@ -126,6 +126,17 @@ public partial class MainWindow
         }
         if (grant is null)return (Denied(),null);
         bool HasGrant()=>ReferenceEquals(agentGrants.Find(claim),grant);
+        if(method=="tab.request_address_draft")
+        {
+            if(request.Count!=3 || !AgentContract.ReadId(request["space"],out var space) ||
+                !AgentContract.ReadAddressDraft(request["url"],out var address))
+                return (AgentContract.Error("INVALID_PARAMS","Provide only a full Space ID and a canonical HTTPS address."),null);
+            var complete=space==grant.SpaceId ? PrepareAgentAddressDraft(space,address,HasGrant) : null;
+            return complete is null
+                ? (AgentContract.Error("ADDRESS_DRAFT_UNAVAILABLE","Address draft unavailable in this window or Space."),null)
+                : (new JsonObject { ["ok"]=true,["status"]="confirmation_requested",
+                    ["text"]="Approval requested to show an address draft. No address was opened." },complete);
+        }
         if (method=="tab.request_blank")
         {
             if(request.Count!=2 || !AgentContract.ReadId(request["space"],out var space))
@@ -145,6 +156,47 @@ public partial class MainWindow
         }
         var allowed=ReadAgentSpaces().Where(space=>space.Id==grant.SpaceId.ToString()).ToArray();
         return (AgentContract.Query(request,allowed),null);
+    }
+
+    private static Action<bool>? PrepareAgentAddressDraft(Guid space,string address,Func<bool> hasGrant)
+    {
+        if(agentHost is not { } host || agentFocusPending ||
+            agentFocusFinishedAt is { } last && Environment.TickCount64-last<30_000)
+            return null;
+        var w=PublicAgentWindows().FirstOrDefault(window=>window.IsActive);
+        if(w is null || w.cursor.SpaceId!=space || w.ResolveAgentWorkspace()!=space) return null;
+        var workspace=w.settings.AgentWorkspaceId;
+        var selected=w.Space;
+        var active=w.Active;
+        var document=active is null ? null : w.ReadAgentTabDocument(active.Id);
+        bool Current()=>hasGrant() && ReferenceEquals(agentHost,host) && w.ready && w.IsActive && w.IsEnabled &&
+            !w.ExcludesPublicIntegrations && !w.fullscreen && !w.videoFullscreen && w.addressEditingTarget is null &&
+            w.settings.AgentEnabled && w.settings.AgentAddressDraftEnabled && w.settings.AgentWorkspaceId==workspace &&
+            w.cursor.SpaceId==space && w.ResolveAgentWorkspace()==space && ReferenceEquals(w.Space,selected) &&
+            ReferenceEquals(w.Active,active) && (active is null ? selected.Tabs.Count==0 :
+                document is not null && ReferenceEquals(w.ReadAgentTabDocument(active.Id),document));
+        bool BeforeDraft()=>w.launcher?.IsOpen!=true && Current();
+        if(!BeforeDraft())return null;
+
+        agentFocusPending=true;
+        return delivered=>{
+            try
+            {
+                if(!delivered || !BeforeDraft())return;
+                var question=L($"Show this proposed HTTPS address in Lino? Nothing will open unless you press Enter in the draft.\n\n{address}",
+                    $"在 Lino 中显示此 HTTPS 网址？只有你在草稿中按 Enter 后才会打开。\n\n{address}");
+                if(MessageBox.Show(w,question,L("Lino · Confirm address draft","Lino · 确认网址草稿"),
+                    MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes || !BeforeDraft())
+                    return;
+                long shown=Environment.TickCount64;
+                w.OpenLauncher(edit:false,addressDraft:address,draftCurrent:()=>Environment.TickCount64-shown<60_000 && Current());
+            }
+            finally
+            {
+                agentFocusPending=false;
+                if(delivered)agentFocusFinishedAt=Environment.TickCount64;
+            }
+        };
     }
 
     private static Action<bool>? PrepareAgentBlankTab(Guid space,Func<bool> hasGrant)

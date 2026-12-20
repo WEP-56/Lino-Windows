@@ -128,6 +128,13 @@ internal static partial class LibraryWindows
             var blank=new CheckBox { IsChecked=settings.AgentBlankTabEnabled, IsEnabled=settings.AgentEnabled };
             AutomationProperties.SetName(blank,L("Allow blank tab requests","允许请求打开空白标签页"));
             SwitchStyle(blank);
+            var draftExplanation=new StackPanel();
+            draftExplanation.Children.Add(Label(L("Allow address suggestions from Agent","允许 Agent 提议网址"),13,true));
+            draftExplanation.Children.Add(Label(L("Approval only displays an HTTPS address. You press Enter yourself to open it.",
+                "同意后只会显示 HTTPS 网址，须由你亲自按 Enter 才会打开。"),12,muted:true));
+            var draft=new CheckBox { IsChecked=settings.AgentAddressDraftEnabled, IsEnabled=settings.AgentEnabled };
+            AutomationProperties.SetName(draft,L("Allow address suggestions from Agent","允许 Agent 提议网址"));
+            SwitchStyle(draft);
             var bridgeStatus=Label("",12,muted:true);
             var connections=new StackPanel();
             void RefreshConnections()
@@ -162,11 +169,12 @@ internal static partial class LibraryWindows
             }
             toggle.Click+=(_,_)=>{
                 settings.AgentEnabled=toggle.IsChecked==true;
-                focus.IsEnabled=find.IsEnabled=close.IsEnabled=blank.IsEnabled=settings.AgentEnabled;
+                focus.IsEnabled=find.IsEnabled=close.IsEnabled=blank.IsEnabled=draft.IsEnabled=settings.AgentEnabled;
                 Save();
                 RefreshBridgeStatus();
                 RefreshConnections();
             };
+            draft.Click+=(_,_)=>{settings.AgentAddressDraftEnabled=draft.IsChecked==true;Save();};
             blank.Click+=(_,_)=>{settings.AgentBlankTabEnabled=blank.IsChecked==true;Save();};
             close.Click+=(_,_)=>{settings.AgentTabCloseEnabled=close.IsChecked==true;Save();};
             find.Click+=(_,_)=>{settings.AgentFindEnabled=find.IsChecked==true;Save();};
@@ -181,6 +189,7 @@ internal static partial class LibraryWindows
             p.Children.Add(SettingsCard(findExplanation,find,"Search"));
             p.Children.Add(SettingsCard(closeExplanation,close,"Close"));
             p.Children.Add(SettingsCard(blankExplanation,blank,"Add"));
+            p.Children.Add(SettingsCard(draftExplanation,draft,"Link"));
             Heading(p,L("Agent workspace","Agent 工作空间"));
             var currentChoice=new AgentWorkspaceChoice(null,L("Current normal Space","当前普通空间"));
             var workspaceChoices=new List<AgentWorkspaceChoice>{currentChoice};

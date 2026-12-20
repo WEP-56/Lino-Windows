@@ -73,6 +73,32 @@ internal static class AgentContract
         return true;
     }
 
+    internal const int MaxAddressDraft = 384;
+    internal static bool ReadAddressDraft(JsonNode? node,out string address)
+    {
+        address="";
+        string? text;
+        try
+        {
+            if(node is not JsonValue value || !value.TryGetValue<string>(out text))return false;
+        }
+        catch(InvalidOperationException){return false;}
+        if(text is null || text.Length>MaxAddressDraft || !text.StartsWith("https://",StringComparison.Ordinal) ||
+            text.Any(c=>c is < '!' or > '~' or '\\') ||
+            !Uri.TryCreate(text,UriKind.Absolute,out var uri) || uri.AbsoluteUri!=text ||
+            uri.UserInfo.Length!=0 || !uri.IsDefaultPort || uri.HostNameType!=UriHostNameType.Dns) return false;
+        // This is a display/input restriction, not a claim about actual DNS or network reachability.
+        int authorityEnd=text.IndexOf('/',8);
+        if(authorityEnd<0 || text.AsSpan(8,authorityEnd-8).Contains('@'))return false;
+        var labels=uri.IdnHost.Split('.');
+        if(labels.Length<2 || labels.Any(label=>label.Length==0 || label.StartsWith('-') ||
+            label.EndsWith('-') || !label.All(c=>char.IsAsciiLetterOrDigit(c) || c=='-')) ||
+            labels[^1] is "localhost" or "local" or "localdomain" or "lan" or "home" or "internal" or "intranet" or "arpa" or "onion" ||
+            labels[0]=="localhost") return false;
+        address=text;
+        return true;
+    }
+
     internal static bool ReadId(JsonNode? node, out Guid id)
     {
         id = Guid.Empty;

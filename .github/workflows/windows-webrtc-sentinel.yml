@@ -1,0 +1,27 @@
+name: Native WebRTC owned STUN sentinel (diagnostic only)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  owned-stun:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - name: Compare default and Chromium diagnostic switch
+        shell: pwsh
+        run: |
+          ./scripts/ensure-webview2-ci.ps1
+          dotnet build -c Release tests/Lino.WebRtcSentinel.WindowsSmoke
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet run --no-build -c Release --project tests/Lino.WebRtcSentinel.WindowsSmoke
+          $result = $LASTEXITCODE
+          if ($result -eq 78) { 'UNSUPPORTED: no reliable synthetic control; no conclusion.' >> $env:GITHUB_STEP_SUMMARY }
+          elseif ($result -eq 0) { 'PASS: only the owned loopback UDP sentinel comparison. This is not a product protection or a guarantee of other egress behavior.' >> $env:GITHUB_STEP_SUMMARY }
+          exit $result

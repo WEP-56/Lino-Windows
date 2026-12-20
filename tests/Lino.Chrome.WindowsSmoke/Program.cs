@@ -68,7 +68,7 @@ static partial class Program
                 window.Closed += (_,_) => closed = true;
                 window.Show();
                 if (args.Length==0) await Run(window).WaitAsync(TimeSpan.FromSeconds(30));
-                else if(agentFind)await RunAgentFind(window,args.ElementAtOrDefault(1)).WaitAsync(TimeSpan.FromSeconds(175));
+                else if(agentFind)await RunAgentFind(window,args.ElementAtOrDefault(1)).WaitAsync(TimeSpan.FromSeconds(210));
                 else if(args[0]=="--find-in-page")await RunFind(window).WaitAsync(TimeSpan.FromSeconds(35));
                 else await RunContentFullscreen(window).WaitAsync(TimeSpan.FromMinutes(5));
             }

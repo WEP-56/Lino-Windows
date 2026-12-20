@@ -80,7 +80,7 @@ int calls = 0;
 Task<JsonObject> Call(JsonObject req) { calls++; return Task.FromResult(AgentContract.Query(req, spaces)); }
 Task<JsonObject?> Rpc(string json) => Mcp.Handle(JsonNode.Parse(json), Call);
 Check(await Rpc("""{"jsonrpc":"2.0","method":"notifications/initialized"}""") == null, "notification");
-Check((await Rpc("""{"jsonrpc":"2.0","id":"abc","method":"tools/list"}"""))!["result"]!["tools"]!.AsArray().Count == 8, "advertised tools including explicit connect and disconnect");
+Check((await Rpc("""{"jsonrpc":"2.0","id":"abc","method":"tools/list"}"""))!["result"]!["tools"]!.AsArray().Count == 9, "advertised tools including explicit connect and disconnect");
 Check((await Rpc("""{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"lino_tab","arguments":{"action":"list","space":"s1"}}}"""))!["result"]!["content"]![0]!["text"]?.ToString().Contains("sub.example") == true, "MCP reads actual scope");
 Check((await Rpc("""{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"lino_tab","arguments":{"action":"open"}}}"""))!["error"] != null && calls == 1,"read-only method boundary");
 var focusArgs = new JsonObject {
@@ -165,6 +165,22 @@ blankArgs["url"]="https://not-used.test/";
 forwarded=null;
 Check((await FocusRpc(blankArgs,"lino_request_blank_tab"))!["error"]!=null && forwarded is null,
     "blank MCP request rejects URLs without reaching the browser");
+string[] validDrafts=["https://example.invalid/","https://example.invalid/test?q=one#section","https://xn--bcher-kva.example/"];
+foreach(var address in validDrafts)
+    Check(AgentContract.ReadAddressDraft(JsonValue.Create(address),out var canonical) && canonical==address,"canonical HTTPS draft preserves the whole address");
+string[] invalidDrafts=["http://example.invalid/","https://127.0.0.1/","https://192.168.0.1/","https://[::1]/",
+    "https://localhost/","https://host.local/","https://host.home.arpa/","https://localhost.example/",
+    "https://account:secret@example.invalid/","https://@example.invalid/","https://example.invalid:444/",
+    "https://example.invalid/../test","https://example.invalid/a\\b","javascript:void(0)","https://exam ple.invalid/"];
+foreach(var address in invalidDrafts)
+    Check(!AgentContract.ReadAddressDraft(JsonValue.Create(address),out _),"draft denies an invalid, privileged, or local address");
+var addressArgs=new JsonObject { ["space"]=focusArgs["space"]!.DeepClone(),["url"]=validDrafts[0] };
+await FocusRpc(addressArgs,"lino_request_address_draft");
+Check((string?)forwarded?["method"]=="tab.request_address_draft" && (string?)forwarded?["url"]==validDrafts[0],
+    "MCP forwards the draft proposal, not a navigation action");
+forwarded=null; addressArgs["url"]=invalidDrafts[1];
+Check((await FocusRpc(addressArgs,"lino_request_address_draft"))!["error"]!=null && forwarded is null,
+    "MCP rejects a local URL before reaching the browser");
 using var ms = new MemoryStream();
 await AgentContract.WriteAsync(ms,list,AgentContract.ReplyLimit,default); ms.Position=0;
 Check(JsonNode.DeepEquals(list,await AgentContract.ReadAsync(ms,AgentContract.ReplyLimit,default)),"frame round trip");

@@ -6,7 +6,10 @@ using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Text;
 using System.Text.Json.Nodes;
+using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
 using System.Windows.Interop;
 using Lino.Core;
 using Lino.Windows;
@@ -171,6 +174,7 @@ static partial class Program
             "the next document is ready for the revocation check");
         await CheckClose();
         await CheckBlank();
+        await CheckAddressDraft();
         lastRequest.SetValue(null,null);
         await Prompt(dialog=>{
             Check((bool)typeof(MainWindow).GetMethod("RevokeAgentConnection",FixtureInstance)!.Invoke(window,[firstId])!,
@@ -192,6 +196,75 @@ static partial class Program
             return Task.CompletedTask;
         });
         Check(!bar.IsVisible && input.Text=="","Yes cannot apply a previously requested action after switching local access off");
+
+        async Task CheckAddressDraft()
+        {
+            const string proposed="https://example.invalid/review?fixture=1";
+            var normalSpace=session.Spaces.Single(s=>s.Id.ToString()==space);
+            var original=normalSpace.Tabs.ToArray();
+            var popup=typeof(MainWindow).GetField("launcher",FixtureInstance)!;
+            bool IsDraftShown()=>popup.GetValue(window) is Popup { IsOpen:true };
+            bool Unchanged()=>normalSpace.Tabs.SequenceEqual(original);
+            Task<JsonObject> Draft(Guid? credential=null,string? workspace=null,string url=proposed) =>
+                RequestFixtureAgent(new JsonObject { ["method"]="tab.request_address_draft",["space"]=workspace ?? space,["url"]=url },credential ?? claim);
+
+            void Denied(JsonObject result,string code,string reason) =>
+                Check((string?)result["code"]==code && Unchanged() && !IsDraftShown() && OwnPrompt(owner)==0,reason);
+            Denied(await Draft(),"ADDRESS_DRAFT_UNAVAILABLE","address drafts are off independently by default");
+            settings.AgentAddressDraftEnabled=true;
+            Denied(await Draft(workspace:mutedSpace.Id.ToString()),"ADDRESS_DRAFT_UNAVAILABLE","cannot draft an address in another Space");
+            Denied(await Draft(url:server.Origin+"/never-open"),"INVALID_PARAMS","production drafts reject HTTP even for the owned server");
+
+            async Task DraftPrompt(Func<nint,Task> answer,Guid? credential=null)
+            {
+                lastRequest.SetValue(null,null);
+                await Prompt(answer,async ()=>{
+                    var result=await Draft(credential);
+                    Check(!result.ToJsonString().Contains(proposed,StringComparison.Ordinal),"draft address is not echoed to Agent");
+                    return result;
+                });
+            }
+            await DraftPrompt(dialog=>{
+                Check((SendMessage(dialog,0x400,0,0).ToInt64() & 0xffff)==7,"draft approval defaults to No");
+                Answer(dialog,7);
+                return Task.CompletedTask;
+            });
+            Check(Unchanged() && !IsDraftShown(),"No does not create an address draft");
+            await DraftPrompt(async dialog=>{
+                surface.Navigate(server.Origin+"/next");
+                await Until(()=>loaded is { IsLoading:false, Error:null, Title:"Fullscreen fixture next tab" } && loaded.TabId==tab,
+                    "address draft proposal became stale after navigation");
+                Answer(dialog,6);
+            });
+            Check(Unchanged() && !IsDraftShown(),"affirming a stale draft proposal does not show an address");
+
+            var singleUse=Guid.NewGuid();
+            await Connect(singleUse,accept:true);
+            int requests=server.DocumentRequests;
+            await DraftPrompt(dialog=>{Answer(dialog,6);return Task.CompletedTask;},singleUse);
+            await Until(IsDraftShown,"Yes places the address in the native launcher");
+            var panel=typeof(MainWindow).GetField("modalLauncher",FixtureInstance)!.GetValue(window)!;
+            var editor=(TextBox)panel.GetType().GetProperty("Editor")!.GetValue(panel)!;
+            var suggestions=(ScrollViewer)panel.GetType().GetProperty("ResultScroll")!.GetValue(panel)!;
+            Check(editor.Text==proposed && editor.IsReadOnly && !suggestions.IsVisible,
+                "the full canonical address is a read-only draft without suggestions");
+            await Task.Delay(200);
+            Check(Unchanged() && server.DocumentRequests==requests &&
+                loaded?.Title=="Fullscreen fixture next tab","Yes did not navigate, add tabs, or request the fixture");
+            var revoke=await RequestFixtureAgent(new JsonObject { ["method"]="session.revoke" },singleUse);
+            Check((bool?)revoke["ok"]==true,"client revoked its visible draft");
+            await Until(()=>!IsDraftShown() && editor.Text.Length==0,"revocation clears the pending address");
+            Denied(await Draft(singleUse),"SESSION_REQUIRED","revoked client cannot propose another address");
+
+            await DraftPrompt(dialog=>{Answer(dialog,6);return Task.CompletedTask;});
+            await Until(IsDraftShown,"a fresh approved address draft is visible");
+            panel=typeof(MainWindow).GetField("modalLauncher",FixtureInstance)!.GetValue(window)!;
+            editor=(TextBox)panel.GetType().GetProperty("Editor")!.GetValue(panel)!;
+            var source=PresentationSource.FromVisual(editor) ?? throw new InvalidOperationException("Draft has no native input source.");
+            editor.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,source,0,Key.Escape) { RoutedEvent=Keyboard.PreviewKeyDownEvent });
+            await Until(()=>!IsDraftShown() && editor.Text.Length==0,"Esc clears the draft without opening it");
+            Check(Unchanged() && server.DocumentRequests==requests,"draft dismissal did not change navigation or send requests");
+        }
 
         async Task CheckBlank()
         {
@@ -484,7 +557,8 @@ static partial class Program
         return title.ToString() is "Lino · Confirm find in page" or "Lino · 确认页内查找" or
                         "Lino · Approve local connection" or "Lino · 批准本机连接" or
                         "Lino · Confirm tab close" or "Lino · 确认关闭标签页" or
-            "Lino · Confirm blank tab" or "Lino · 确认打开空白标签页" ? dialog : 0;
+                        "Lino · Confirm blank tab" or "Lino · 确认打开空白标签页" or
+            "Lino · Confirm address draft" or "Lino · 确认网址草稿" ? dialog : 0;
     }
 
     [DllImport("kernel32.dll",EntryPoint="WaitNamedPipeW",CharSet=CharSet.Unicode,SetLastError=true)]

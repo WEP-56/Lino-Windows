@@ -67,6 +67,7 @@ public sealed class BrowserSettings
     public bool AgentFindEnabled { get; set; }
     public bool AgentTabCloseEnabled { get; set; }
     public bool AgentBlankTabEnabled { get; set; }
+    public bool AgentAddressDraftEnabled { get; set; }
     // Retain the serialized preference name for existing settings files.
     public bool AutoPictureInPicture { get; set; } = true;
     public bool RestoreSession { get; set; } = true;

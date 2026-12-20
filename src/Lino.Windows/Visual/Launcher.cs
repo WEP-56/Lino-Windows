@@ -31,12 +31,13 @@ public partial class MainWindow
     }
 
     private void OpenLauncher()=>OpenLauncher(false);
-    private void OpenLauncher(bool edit)
+    private void OpenLauncher(bool edit,string? addressDraft=null,Func<bool>? draftCurrent=null)
     {
         if(launcher?.IsOpen==true){modalLauncher?.Editor.Focus();return;}
         CloseFloatingAddress();CloseFloatingRail();
         EndAddressEdit();
-        if(Active is not {} tab)
+        var tab=Active;
+        if(tab is null && draftCurrent is null)
         {
             // Home owns a persistent editor, rather than a button that spawns
             // or replaces that editor in a modal. No overlay is needed.
@@ -44,7 +45,8 @@ public partial class MainWindow
             return;
         }
 
-        var panel=CreateLauncher(false,edit?(Space.Id,tab.Id):null,edit?LocalDetails(tab).Url:"");
+        var panel=CreateLauncher(false,edit && tab is not null ? (Space.Id,tab.Id) : null,
+            addressDraft ?? (edit && tab is not null ? LocalDetails(tab).Url : ""),draftCurrent);
         var root=new Grid{Background=new SolidColorBrush(Color.FromArgb(77,0,0,0))};
         panel.Card.HorizontalAlignment=HorizontalAlignment.Center;
         panel.Card.VerticalAlignment=VerticalAlignment.Top;
@@ -52,11 +54,29 @@ public partial class MainWindow
         root.MouseLeftButtonDown+=(_,e)=>{if(e.OriginalSource==root){CloseModalLauncher();e.Handled=true;}};
         var pop=new Popup{PlacementTarget=Viewport,Placement=PlacementMode.Relative,AllowsTransparency=true,
             StaysOpen=false,Child=root,PopupAnimation=PopupAnimation.None};
+        DispatcherTimer? draftWatch=null;
+        EventHandler? dismissDraft=null;
+        if(draftCurrent is not null)
+        {
+            dismissDraft=(_,_)=>pop.IsOpen=false;
+            Deactivated+=dismissDraft;
+            draftWatch=new DispatcherTimer(DispatcherPriority.Input){Interval=TimeSpan.FromMilliseconds(250)};
+            draftWatch.Tick+=(_,_)=>{if(!draftCurrent())pop.IsOpen=false;};
+            panel.Editor.LostKeyboardFocus+=(_,_)=>Dispatcher.BeginInvoke(DispatcherPriority.Input,new Action(()=>{
+                if(!panel.Editor.IsKeyboardFocusWithin)pop.IsOpen=false;
+            }));
+        }
         pop.Closed+=(_,_)=>{
+            if(draftWatch is not null)
+            {
+                draftWatch.Stop();
+                Deactivated-=dismissDraft;
+                panel.Reset();
+            }
             if(launcher!=pop)return;
             launcher=null;modalLayer=null;modalLauncher=null;
             Dispatcher.BeginInvoke(DispatcherPriority.Input,new Action(()=>{
-                if(ready&&IsActive&&launcher==null&&Active?.Id==tab.Id&&!IsKeyboardFocusWithin)
+                if(ready&&IsActive&&launcher==null&&Active?.Id==tab?.Id&&!IsKeyboardFocusWithin)
                     Surface.FocusSelectedPage();
             }));
         };
@@ -68,10 +88,11 @@ public partial class MainWindow
         launcher=pop;modalLayer=root;modalLauncher=panel;
         UpdatePopupPosition();
         pop.IsOpen=true;
+        if(pop.IsOpen)draftWatch?.Start();
         AnimateLauncher(panel.Card);
     }
 
-    private LauncherView CreateLauncher(bool embedded,(Guid Space,Guid Tab)? editTarget,string initial)
+    private LauncherView CreateLauncher(bool embedded,(Guid Space,Guid Tab)? editTarget,string initial,Func<bool>? draftCurrent=null)
     {
         string placeholder=L("Search the web or enter a URL…","搜索网页或输入网址…");
         string? engine=null,matchedText=null;
@@ -82,7 +103,7 @@ public partial class MainWindow
         // focus, selection and caret). Leading content is noninteractive ink
         // drawn inside that same field, never a separately boxed control.
         const double searchInset=36, engineInset=120;
-        var input=new TextBox{Text=initial,FontSize=14,
+        var input=new TextBox{Text=initial,FontSize=14,IsReadOnly=draftCurrent is not null,
             MinHeight=40,Padding=new Thickness(searchInset,5,12,5),VerticalContentAlignment=VerticalAlignment.Center};
         input.SetResourceReference(ForegroundProperty,"LinoTextPrimary");
         input.SetResourceReference(BackgroundProperty,"LinoSurfaceCard");
@@ -107,6 +128,13 @@ public partial class MainWindow
         scroll.SetResourceReference(BorderBrushProperty,"LinoCardStroke");
         scroll.BorderThickness=new Thickness(1);
         var stack=new StackPanel();stack.Children.Add(field);stack.Children.Add(scroll);
+        if(draftCurrent is not null)
+        {
+            var note=Label(L("Agent address draft. Enter to open yourself, Esc to dismiss.",
+                "Agent 网址草稿。亲自按 Enter 打开，按 Esc 取消。"),12,"LinoTextSecondary");
+            note.Margin=new Thickness(searchInset,6,0,2);
+            stack.Children.Add(note);
+        }
         var card=Rounded(stack,"LinoSurfaceRaised",8);
         card.SetResourceReference(Border.CornerRadiusProperty,"LinoRadiusCard");
         if(embedded)
@@ -144,7 +172,7 @@ public partial class MainWindow
             double leading=engine==null?searchInset:engineInset;
             input.Padding=new Thickness(leading,5,12,5);
             guide.Margin=new Thickness(leading+1,0,12,0);
-            AutomationProperties.SetName(input,engine==null?placeholder:L("Search on ","搜索 ")+engine);
+            AutomationProperties.SetName(input,draftCurrent is not null ? L("Agent address draft","Agent 网址草稿") : engine==null?placeholder:L("Search on ","搜索 ")+engine);
         }
         void Navigate(string url)
         {
@@ -156,7 +184,7 @@ public partial class MainWindow
         void Refresh()
         {
             UpdateField();
-            if(resetting)return;
+            if(resetting || draftCurrent is not null)return;
             bool wasVisible=scroll.Visibility==Visibility.Visible;
             suggestions.Clear();resultList.Children.Clear();selection=0;
             if((embedded&&!input.IsKeyboardFocusWithin)||!ready){scroll.Visibility=Visibility.Collapsed;return;}
@@ -207,6 +235,19 @@ public partial class MainWindow
             {
                 if(embedded)CollapseHomeLauncher(moveFocus:true);else CloseModalLauncher();
                 e.Handled=true;return;
+            }
+            if(draftCurrent is not null)
+            {
+                if(e.Key==Key.Enter)
+                {
+                    e.Handled=true;
+                    if(!e.IsRepeat && Keyboard.Modifiers==ModifierKeys.None && draftCurrent())
+                    {
+                        CloseModalLauncher();
+                        OpenUrl(initial);
+                    }
+                }
+                return;
             }
             if(e.Key==Key.Tab&&Keyboard.Modifiers==ModifierKeys.None&&engine==null&&AddressBar.FindEngineAlias(settings,input.Text) is {} provider)
             {
