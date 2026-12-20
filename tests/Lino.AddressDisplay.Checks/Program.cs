@@ -38,4 +38,18 @@ Check(128+floating.Left==floating.Right,"floating toolbar balances navigation wi
 Check(AddressCapsuleLayout.Insets(360,128,40,158)==(6,6),"compact row gives the field all available space");
 var medium=AddressCapsuleLayout.Insets(414,128,40,158);
 Check(414-128-40-medium.Left-medium.Right==210,"partial centering preserves usable editing width");
+Check(NavigationFailureText.Format("HostNameNotResolved",false).Contains("address could not be found") &&
+    NavigationFailureText.Format("HostNameNotResolved",false).EndsWith("WebView2 error code: HostNameNotResolved"),
+    "network error explains the cause and retains the engine status");
+Check(NavigationFailureText.Format("Timeout",true).StartsWith("等待网站响应超时") &&
+    NavigationFailureText.Format("Timeout",true).EndsWith("WebView2 错误代码：Timeout"),
+    "Chinese navigation error retains the same engine status");
+Check(NavigationFailureText.Format("CertificateExpired",false).Contains("secure connection stopped") &&
+    NavigationFailureText.Format("CertificateExpired",false).EndsWith("CertificateExpired"),
+    "certificate errors explain the stopped connection without an override");
+Check(NavigationFailureText.Format("ValidProxyAuthenticationRequired",true).StartsWith("此代理需要身份验证"),
+    "proxy authentication is distinguished from website authentication");
+const string routingDetail="Lino cannot start an isolated tab.";
+Check(NavigationFailureText.Format(routingDetail,true)==routingDetail,
+    "pre-existing non-navigation diagnostics are not lost");
 Console.WriteLine($"{passed} address presentation checks passed.");

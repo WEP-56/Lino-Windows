@@ -5,6 +5,7 @@ using System.Windows.Automation;
 using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
 using System.Windows.Controls;
+using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
@@ -378,7 +379,11 @@ static partial class Program
         Check(Hit(source.Handle,Center(nativeButtons[2]))==1 &&
               nativeButtons.All(button=>!Overlaps(copy,button) && !Overlaps(display,button)),
             "visible address and window control groups do not overlap, even with the compact-layout fallback");
-        static string CurrentText(Button button)=>((Panel)button.Content).Children.OfType<TextBlock>().Single().Text;
+        static string CurrentText(Button button)
+        {
+            var label=((Panel)button.Content).Children.OfType<TextBlock>().Single();
+            return new TextRange(label.ContentStart,label.ContentEnd).Text;
+        }
         Check(CurrentText(display)==b.Url,"the default toolbar presents the whole URL");
         Check(copy.IsVisible&&new ButtonAutomationPeer(copy).GetPattern(PatternInterface.Invoke) is IInvokeProvider,
             "toolbar renders an accessible copy button next to its address");
@@ -415,8 +420,9 @@ static partial class Program
         await Until(()=>w.WindowState==WindowState.Normal,"restore after the toolbar drag-band probe");
         w.UpdateLayout();
         Call("ToggleFullAddress");w.UpdateLayout();
-        Check(!settings.ShowFullAddress&&CurrentText(display)=="example.invalid / Fixture address B",
-            "the real menu action switches the live toolbar to host and title");
+        var compactText=CurrentText(display);
+        Check(!settings.ShowFullAddress&&compactText=="example.invalid / Fixture address B",
+            $"the real menu action switches the live toolbar to host and title (full={settings.ShowFullAddress}, text={compactText})");
         Check(AutomationProperties.GetHelpText(display)==b.Url,"compact presentation retains the exact URL for inspection");
         Call("EditAddress");
         Check(editor.Text==b.Url&&!copy.IsVisible,"Ctrl+L path still edits the full address and hides the read-only copy button");

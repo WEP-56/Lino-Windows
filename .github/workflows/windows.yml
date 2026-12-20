@@ -21,10 +21,10 @@ jobs:
       - uses: actions/setup-dotnet@v5
         with:
           global-json-file: global.json
-      - name: Agent, proxy and Launcher checks
+      - name: Agent, proxy, launcher and address checks
         shell: pwsh
         run: |
-          foreach ($suite in 'Agent.Checks', 'Privacy.Checks', 'Launcher.Checks') {
+          foreach ($suite in 'Agent.Checks', 'Privacy.Checks', 'Launcher.Checks', 'AddressDisplay.Checks') {
             dotnet run -c Release --project "tests/Lino.$suite"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }

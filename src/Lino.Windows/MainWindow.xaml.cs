@@ -468,7 +468,7 @@ public partial class MainWindow : Window
                     if(ready&&Active==tab&&videoFullscreen&&pages.GetValueOrDefault(state.TabId)?.Error==state.Error)
                         SetFrameFullscreen(false,contentOwned:true);
                 });
-                Surface.Visibility=Visibility.Collapsed;ErrorText.Text=state.Error;ErrorBox.Visibility=Visibility.Visible;
+                Surface.Visibility=Visibility.Collapsed;ErrorText.Text=NavigationFailureText.Format(state.Error,Chinese);ErrorBox.Visibility=Visibility.Visible;
             }
             else {ErrorBox.Visibility=Visibility.Collapsed;Surface.Visibility=Visibility.Visible;}
         }

@@ -8,5 +8,6 @@
   <ItemGroup>
     <ProjectReference Include="../../src/Lino.Core/Lino.Core.csproj"/>
     <Compile Include="../../src/Lino.Windows/Visual/AddressPresentation.cs" Link="AddressPresentation.cs"/>
+    <Compile Include="../../src/Lino.Windows/Visual/NavigationFailureText.cs" Link="NavigationFailureText.cs"/>
   </ItemGroup>
 </Project>
