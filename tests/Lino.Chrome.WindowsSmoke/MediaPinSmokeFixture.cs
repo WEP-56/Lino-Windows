@@ -86,8 +86,11 @@ internal static class MediaPinSmokeFixture
             Call("RefreshMedia");
             if((string?)sourceField.GetValue(owner)!="other" || popup.Topmost || IsNativeTopmost(popup))
                 throw new Exception("A finished pinned session did not release foreground pin.");
-            Call("CloseFloatingMedia");
-            if(popupField.GetValue(owner)!=null || popup.IsVisible)throw new Exception("Docking leaked the floating window.");
+            // Use the real window-close path. The internal teardown helper
+            // deliberately does not restore the dock during shutdown.
+            popup.Close();
+            owner.UpdateLayout();
+            if(popupField.GetValue(owner)!=null || popup.IsVisible)throw new Exception("Closing leaked the floating window.");
             Console.WriteLine("PASS floating player opt-in pin, native topmost state, source ownership, and cleanup");
             var settings=(BrowserSettings)typeof(MainWindow).GetField("settings",Instance)!.GetValue(owner)!;
             var dock=(ContentControl)owner.FindName("MediaDock");

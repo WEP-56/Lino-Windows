@@ -254,6 +254,8 @@ static partial class Program
             "fullscreen exit restores previous maximized state and caption");
         Check(Near(VisibleBounds(hwnd),Monitor(hwnd).Work,tolerance),
             "fullscreen exit restores monitor work-area bounds");
+        if (OperatingSystem.IsWindowsVersionAtLeast(10,0,22000))
+            Check(Hit(hwnd,Center(maximize))==9,"fullscreen exit preserves the native maximize hit target");
 
         Sys(hwnd,0xF120);
         await Until(() => window.WindowState == WindowState.Normal, "native restore returns to normal");
@@ -264,6 +266,8 @@ static partial class Program
         KeyDown(window,source,Key.F11);
         await Until(() => caption.IsVisible && window.WindowState == WindowState.Normal,
             "F11 preserves normal state across round trip");
+        if (OperatingSystem.IsWindowsVersionAtLeast(10,0,22000))
+            Check(Hit(hwnd,Center(maximize))==9,"normal fullscreen round trip preserves the native maximize hit target");
 
         bool closed = false;
         window.Closed += (_,_) => closed = true;
