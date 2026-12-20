@@ -111,6 +111,127 @@ public partial class MainWindow
             focusProxy:true,applyFixedRoute:TryApplyFixedSpaceRouteAsync)) ProfileChanged();
     }
 
+    // Do not expose restart reservation or recovery until the normal managed
+    // engine can safely resume the existing Space after restart.
+    private static readonly bool ManagedNormalSpaceMenuEnabled=false;
+    private bool managedIntentConfirmationOpen;
+
+    private bool CanChangeManagedSpaceIntent(SpaceState space) =>
+        ManagedNormalSpaceMenuEnabled && ready && !privateMode &&
+        OperatingSystem.IsWindows() && RuntimeInformation.ProcessArchitecture==Architecture.X64 &&
+        ReferenceEquals(Space,space) && Application.Current.Windows.OfType<MainWindow>().Count()==1 &&
+        !fullscreen && !videoFullscreen && !Surface.HasLiveDownload &&
+        !profile.HasPendingNativeSpaceWork(space.Id) && !Surface.HasPendingNativeWork(space.Id.ToString());
+
+    private SavedProxyProfile? CurrentReservableManagedRoute(SpaceState space)
+    {
+        if (ManagedSpaceIntent.ReservesOrdinaryRenderer(space.Preferences) ||
+            space.Preferences.ContainsKey(ProxyEndpoint.Preference) ||
+            !space.Preferences.TryGetValue(SavedProxyProfiles.Preference,out var binding) ||
+            !Guid.TryParse(binding,out var id)) return null;
+        var route=ManagedRecoveryRoutes().SingleOrDefault(candidate=>candidate.Id==id);
+        return route?.Endpoint.StartsWith("http://",StringComparison.Ordinal)==true ? route : null;
+    }
+
+    private SavedProxyProfile[] ManagedRecoveryRoutes() => settings.SavedProxies
+        .GroupBy(route=>route.Id).Where(group=>group.Count()==1).Select(group=>group.Single())
+        .Where(route=>
+        {
+            try {return SavedProxyProfiles.Create(route.Name,route.Endpoint,[],route.Id)==route;}
+            catch (Exception ex) when (ex is ArgumentException or FormatException) {return false;}
+        }).ToArray();
+
+    private void BindManagedSpaceRecovery()
+    {
+        ManagedSpaceRecoveryLabel.Text=L("Choose an existing saved proxy for ordinary browsing after restart.",
+            "请选择一个已保存的代理。重启后将用它进行普通浏览。");
+        System.Windows.Automation.AutomationProperties.SetName(ManagedSpaceRecoveryRoute,ManagedSpaceRecoveryLabel.Text);
+        DisableManagedSpaceButton.Content=L("Disable managed proxy and quit…","停用托管代理并退出…");
+        ManagedSpaceRecoveryRoute.SelectionChanged+=(_,_)=>DisableManagedSpaceButton.IsEnabled=
+            ManagedSpaceRecoveryRoute.SelectedItem is ManagedRouteChoice;
+        DisableManagedSpaceButton.Click+=(_,_)=>DisableCurrentManagedSpace();
+    }
+
+    private sealed record ManagedRouteChoice(SavedProxyProfile Route)
+    {
+        public string Label => $"{Route.Name} · {Route.Endpoint}";
+    }
+
+    private void ShowManagedSpaceRecovery()
+    {
+        RetryButton.Visibility=Visibility.Collapsed;
+        ManagedSpaceRecovery.Visibility=Visibility.Visible;
+        ErrorTitle.Text=L("Managed proxy is paused","托管代理已暂停");
+        var routes=ManagedRecoveryRoutes().Select(route=>new ManagedRouteChoice(route)).ToArray();
+        ManagedSpaceRecoveryRoute.DisplayMemberPath=nameof(ManagedRouteChoice.Label);
+        ManagedSpaceRecoveryRoute.ItemsSource=routes;
+        ManagedSpaceRecoveryRoute.SelectedIndex=-1;
+        if (routes.Length==0) ErrorText.Text=L("Ordinary browsing is blocked. Add a fixed saved proxy in Settings to recover this Space.",
+            "普通浏览已停用。请先在设置中添加固定代理，再恢复此空间。");
+    }
+
+    private void ReserveCurrentManagedSpace()
+    {
+        var space=Space;
+        if (!CanChangeManagedSpaceIntent(space) || CurrentReservableManagedRoute(space) is not { } route) return;
+        ConfirmManagedIntentAndQuit(space,route,disable:false,capturedIntent:null);
+    }
+
+    private void DisableCurrentManagedSpace()
+    {
+        var space=Space;
+        if (!CanChangeManagedSpaceIntent(space) ||
+            !space.Preferences.TryGetValue(ManagedSpaceIntent.Preference,out var capturedIntent) ||
+            ManagedSpaceRecoveryRoute.SelectedItem is not ManagedRouteChoice choice) return;
+        ConfirmManagedIntentAndQuit(space,choice.Route,disable:true,capturedIntent:capturedIntent);
+    }
+
+    private void ConfirmManagedIntentAndQuit(SpaceState space,SavedProxyProfile route,bool disable,string? capturedIntent)
+    {
+        if (managedIntentConfirmationOpen) return;
+        bool InputsAreCurrent()=>CanChangeManagedSpaceIntent(space) && (disable
+            ? space.Preferences.TryGetValue(ManagedSpaceIntent.Preference,out var intent) && intent==capturedIntent &&
+              ManagedRecoveryRoutes().Contains(route)
+            : CurrentReservableManagedRoute(space)==route);
+        if (!InputsAreCurrent()) return;
+        managedIntentConfirmationOpen=true;
+        try
+        {
+            var caption=disable ? L("Disable managed proxy and quit","停用托管代理并退出") : L("Reserve managed proxy and quit","预留托管代理并退出");
+            var detail=disable
+                ? L($"After restarting, {space.Name} will use {route.Name} ({route.Endpoint}) for ordinary browsing. Disable the managed reservation and quit?",
+                    $"重启后，{space.Name} 将通过 {route.Name}（{route.Endpoint}）进行普通浏览。要停用托管预留并退出吗？")
+                : L($"After restarting, {space.Name} will stay blocked until its managed proxy is started. Reserve {route.Name} ({route.Endpoint}) and quit?",
+                    $"重启后，{space.Name} 在启动托管代理前将无法浏览。要预留 {route.Name}（{route.Endpoint}）并退出吗？");
+            if (MessageBox.Show(this,detail,caption,MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes)
+                return;
+            if (!InputsAreCurrent() || !profile.SaveManagedIntentForRestart(space.Id,route,disable,capturedIntent))
+            {
+                ShowFailure();
+                return;
+            }
+        }
+        catch (BrowserStateConflictException)
+        {
+            profile.ReportConflict();
+            return;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or FormatException or SqliteException)
+        {
+            ShowFailure();
+            return;
+        }
+        finally {managedIntentConfirmationOpen=false;}
+        Application.Current.Shutdown();
+
+        void ShowFailure()
+        {
+            if (!ready) return;
+            MessageBox.Show(this,L("The route or Space could not be verified. The current managed reservation is unchanged.",
+                "无法验证代理或空间。当前托管预留保持不变。"),"Lino",MessageBoxButton.OK,MessageBoxImage.Warning);
+        }
+    }
+
     internal bool SaveNamedProxies(IReadOnlyList<SavedProxyProfile> proxies)
     {
         var old = settings.SavedProxies;

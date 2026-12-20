@@ -113,6 +113,18 @@ internal sealed class BrowserProfile : IDisposable
         try{Store.SaveSession(Session);}
         catch(BrowserStateConflictException){ReportConflict();}
     }
+    internal bool SaveManagedIntentForRestart(Guid spaceId,SavedProxyProfile route,bool disable,string? capturedIntent)
+    {
+        Flush();
+        if (disposed || stale) return false;
+        if (disable) Store.DisableManagedSpaceOnRestart(Session,Settings,spaceId,capturedIntent,route);
+        else Store.ReserveManagedSpaceOnRestart(Session,Settings,spaceId,route);
+        // The normal close/OnExit flush must not attempt to rewrite the new
+        // durable revision from the intentionally unchanged live snapshot.
+        stale=true;
+        return true;
+    }
+
     internal bool SaveSettings(){
         if(disposed||stale)return false;
         try{Store.SaveSettings(Settings);return true;}

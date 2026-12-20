@@ -248,6 +248,7 @@ public partial class MainWindow : Window
         AttachHomeLauncher();
         ErrorTitle.Text=L("This page couldn’t be opened","无法打开此网页");
         RetryButton.Content=L("Try again","重试"); RetryButton.Click+=(_,_)=> { ErrorBox.Visibility=Visibility.Collapsed; _=ShowActive(retry:true); };
+        BindManagedSpaceRecovery();
     }
 
     private Button MenuButton()
@@ -301,6 +302,8 @@ public partial class MainWindow : Window
             if(!privateMode)
             {
                 Item("Globe",L("Proxy for this Space…","此空间的代理…"),OpenSpaceProxy);
+                if(CanChangeManagedSpaceIntent(Space) && CurrentReservableManagedRoute(Space) is not null)
+                    Item("Globe",L("Reserve managed proxy and quit…","预留托管代理并退出…"),ReserveCurrentManagedSpace);
                 Item("Settings",L("Settings","设置"),OpenSettings,"Ctrl+Comma");
             }
             menu.IsOpen=true;
@@ -480,7 +483,14 @@ public partial class MainWindow : Window
             ErrorText.Text=L("This Space is reserved for a managed proxy. Ordinary browsing is blocked.",
                 "该空间已为托管代理保留，不能使用普通浏览。");
             ErrorBox.Visibility=Visibility.Visible;
+            if(ManagedNormalSpaceMenuEnabled) ShowManagedSpaceRecovery();
             return;
+        }
+        if(ManagedSpaceRecovery.Visibility==Visibility.Visible)
+        {
+            ManagedSpaceRecovery.Visibility=Visibility.Collapsed;
+            RetryButton.Visibility=Visibility.Visible;
+            ErrorTitle.Text=L("This page couldn’t be opened","无法打开此网页");
         }
         if(t!=null&&!privateMode&&profile.IsSpaceRendererBlocked(Space.Id))return;
         if(videoFullscreen&&shownTab!=t?.Id)SetFrameFullscreen(false,contentOwned:true);
