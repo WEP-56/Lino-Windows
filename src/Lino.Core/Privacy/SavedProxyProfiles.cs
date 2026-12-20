@@ -115,6 +115,14 @@ public static class SavedProxyProfiles
         return preferences.TryGetValue(ProxyEndpoint.Preference,out var legacy) ? ProxyEndpoint.Normalize(legacy) : null;
     }
 
+    // Compare endpoint effects without ever treating an invalid route as the system route.
+    public static (string? Endpoint,bool Broken) EffectiveRoute(IReadOnlyDictionary<string,string> preferences,
+        IReadOnlyList<SavedProxyProfile> catalog)
+    {
+        try { return (Resolve(preferences,catalog),false); }
+        catch (FormatException) { return (null,true); }
+    }
+
     public static bool IsReferenced(Guid id,IEnumerable<SpaceState> spaces) =>
         spaces.Any(s=>s.Preferences.TryGetValue(Preference,out var key) && Guid.TryParse(key,out var actual) && actual==id);
 

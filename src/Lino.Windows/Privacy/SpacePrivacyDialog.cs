@@ -88,15 +88,12 @@ internal static class SpacePrivacyDialog
                 }
                 sites.Add(host);
             }
-            static (string? Endpoint,bool Broken) Effective(IReadOnlyDictionary<string,string> preferences,IReadOnlyList<SavedProxyProfile> catalog) {
-                try { return (SavedProxyProfiles.Resolve(preferences,catalog),false); }
-                catch (FormatException) { return (null,true); }
-            }
+
             string? chosenLanguage = language.SelectedIndex > 0 ? languageOptions[language.SelectedIndex].Tag : null;
             if (chosenLanguage is null) draft.Remove(BrowserLanguage.Preference);
             else draft[BrowserLanguage.Preference] = chosenLanguage;
-            bool proxyChanged = Effective(prefs,profiles)!=Effective(draft,routes.Profiles) || spaces.Any(s=>s.Id!=space.Id &&
-                Effective(s.Preferences,profiles)!=Effective(s.Preferences,routes.Profiles));
+            bool proxyChanged = SavedProxyProfiles.EffectiveRoute(prefs,profiles)!=SavedProxyProfiles.EffectiveRoute(draft,routes.Profiles) || spaces.Any(s=>s.Id!=space.Id &&
+                SavedProxyProfiles.EffectiveRoute(s.Preferences,profiles)!=SavedProxyProfiles.EffectiveRoute(s.Preferences,routes.Profiles));
             quitOnSave = proxyChanged || !string.Equals(BrowserLanguage.Resolve(prefs),chosenLanguage,StringComparison.Ordinal);
             if (quitOnSave && MessageBox.Show(dialog,
                 L("Apply the new Space settings on the next start? Lino will save and quit now to close the old browser environment. Active downloads can be interrupted.",

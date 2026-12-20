@@ -320,6 +320,16 @@ internal static partial class LibraryWindows
             }
         }
         Section("general",general,"Settings",General); Section("spaces",spaces,"Sidebar",Spaces);
+        var proxies=L("Proxies","代理");
+        Section("proxies",proxies,"Globe",()=>{
+            var p=Open(proxies,L("Manage the shared catalog. Each Space keeps its own proxy route.",
+                "集中管理代理配置；每个空间仍单独选择代理路由。"));
+            var manage=Button(L("Manage saved proxies…","管理已保存的代理…"),()=>
+                Lino.Windows.Privacy.ProxyProfilePicker.EditCatalog(w,()=>settings.SavedProxies,
+                    ()=>owner.SpaceSettingsTargets,owner.SaveNamedProxies));
+            manage.HorizontalAlignment=HorizontalAlignment.Left;
+            p.Children.Add(SettingsCard(manage));
+        });
         var passwords=L("Passwords","密码");
         Section("passwords",passwords,"Lock",()=>{
             var p=Open(passwords,L("Manage the current Space’s native browser password and form settings.","管理当前空间的浏览器密码和表单设置。"));

@@ -163,6 +163,17 @@ var renamed = SavedProxyProfiles.Create("Renamed",alpha.Endpoint,[alpha,beta],al
 Check(true,SavedProxyProfiles.Resolve(linkedA,[renamed,beta])==alpha.Endpoint,"Rename preserves fixed route ID");
 var edited = SavedProxyProfiles.Create(renamed.Name,"http://new.test:3128",[renamed,beta],renamed.Id);
 Check(true,SavedProxyProfiles.Resolve(linkedA,[edited,beta])==edited.Endpoint,"Shared profile endpoint updates without rewriting its binding");
+var originalRoute=SavedProxyProfiles.EffectiveRoute(linkedA,[alpha,beta]);
+Check(true,SavedProxyProfiles.EffectiveRoute(linkedA,[renamed,beta])==originalRoute,"A name-only edit does not require a restart");
+Check(true,SavedProxyProfiles.EffectiveRoute(linkedA,[alpha,beta with {Endpoint="http://unused.test:80"}])==originalRoute,
+    "Editing an endpoint unused by this Space does not change its route");
+Check(true,SavedProxyProfiles.EffectiveRoute(linkedA,[edited,beta])!=originalRoute &&
+    SavedProxyProfiles.EffectiveRoute(linkedB,[edited,beta])==SavedProxyProfiles.EffectiveRoute(linkedB,[alpha,beta]),
+    "A changed endpoint affects only Spaces that selected it");
+Check(true,SavedProxyProfiles.EffectiveRoute(linkedA,[beta]).Broken &&
+    SavedProxyProfiles.EffectiveRoute(linkedA,[beta])!=originalRoute &&
+    !SavedProxyProfiles.EffectiveRoute(new Dictionary<string,string>(),[beta]).Broken,
+    "Restoring a broken reference is a route change, not a system fallback");
 var spaceA = new SpaceState { Preferences=linkedA };
 var spaceB = new SpaceState { Preferences=linkedB };
 Check(true,SavedProxyProfiles.IsReferenced(alpha.Id,[spaceA,spaceB]),"An assigned proxy cannot be removed as unreferenced");
