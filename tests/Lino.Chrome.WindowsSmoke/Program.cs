@@ -21,9 +21,9 @@ static partial class Program
     [STAThread]
     static int Main(string[] args)
     {
-        if (args is not ([] or ["--content-fullscreen"] or ["--find-in-page"] or ["--agent-find"]))
+        if (args is not ([] or ["--content-fullscreen"] or ["--find-in-page"] or ["--agent-find"] or [PasswordPolicySwitch]))
         {
-            Console.Error.WriteLine("Expected no arguments, --content-fullscreen, --find-in-page, or --agent-find.");
+            Console.Error.WriteLine("Expected no arguments, --content-fullscreen, --find-in-page, --agent-find, or --password-policy.");
             return 2;
         }
 
@@ -51,6 +51,10 @@ static partial class Program
             bool closed = false;
             try
             {
+                if(args is [PasswordPolicySwitch]) {
+                    await RunPasswordPolicyAsync().WaitAsync(TimeSpan.FromSeconds(155));
+                    return;
+                }
                 // The private constructor uses an in-memory session and a unique temp profile.
                 // Use it with no site open; layout tests require no sites, microphones, or media.
                 if(agentFind) {

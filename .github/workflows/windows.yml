@@ -69,6 +69,9 @@ jobs:
           - label: Agent foreground approval
             project: Lino.Chrome.WindowsSmoke
             option: --agent-find
+          - label: Password policy in normal and private Spaces
+            project: Lino.Chrome.WindowsSmoke
+            option: --password-policy
     steps:
       - uses: actions/checkout@v6
         with:
