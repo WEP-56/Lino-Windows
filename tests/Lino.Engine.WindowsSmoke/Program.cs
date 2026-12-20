@@ -95,6 +95,29 @@ static class Program
         Console.WriteLine("PASS native per-origin and bulk media permission reset, stale rejection, and Space isolation");
     }
 
+    private static async Task CheckCookieDomainClear(TabSurface surface,CoreWebView2Profile profileA,CoreWebView2Profile profileB)
+    {
+        // Only in disposable profiles. These synthetic names are never navigated.
+        const string host="account.cookie-fixture.test";
+        var a=profileA.CookieManager;
+        var b=profileB.CookieManager;
+        void Seed(CoreWebView2CookieManager jar,string name,string domain,string path="/") =>
+            jar.AddOrUpdateCookie(jar.CreateCookie(name,"synthetic",domain,path));
+        Seed(a,"root",host);
+        Seed(a,"nested",host,"/nested");
+        Seed(a,"parent",".cookie-fixture.test");
+        Seed(a,"child","sub."+host);
+        Seed(a,"sibling","other.cookie-fixture.test");
+        Seed(b,"secondspace",host);
+        if(await surface.ClearSpaceHostCookiesAsync("space-A",host.ToUpperInvariant())!=2 ||
+            await surface.ClearSpaceHostCookiesAsync("space-A",host)!=0 ||
+            !(await a.GetCookiesAsync("")).Select(cookie=>cookie.Name).Order(StringComparer.Ordinal)
+                .SequenceEqual(new[]{"child","parent","sibling"},StringComparer.Ordinal) ||
+            !(await b.GetCookiesAsync("")).Any(cookie=>cookie.Name=="secondspace"))
+            throw new Exception("Single-host clear must include nested paths, preserve other domains, and never cross Spaces.");
+        Console.WriteLine("PASS per-host cookie clearing preserves other domains and Spaces");
+    }
+
     static async Task Check(TabSurface s,Fixture f,string? mode)
     {
         var latest=new Dictionary<string,TabPageState>();
@@ -192,6 +215,7 @@ static class Program
             await Wait("second temporary profile loaded",()=>At("b","empty:none"));
             var permissionViewerB=Guest(s,except:permissionViewerA);
             await CheckMediaPermissions(s,permissionViewerA.CoreWebView2.Profile,permissionViewerB.CoreWebView2.Profile,new Uri(f.Url).GetLeftPart(UriPartial.Authority));
+            await CheckCookieDomainClear(s,permissionViewerA.CoreWebView2.Profile,permissionViewerB.CoreWebView2.Profile);
             return;
         }
         s.PasswordAutosaveForSpace = id => id == "space-A";

@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using Lino.Core;
+using Lino.Core.Privacy;
 using Lino.Windows.Engine;
 using Microsoft.Web.WebView2.Core;
 
@@ -26,6 +27,9 @@ public partial class MainWindow
 
     internal Task<bool> ResetSettingsSpaceMediaPermissionAsync(Guid id,SavedMediaPermission selection) =>
         WithNormalSpace(id,(surface,space)=>surface.ResetSpaceMediaPermissionAsync(space,selection));
+
+    internal Task<int> ClearSettingsSpaceHostCookiesAsync(Guid id,string host) =>
+        WithNormalSpace(id,(surface,space)=>surface.ClearSpaceHostCookiesAsync(space,host));
 
     private T WithNormalSpace<T>(Guid id, Func<Lino.Windows.Engine.TabSurface,string,T> run)
     {
@@ -155,6 +159,45 @@ internal static partial class LibraryWindows
         };
         dialog.Loaded+=async (_,_)=>await RefreshAsync();
         dialog.ShowDialog();
+    }
+
+    private static void AddClearHostCookies(Panel panel,Window ownerWindow,MainWindow owner,SpaceState target)
+    {
+        var caption=L("Clear cookies for one host…","清除单个域名的 Cookie…");
+        var host=ToolWindow.Entry(L("Exact host name","完整域名"),"");
+        var explanation=ToolWindow.Label(L("Enter a host such as account.example.com. Other hosts and parent domains are left alone.",
+            "输入 account.example.com 这样的完整域名。不会清除其他域名或上级域名的 Cookie。"),12.5,muted:true);
+        explanation.Margin=new Thickness(0,6,0,4);
+        host.Margin=new Thickness(0,0,0,4);
+        var clear=new Button { Content=caption, HorizontalAlignment=HorizontalAlignment.Left,IsEnabled=false };
+        bool busy=false;
+        void Refresh() => clear.IsEnabled=!busy && SiteCookieScope.NormalizeHost(host.Text)!=null;
+        host.TextChanged+=(_,_)=>Refresh();
+        clear.Click+=async (_,_)=>{
+            if(busy || SiteCookieScope.NormalizeHost(host.Text) is not { } domain)return;
+            if(MessageBox.Show(ownerWindow,L($"Remove cookies stored under {domain} in {target.Name}? This can sign you out on that site.",
+                    $"清除 {target.Name} 中属于 {domain} 的 Cookie？该网站可能会退出登录。"),
+                caption,MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
+            busy=true;Refresh();
+            try
+            {
+                int count=await owner.ClearSettingsSpaceHostCookiesAsync(target.Id,domain);
+                if(ownerWindow.IsVisible)MessageBox.Show(ownerWindow,count==0?L("No cookies for this host.","该域名没有 Cookie。"):
+                    L($"Removed {count} cookies for this host.",$"已清除该域名的 {count} 项 Cookie。"),caption);
+            }
+            catch(InvalidOperationException)
+            {
+                if(ownerWindow.IsVisible)MessageBox.Show(ownerWindow,L("Open a webpage in this Space first, then try again.",
+                    "请先在该空间打开网页，再重试。"),caption);
+            }
+            catch(COMException)
+            {
+                if(ownerWindow.IsVisible)MessageBox.Show(ownerWindow,L("WebView2 could not finish clearing this host.",
+                    "WebView2 未能完成该域名的 Cookie 清理。"),caption,MessageBoxButton.OK,MessageBoxImage.Warning);
+            }
+            finally {busy=false;Refresh();}
+        };
+        panel.Children.Add(explanation);panel.Children.Add(host);panel.Children.Add(clear);
     }
 
     private static void AddClearProfileButton(Panel panel,Window dialog,MainWindow owner,SpaceState target,string caption,CoreWebView2BrowsingDataKinds kind,string ask)

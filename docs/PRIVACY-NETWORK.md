@@ -45,3 +45,15 @@ Open a webpage in that Space first so its browser profile is available.
 
 The native fixture uses two temporary profiles and no microphone or camera:
 `dotnet run -c Release --project tests/Lino.Engine.WindowsSmoke -- --permissions-only`.
+
+### Clear cookies for one host
+
+Settings → Spaces → Clear data also accepts an exact host name to reset only
+its cookies. It follows the macOS [per-host operation](https://github.com/the-lino/LinoBrowser/blob/6350d4030cf241f60efd526d4f69f75fe7427d5c/lino/Features/Privacy/Services/PrivacyService.swift#L65-L68)
+using the selected profile's [WebView2 CookieManager](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/winrt/microsoft_web_webview2_core/corewebview2cookiemanager).
+This removes all paths for that cookie domain, leaves parent, subdomain and
+other-host cookie domains alone, and does not touch other Spaces or other data
+types. A domain cookie for the exact host can also be visible to its subdomains.
+Cookie values are never shown or logged. WebView2 does not offer a corresponding
+per-host disk cache clear through this API, so cache clearing remains Space-wide.
+The same disposable `--permissions-only` fixture verifies the cookie operation.

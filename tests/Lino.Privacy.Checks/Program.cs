@@ -18,6 +18,15 @@ try {
     Check(true,true,"Reachability rejects credentials before dialing");
 }
 
+Check(true, SiteCookieScope.NormalizeHost("  Account.Example.test. ")=="account.example.test","Host clear canonicalizes casing and a DNS root dot");
+Check(true, SiteCookieScope.NormalizeHost("bücher.example")=="xn--bcher-kva.example","Host clear canonicalizes to an IDNA hostname");
+Check(true, SiteCookieScope.IsExactDomain("account.example.test",".ACCOUNT.EXAMPLE.TEST"),"Host clear includes a cookie's leading domain dot");
+Check(false, SiteCookieScope.IsExactDomain("account.example.test",".example.test"),"Host clear preserves parent-domain cookies");
+Check(false, SiteCookieScope.IsExactDomain("account.example.test","sub.account.example.test"),"Host clear preserves subdomain cookies");
+Check(false, SiteCookieScope.IsExactDomain("account.example.test","other.example.test"),"Host clear preserves sibling-domain cookies");
+foreach(var invalid in new[]{"https://example.test","example.test:443","example.test/path","*.example.test",".example.test","a b.example.test","a@example.test"})
+    Check(true, SiteCookieScope.NormalizeHost(invalid)==null,"Host clear refuses non-host input: "+invalid);
+
 var defaults = BrowserPrivacy.Default;
 const string site = "https://publisher.example/path";
 Check(true, defaults.ShouldBlock(site,"https://sub.0019x.com/image"),"Plain ad domain and child");
