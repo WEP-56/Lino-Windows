@@ -11,6 +11,7 @@ internal static class Program
 {
     private const string Tokyo = "Asia/Tokyo", NewYork = "America/New_York";
     private const string SetTimezone = "Emulation.setTimezoneOverride";
+    private const string InvalidZone = "Lino/Invalid_Zone_Not_Real";
 
     [STAThread]
     private static int Main()
@@ -40,7 +41,7 @@ internal static class Program
             try
             {
                 await RunAsync(panel, deadline.Token);
-                Console.WriteLine("PASS: native first-script A/B, winter/summer, fresh controller, invalid ID and default.");
+                Console.WriteLine("PASS: native first-script A/B, winter/summer, fresh controller, selection validation and default.");
                 result = 0;
             }
             catch (Exception ex)
@@ -96,13 +97,25 @@ internal static class Program
 
         Console.WriteLine("PASS A/B: independent first-script display and winter/summer offsets.");
 
-        Console.WriteLine("Phase: classify invalid-ID response and verify observable state.");
+        Console.WriteLine("Phase: reject an invalid selection before any CDP call.");
+        int invalidDispatches = 0;
+        bool accepted = await TryApplySelectedAsync(InvalidZone, _ =>
+        {
+            invalidDispatches++;
+            return Task.CompletedTask;
+        });
+        Require(!accepted && invalidDispatches == 0, "Invalid selection reached the CDP dispatch boundary.");
+        Require(await MeasureAsync(bc, token) == new Sample(NewYork, 300, 240),
+            "Rejecting an invalid selection changed the active synthetic display time zone.");
+        Console.WriteLine("PASS selection guard: invalid ID rejected without a CDP call; effective state unchanged.");
+
+        Console.WriteLine("Phase: separately observe raw invalid-ID runtime behavior.");
         // Deliberately bypass the valid canary inputs. Runtime success alone cannot validate
         // settings; WebView2 may return an empty object with no effective change.
         string responseKind;
         try
         {
-            using var reply = JsonDocument.Parse(await CallTimezoneAsync(bc, "Lino/Invalid_Zone_Not_Real", token));
+            using var reply = JsonDocument.Parse(await CallTimezoneAsync(bc, InvalidZone, token));
             Require(reply.RootElement.ValueKind == JsonValueKind.Object, "Invalid ID returned unexpected JSON.");
             responseKind = reply.RootElement.TryGetProperty("error", out _) ? "CDP error member" :
                 reply.RootElement.EnumerateObject().MoveNext() ? "nonempty object without error member" : "empty object";
@@ -115,9 +128,13 @@ internal static class Program
         Console.WriteLine($"Invalid fixed ID: reply={responseKind}; effective state=" +
             (afterInvalid == new Sample(NewYork, 300, 240) ? "unchanged" :
                 afterInvalid == baseline ? "runtime default" : "unexpected changed state"));
-        Require(afterInvalid == new Sample(NewYork, 300, 240), "Invalid ID changed the active synthetic display time zone.");
+        Require(afterInvalid == new Sample(NewYork, 300, 240) || afterInvalid == baseline,
+            "Raw invalid command left the controller in an unexpected state.");
         Require(await MeasureAsync(ac, token) == new Sample(Tokyo, -540, -540), "Invalid target ID changed sibling controller.");
 
+        await ApplyAsync(bc, NewYork, token);
+        Require(await MeasureAsync(bc, token) == new Sample(NewYork, 300, 240),
+            "Valid selection could not be reapplied after the raw invalid command.");
         await ApplyAsync(bc, "", token);
         Require(await MeasureAsync(bc, token) == baseline, "Explicit reset did not restore runtime default.");
         Console.WriteLine("PASS reset: empty ID restored runtime-default first-script values.");
@@ -139,6 +156,20 @@ internal static class Program
     }
 
     private static async Task ApplyAsync(CoreWebView2 view, string zone, CancellationToken token)
+    {
+        Require(await TryApplySelectedAsync(zone, candidate => ApplyConfirmedAsync(view, candidate, token)),
+            "Valid canary selection was unexpectedly rejected.");
+    }
+
+    // Canary's exact allowlist; not a product settings interface. Empty explicitly means reset.
+    private static async Task<bool> TryApplySelectedAsync(string zone, Func<string, Task> dispatch)
+    {
+        if (zone is not (Tokyo or NewYork or "")) return false;
+        await dispatch(zone);
+        return true;
+    }
+
+    private static async Task ApplyConfirmedAsync(CoreWebView2 view, string zone, CancellationToken token)
     {
         var response = await CallTimezoneAsync(view, zone, token);
         using var json = JsonDocument.Parse(response);

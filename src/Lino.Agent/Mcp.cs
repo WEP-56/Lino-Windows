@@ -66,10 +66,10 @@ internal static class Mcp
             case "tools/list": return Result(new { tools = new object[] {
                 Tool("lino_space","List Spaces in the opted-in local browser.",false),
                 Tool("lino_tab","List tab titles and site origins in a Space; defaults to the selected Space.",true), FocusTool(false), FocusTool(true), FocusTool(false,close:true),
-                ConnectionTool(false),ConnectionTool(true) } });
+                ConnectionTool(false),ConnectionTool(true),BlankTabTool() } });
             case "tools/call":
                 if (req["params"] is not JsonObject p || Str(p["name"]) is not string tool ||
-                    tool is not ("lino_space" or "lino_tab" or "lino_request_tab_focus" or "lino_request_find_in_page" or "lino_request_tab_close" or "lino_connect" or "lino_disconnect")) return Error(id, -32602, "Unknown tool.");
+                    tool is not ("lino_space" or "lino_tab" or "lino_request_tab_focus" or "lino_request_find_in_page" or "lino_request_tab_close" or "lino_connect" or "lino_disconnect" or "lino_request_blank_tab")) return Error(id, -32602, "Unknown tool.");
                 if (p.ContainsKey("arguments") && p["arguments"] is not JsonObject) return Error(id, -32602, "Invalid arguments.");
                 var args = p["arguments"] as JsonObject ?? new();
                 if (tool is "lino_connect" or "lino_disconnect")
@@ -77,6 +77,14 @@ internal static class Mcp
                     if(args.Count!=0)return Error(id,-32602,"Connection operations take no arguments.");
                     return ToolResult(await call(new JsonObject {
                         ["method"]=tool=="lino_connect" ? "session.request" : "session.revoke"
+                    }));
+                }
+                if (tool=="lino_request_blank_tab")
+                {
+                    if(args.Count!=1 || !AgentContract.ReadId(args["space"],out _))
+                        return Error(id,-32602,"Provide only a full Space ID.");
+                    return ToolResult(await call(new JsonObject {
+                        ["method"]="tab.request_blank",["space"]=args["space"]!.DeepClone()
                     }));
                 }
                 if (tool is "lino_request_tab_focus" or "lino_request_find_in_page" or "lino_request_tab_close") {
@@ -116,6 +124,16 @@ internal static class Mcp
         description=revoke ? "Revoke this client's local Lino connection." :
             "Ask the person to approve one local connection in their foreground Lino window. Call only when the person explicitly requests connecting; do not retry automatically. Success only requests approval.",
         inputSchema=new { type="object", additionalProperties=false },
+        annotations=new { readOnlyHint=false, destructiveHint=false, openWorldHint=false }
+    };
+
+    static object BlankTabTool()=>new {
+        name="lino_request_blank_tab",
+        description="Only when explicitly asked to open a blank tab, request one confirmation in the active ordinary Space. Does not open any website. No retries.",
+        inputSchema=new {
+            type="object", properties=new { space=new { type="string", format="uuid" } },
+            required=new[]{"space"}, additionalProperties=false
+        },
         annotations=new { readOnlyHint=false, destructiveHint=false, openWorldHint=false }
     };
 

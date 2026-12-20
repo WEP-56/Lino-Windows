@@ -9,7 +9,9 @@ sealed class ContentFullscreenFixture : IDisposable
 {
     readonly TcpListener listener = new(IPAddress.Loopback,0);
     readonly CancellationTokenSource stop = new();
+    int documentRequests;
     public string Origin { get; }
+    public int DocumentRequests => Volatile.Read(ref documentRequests);
 
     public ContentFullscreenFixture()
     {
@@ -29,7 +31,7 @@ sealed class ContentFullscreenFixture : IDisposable
         catch (SocketException) when (token.IsCancellationRequested) { }
     }
 
-    static async Task ReplyAsync(TcpClient client,CancellationToken token)
+    async Task ReplyAsync(TcpClient client,CancellationToken token)
     {
         try
         {
@@ -41,6 +43,7 @@ sealed class ContentFullscreenFixture : IDisposable
                 if (start==null)return;
                 while ((await reader.ReadLineAsync(token)) is { Length: >0 }) { }
                 var destination = start.Split(' ',3).ElementAtOrDefault(1);
+                if(destination!="/favicon.ico") Interlocked.Increment(ref documentRequests);
                 string contents = destination == "/fullscreen" ? """
                     <!doctype html><meta charset=utf-8><title>Fullscreen fixture ready</title>
                     <style>body{font:18px sans-serif;margin:40px}main{background:#eef3fa;padding:30px}

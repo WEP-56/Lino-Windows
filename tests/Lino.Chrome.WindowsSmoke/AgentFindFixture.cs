@@ -170,6 +170,7 @@ static partial class Program
         await Until(()=>loaded is { IsLoading:false, Error:null, Title:"Fullscreen fixture next tab" },
             "the next document is ready for the revocation check");
         await CheckClose();
+        await CheckBlank();
         lastRequest.SetValue(null,null);
         await Prompt(dialog=>{
             Check((bool)typeof(MainWindow).GetMethod("RevokeAgentConnection",FixtureInstance)!.Invoke(window,[firstId])!,
@@ -191,6 +192,81 @@ static partial class Program
             return Task.CompletedTask;
         });
         Check(!bar.IsVisible && input.Text=="","Yes cannot apply a previously requested action after switching local access off");
+
+        async Task CheckBlank()
+        {
+            var normalSpace=session.Spaces.Single(s=>s.Id.ToString()==space);
+            var startTabs=normalSpace.Tabs.ToArray();
+            bool Unchanged()=>normalSpace.Tabs.SequenceEqual(startTabs);
+            Task<JsonObject> Blank(Guid? credential=null,string? workspace=null,string? extraUrl=null)
+            {
+                var request=new JsonObject { ["method"]="tab.request_blank",["space"]=workspace ?? space };
+                if(extraUrl is not null)request["url"]=extraUrl;
+                return RequestFixtureAgent(request,credential ?? claim);
+            }
+            void CheckDenied(JsonObject result,string code,string reason)
+            {
+                Check((string?)result["code"]==code && Unchanged() && OwnPrompt(owner)==0,reason);
+            }
+            CheckDenied(await Blank(),"BLANK_TAB_UNAVAILABLE","blank tabs are independently disabled by default");
+            settings.AgentBlankTabEnabled=true;
+            CheckDenied(await Blank(workspace:mutedSpace.Id.ToString()),"BLANK_TAB_UNAVAILABLE","blank tabs cannot be requested across Spaces");
+            CheckDenied(await Blank(extraUrl:server.Origin+"/unexpected"),"INVALID_PARAMS","blank tab cannot accept a URL");
+
+            async Task BlankPrompt(Func<nint,Task> answer,Guid? credential=null)
+            {
+                lastRequest.SetValue(null,null);
+                await Prompt(answer,()=>Blank(credential));
+            }
+            await BlankPrompt(dialog=>{
+                Check((SendMessage(dialog,0x400,0,0).ToInt64() & 0xffff)==7,"blank tab confirmation defaults to No");
+                Answer(dialog,7);
+                return Task.CompletedTask;
+            });
+            Check(Unchanged(),"No did not insert a tab");
+
+            await BlankPrompt(async dialog=>{
+                surface.Navigate(server.Origin+"/find-in-page");
+                await Until(()=>loaded is { IsLoading:false, Error:null, Title:"Find fixture ready" } && loaded.TabId==tab,
+                    "original document changed while the blank-tab proposal was pending");
+                Answer(dialog,6);
+            });
+            Check(Unchanged(),"an affirmative answer on a stale blank-tab proposal did not insert a tab");
+
+            var singleUse=Guid.NewGuid();
+            await Connect(singleUse,accept:true);
+            await BlankPrompt(async dialog=>{
+                var result=await RequestFixtureAgent(new JsonObject { ["method"]="session.revoke" },singleUse);
+                Check((bool?)result["ok"]==true,"client revoked its own pending blank-tab request");
+                Answer(dialog,6);
+            },singleUse);
+            CheckDenied(await Blank(singleUse),"SESSION_REQUIRED","revocation stopped the pending blank-tab request");
+
+            TabPageState? blank=null;
+            void ObserveBlank(TabPageState state)
+            {
+                if(state.Url=="about:blank" && state is { IsLoading:false, Error:null }) blank=state;
+            }
+            surface.PageChanged+=ObserveBlank;
+            int requests=server.DocumentRequests;
+            try
+            {
+                await BlankPrompt(dialog=>{Answer(dialog,6);return Task.CompletedTask;});
+                await Until(()=>blank is not null && normalSpace.Tabs.Count==startTabs.Length+1,
+                    "a successful approval opened exactly one blank native tab",attempts:450);
+                var selected=(TabState?)typeof(MainWindow).GetProperty("Active",FixtureInstance)!.GetValue(window);
+                Check(selected is not null && !startTabs.Contains(selected) && selected.Id.ToString()==blank!.TabId &&
+                    selected.Url=="about:blank" && startTabs.All(normalSpace.Tabs.Contains),
+                    "only a fixed about:blank tab was added and it is the selected tab");
+                await Task.Delay(200);
+                Check(server.DocumentRequests==requests,"creating the blank tab sent no HTTP document requests to the fixture");
+            }
+            finally {surface.PageChanged-=ObserveBlank;}
+            loaded=null;
+            typeof(MainWindow).GetMethod("SelectTab",FixtureInstance)!.Invoke(window,[startTabs.Single(t=>t.Id.ToString()==tab)]);
+            await Until(()=>loaded is { IsLoading:false, Error:null, Title:"Find fixture ready" } && loaded.TabId==tab,
+                "return to the original tab after the blank-tab proof");
+        }
 
         async Task CheckClose()
         {
@@ -407,7 +483,8 @@ static partial class Program
         FixtureGetWindowText(dialog,title,title.Capacity);
         return title.ToString() is "Lino · Confirm find in page" or "Lino · 确认页内查找" or
                         "Lino · Approve local connection" or "Lino · 批准本机连接" or
-            "Lino · Confirm tab close" or "Lino · 确认关闭标签页" ? dialog : 0;
+                        "Lino · Confirm tab close" or "Lino · 确认关闭标签页" or
+            "Lino · Confirm blank tab" or "Lino · 确认打开空白标签页" ? dialog : 0;
     }
 
     [DllImport("kernel32.dll",EntryPoint="WaitNamedPipeW",CharSet=CharSet.Unicode,SetLastError=true)]

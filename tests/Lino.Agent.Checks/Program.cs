@@ -80,7 +80,7 @@ int calls = 0;
 Task<JsonObject> Call(JsonObject req) { calls++; return Task.FromResult(AgentContract.Query(req, spaces)); }
 Task<JsonObject?> Rpc(string json) => Mcp.Handle(JsonNode.Parse(json), Call);
 Check(await Rpc("""{"jsonrpc":"2.0","method":"notifications/initialized"}""") == null, "notification");
-Check((await Rpc("""{"jsonrpc":"2.0","id":"abc","method":"tools/list"}"""))!["result"]!["tools"]!.AsArray().Count == 7, "advertised tools including explicit connect and disconnect");
+Check((await Rpc("""{"jsonrpc":"2.0","id":"abc","method":"tools/list"}"""))!["result"]!["tools"]!.AsArray().Count == 8, "advertised tools including explicit connect and disconnect");
 Check((await Rpc("""{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"lino_tab","arguments":{"action":"list","space":"s1"}}}"""))!["result"]!["content"]![0]!["text"]?.ToString().Contains("sub.example") == true, "MCP reads actual scope");
 Check((await Rpc("""{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"lino_tab","arguments":{"action":"open"}}}"""))!["error"] != null && calls == 1,"read-only method boundary");
 var focusArgs = new JsonObject {
@@ -157,6 +157,14 @@ Check((string?)forwarded?["method"]=="tab.request_close" && tools.Any(tool=>(str
     (bool?)tool?["annotations"]?["destructiveHint"]==true),"close MCP proposal is discoverable, destructive, and forwarded as close");
 closeArgs["query"]="unsupported";
 Check((await FocusRpc(closeArgs,"lino_request_tab_close"))!["error"]!=null,"close rejects additional action arguments");
+var blankArgs=new JsonObject { ["space"]=focusArgs["space"]!.DeepClone() };
+await FocusRpc(blankArgs,"lino_request_blank_tab");
+Check((string?)forwarded?["method"]=="tab.request_blank" && forwarded?.Count==2 &&
+    tools.Any(tool=>(string?)tool?["name"]=="lino_request_blank_tab"),"blank MCP request accepts only a Space ID");
+blankArgs["url"]="https://not-used.test/";
+forwarded=null;
+Check((await FocusRpc(blankArgs,"lino_request_blank_tab"))!["error"]!=null && forwarded is null,
+    "blank MCP request rejects URLs without reaching the browser");
 using var ms = new MemoryStream();
 await AgentContract.WriteAsync(ms,list,AgentContract.ReplyLimit,default); ms.Position=0;
 Check(JsonNode.DeepEquals(list,await AgentContract.ReadAsync(ms,AgentContract.ReplyLimit,default)),"frame round trip");

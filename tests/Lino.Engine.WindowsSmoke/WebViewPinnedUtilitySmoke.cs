@@ -37,7 +37,9 @@ internal static class WebViewPinnedUtilitySmoke
         ManagedTemporaryProxySession? session=null;
         int upstreamCount=0, housekeeping=0, markerWindow=0, markerCount=0, stoppedEmpty=0;
         string? expiredHost=null;
+        Uri? directAddress=null;
         var responseSent=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var markerDrained=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
         void ObserveForeign(int pid,Func<int?> recheck,CancellationToken inspection)
         {
@@ -56,11 +58,11 @@ internal static class WebViewPinnedUtilitySmoke
             ()=>{
                 Interlocked.Increment(ref upstreamCount);
                 return Volatile.Read(ref markerWindow);
-            },()=>Volatile.Read(ref expiredHost),()=>Interlocked.Increment(ref stoppedEmpty),
+            },()=>Volatile.Read(ref expiredHost),()=>Volatile.Read(ref directAddress),()=>Interlocked.Increment(ref stoppedEmpty),
             ()=>Interlocked.Increment(ref housekeeping),()=>{
                 if(Interlocked.Increment(ref markerCount)!=1)
                     throw new InvalidOperationException("Duplicate synthetic marker request.");
-            },responseSent,stopServer.Token);
+            },responseSent,markerDrained,stopServer.Token);
 
         Exception? firstFailure=null;
         try
@@ -116,8 +118,10 @@ internal static class WebViewPinnedUtilitySmoke
             await responseSent.Task.WaitAsync(token);
             if(Volatile.Read(ref markerCount)!=1)
                 throw new InvalidOperationException("The exact armed Utility did not receive exactly one owned marker.");
-            Volatile.Write(ref markerWindow,2);
+            await markerDrained.Task.WaitAsync(TimeSpan.FromSeconds(3),token);
+            Console.WriteLine("Pinned Utility fixture: marker transport drained; stop admission.");
             session.StopAdmission();
+            Volatile.Write(ref markerWindow,2);
             if(session.CanNavigate()) throw new InvalidOperationException("Revocation did not stop native admission.");
             RequireHeldFront(session.HeldPortForFixture);
             // This authority did not exist until *after* the front was denied:
@@ -127,7 +131,7 @@ internal static class WebViewPinnedUtilitySmoke
             var denied=WebViewFrontendGateSmoke.NavigateAsync(core,"http://"+deniedHost+"/denied","expired",token);
             if(await Task.WhenAny(denied,server)==server) await server;
             if(await denied) throw new InvalidOperationException("The post-revocation nonce unexpectedly navigated.");
-            var local=RequireNoDirectLoopbackAsync(core,token);
+            var local=RequireNoDirectLoopbackAsync(core,address=>Volatile.Write(ref directAddress,address),token);
             if(await Task.WhenAny(local,server)==server) await server;
             await local;
         }
@@ -183,14 +187,16 @@ internal static class WebViewPinnedUtilitySmoke
         }
     }
 
-    private static async Task RequireNoDirectLoopbackAsync(Microsoft.Web.WebView2.Core.CoreWebView2 core,CancellationToken token)
+    private static async Task RequireNoDirectLoopbackAsync(Microsoft.Web.WebView2.Core.CoreWebView2 core,
+        Action<Uri> capture,CancellationToken token)
     {
         using var local=new TcpListener(IPAddress.Loopback,0) {ExclusiveAddressUse=true};
         local.Start();
         using var acceptStop=CancellationTokenSource.CreateLinkedTokenSource(token);
         var accept=local.AcceptTcpClientAsync(acceptStop.Token).AsTask();
-        var uri=$"http://{local.LocalEndpoint}/managed-no-direct";
-        var navigation=WebViewFrontendGateSmoke.NavigateAsync(core,uri,"no-direct",token);
+        var uri=new Uri($"http://{local.LocalEndpoint}/managed-no-direct");
+        capture(uri);
+        var navigation=WebViewFrontendGateSmoke.NavigateAsync(core,uri.AbsoluteUri,"no-direct",token);
         try
         {
             if(await Task.WhenAny(accept,navigation).WaitAsync(token)==accept || accept.IsCompletedSuccessfully)
@@ -208,8 +214,8 @@ internal static class WebViewPinnedUtilitySmoke
     }
 
     private static async Task ServeMarkerAsync(TcpListener upstream,string path,string marker,
-        Func<int> register,Func<string?> expiredHost,Action stoppedEmpty,Action rejected,Action mark,
-        TaskCompletionSource responseSent,CancellationToken token)
+        Func<int> register,Func<string?> expiredHost,Func<Uri?> directAddress,Action stoppedEmpty,Action rejected,Action mark,
+        TaskCompletionSource responseSent,TaskCompletionSource markerDrained,CancellationToken token)
     {
         string host=WebViewFrontendGateSmoke.HostName;
         string absolute=$"http://{host}{path}";
@@ -239,7 +245,8 @@ internal static class WebViewPinnedUtilitySmoke
                 catch(Exception error) when(error is IOException or OperationCanceledException)
                 {throw new InvalidOperationException("Partial upstream application bytes arrived on a post-stop socket.",error);}
                 RejectExpiredHeader(header,expiredHost());
-                throw new InvalidOperationException("Other upstream application bytes arrived on a post-stop socket.");
+                string category=ClassifyPostStopHeader(header,host,path,directAddress());
+                throw new InvalidOperationException($"Other upstream application bytes arrived on a post-stop socket ({category}).");
             }
             try
             {
@@ -261,19 +268,35 @@ internal static class WebViewPinnedUtilitySmoke
             catch(OperationCanceledException) when(!token.IsCancellationRequested) {rejected();continue;}
 
             mark();
-            string body=$"<html><title>{marker}</title></html>";
+            string body=$"<html><title>{marker}</title><link rel=\"icon\" href=\"data:,\"></html>";
             byte[] response=System.Text.Encoding.ASCII.GetBytes(
                 $"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n{body}");
             await stream.WriteAsync(response,token);
+            // Honor Connection: close without losing the trailing-byte check.
+            socket.Client.Shutdown(SocketShutdown.Send);
             responseSent.TrySetResult();
             try
             {
-                if(await stream.ReadAsync(new byte[1],token)!=0)
+                if(await stream.ReadAsync(new byte[1].AsMemory(),token).AsTask().WaitAsync(TimeSpan.FromSeconds(3),token)!=0)
                     throw new InvalidOperationException("The marker connection carried unexpected trailing application bytes.");
             }
             catch(IOException) { }
+            markerDrained.TrySetResult();
         }
         throw new InvalidOperationException("The armed marker phase exceeded its bounded connection budget.");
+    }
+
+    private static string ClassifyPostStopHeader(string header,string markerHost,string path,Uri? local)
+    {
+        if(local is not null && (RequestLineMatches(header,"CONNECT "+local.Authority) ||
+            RequestLineMatches(header,"GET "+local.AbsoluteUri) || RequestLineMatches(header,"GET "+local.PathAndQuery)))
+            return "exact owned no-direct probe";
+        if(RequestLineMatches(header,"CONNECT "+markerHost+":80"))return "original synthetic marker authority";
+        if(RequestLineMatches(header,"GET http://"+markerHost+path) || RequestLineMatches(header,"GET "+path))
+            return "original synthetic marker request";
+        if(RequestLineMatches(header,"GET http://"+markerHost+"/favicon.ico") || RequestLineMatches(header,"GET /favicon.ico"))
+            return "synthetic favicon request";
+        return "unknown request";
     }
 
     private static void RejectExpiredHeader(string header,string? deniedHost)

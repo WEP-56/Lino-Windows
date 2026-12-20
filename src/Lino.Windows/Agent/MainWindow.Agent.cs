@@ -126,6 +126,16 @@ public partial class MainWindow
         }
         if (grant is null)return (Denied(),null);
         bool HasGrant()=>ReferenceEquals(agentGrants.Find(claim),grant);
+        if (method=="tab.request_blank")
+        {
+            if(request.Count!=2 || !AgentContract.ReadId(request["space"],out var space))
+                return (AgentContract.Error("INVALID_PARAMS","Provide only a full Space ID."),null);
+            var complete=space==grant.SpaceId ? PrepareAgentBlankTab(space,HasGrant) : null;
+            return complete is null
+                ? (AgentContract.Error("BLANK_TAB_UNAVAILABLE","Blank tab request unavailable in this window or Space."),null)
+                : (new JsonObject { ["ok"]=true,["status"]="confirmation_requested",
+                    ["text"]="Confirmation requested in Lino. No tab was opened by this command." },complete);
+        }
         if (AgentContract.IsFocusRequest(request))
         {
             var reply=AgentContract.PrepareFocus(request,
@@ -135,6 +145,45 @@ public partial class MainWindow
         }
         var allowed=ReadAgentSpaces().Where(space=>space.Id==grant.SpaceId.ToString()).ToArray();
         return (AgentContract.Query(request,allowed),null);
+    }
+
+    private static Action<bool>? PrepareAgentBlankTab(Guid space,Func<bool> hasGrant)
+    {
+        if(agentHost is not { } host || agentFocusPending ||
+            agentFocusFinishedAt is { } last && Environment.TickCount64-last<30_000)
+            return null;
+        var w=PublicAgentWindows().FirstOrDefault(window=>window.IsActive);
+        if(w is null || w.cursor.SpaceId!=space || w.ResolveAgentWorkspace()!=space) return null;
+        var workspace=w.settings.AgentWorkspaceId;
+        var active=w.Active;
+        var selected=w.Space;
+        var document=active is null ? null : w.ReadAgentTabDocument(active.Id);
+        bool Current() => hasGrant() && ReferenceEquals(agentHost,host) && w.ready && w.IsActive && w.IsEnabled &&
+            !w.ExcludesPublicIntegrations && !w.fullscreen && !w.videoFullscreen &&
+            w.launcher?.IsOpen!=true && w.addressEditingTarget is null &&
+            w.settings.AgentEnabled && w.settings.AgentBlankTabEnabled && w.settings.AgentWorkspaceId==workspace &&
+            w.cursor.SpaceId==space && w.ResolveAgentWorkspace()==space && ReferenceEquals(w.Space,selected) &&
+            ReferenceEquals(w.Active,active) && (active is null ? selected.Tabs.Count==0 :
+                document is not null && ReferenceEquals(w.ReadAgentTabDocument(active.Id),document));
+        if(!Current()) return null;
+
+        agentFocusPending=true;
+        return delivered=>{
+            try
+            {
+                if(!delivered || !Current())return;
+                var question=L("A local tool requests opening one blank tab in this Space. No website will be opened. Open the tab?",
+                    "一个本机工具请求在当前空间中打开一个空白标签页，不会打开任何网站。打开此标签页？");
+                if(MessageBox.Show(w,question,L("Lino · Confirm blank tab","Lino · 确认打开空白标签页"),
+                    MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)==MessageBoxResult.Yes && Current())
+                    w.OpenUrl("about:blank");
+            }
+            finally
+            {
+                agentFocusPending=false;
+                if(delivered)agentFocusFinishedAt=Environment.TickCount64;
+            }
+        };
     }
 
     private static Action<bool>? PrepareAgentTabFocus(AgentFocusRequest request,Func<bool> hasGrant)
