@@ -10,7 +10,7 @@ using Microsoft.Web.WebView2.Wpf;
 
 namespace Lino.Windows.Engine;
 
-/// <summary>One explicitly selected, disposable managed proxy. No normal-profile or fallback path.</summary>
+/// <summary>One explicitly selected managed proxy scope. No ordinary renderer fallback.</summary>
 internal sealed class ManagedTemporaryProxySession : IAsyncDisposable
 {
     private readonly WebView2 anchor;
@@ -55,26 +55,34 @@ internal sealed class ManagedTemporaryProxySession : IAsyncDisposable
         Action? assertNoUpstreamFixture=null,Action<int,Func<int?>,CancellationToken>? observeDeniedFixture=null,
         Func<Socket,CancellationToken,Task>? assertBackendRejectsPlainFixture=null,
         ManagedUpstreamCredentials? credentials=null,SavedProxyProfile? secondHop=null) =>
-        StartOwnedAsync(anchor,()=>ManagedWebViewProfileTarget.Temporary(freshFolder),archivePath,selected,caller,
+        StartOwnedAsync(anchor,()=>(ManagedWebViewProfileTarget.Temporary(freshFolder),selected),archivePath,caller,
             assertNoUpstreamFixture,observeDeniedFixture,assertBackendRejectsPlainFixture,credentials,secondHop);
+
+    // Staged engine entry only: caller cannot pick profile paths, upstream
+    // routes, credentials, a second hop or a fixture hook for a durable Space.
+    internal static Task<ManagedTemporaryProxySession> StartReservedPersistentAsync(WebView2 anchor,Guid spaceId,
+        string archivePath,CancellationToken caller) =>
+        StartOwnedAsync(anchor,()=>ManagedWebViewProfileTarget.ReservePersistent(spaceId),
+            archivePath,caller,null,null,null,null,null);
 
     internal static Task<ManagedTemporaryProxySession> StartPersistentFixtureAsync(WebView2 anchor,ManagedWebViewProfileTarget target,
         string archivePath,SavedProxyProfile selected,CancellationToken caller,Action assertNoUpstreamFixture) =>
         StartOwnedAsync(anchor,()=>{
             var endpoint=new Uri(ProxyEndpoint.Normalize(selected.Endpoint));
-            if (target.InPrivate || endpoint.Scheme!=Uri.UriSchemeHttp || endpoint.Host!="127.0.0.1")
+            if (!target.IsPersistentFixture || endpoint.Scheme!=Uri.UriSchemeHttp || endpoint.Host!="127.0.0.1")
                 throw new InvalidOperationException("The normal managed fixture is limited to its synthetic profile and IPv4 loopback HTTP upstream.");
-            return target;
-        },archivePath,selected,caller,assertNoUpstreamFixture,null,null,null,null);
+            return (target,selected);
+        },archivePath,caller,assertNoUpstreamFixture,null,null,null,null);
 
     private static async Task<ManagedTemporaryProxySession> StartOwnedAsync(WebView2 anchor,
-        Func<ManagedWebViewProfileTarget> targetFactory,string archivePath,SavedProxyProfile selected,CancellationToken caller,
+        Func<(ManagedWebViewProfileTarget Target,SavedProxyProfile Route)> launchSpec,string archivePath,CancellationToken caller,
         Action? assertNoUpstreamFixture,Action<int,Func<int?>,CancellationToken>? observeDeniedFixture,
         Func<Socket,CancellationToken,Task>? assertBackendRejectsPlainFixture,
         ManagedUpstreamCredentials? credentials,SavedProxyProfile? secondHop)
     {
         anchor.Dispatcher.VerifyAccess();
         PinnedSingBoxChild? child=null;
+        ManagedWebViewProfileTarget? target=null;
         ManagedTemporaryProxySession? session=null;
         bool anchorAdopted=false;
         try
@@ -82,8 +90,10 @@ internal sealed class ManagedTemporaryProxySession : IAsyncDisposable
             if(!anchor.IsLoaded || PresentationSource.FromVisual(anchor) is null || anchor.CoreWebView2 is not null ||
                 anchor.Source is not null)
                 throw new InvalidOperationException("A fresh realized, blank WebView2 anchor is required.");
-            var target=targetFactory();
+            var launch=launchSpec();
+            target=launch.Target;
             target.RequireStartPath();
+            var selected=launch.Route;
             var profile=SavedProxyProfiles.Create(selected.Name,selected.Endpoint,[],selected.Id);
             if(secondHop is not null)
             {
@@ -131,7 +141,11 @@ internal sealed class ManagedTemporaryProxySession : IAsyncDisposable
                 try
                 {
                     if(session is not null) await session.DisposeAsync();
-                    else if(child is not null) await child.DisposeAsync();
+                    else
+                    {
+                        if(child is not null) await child.DisposeAsync();
+                        target?.ReleasePersistentLease(); // No session means no native WebView launch.
+                    }
                 }
                 finally {if(!anchorAdopted) anchor.Dispose();}
             }
@@ -146,8 +160,8 @@ internal sealed class ManagedTemporaryProxySession : IAsyncDisposable
         process.Exited+=OnChildExited;
         process.EnableRaisingEvents=true;
 
-        // No product target can borrow a persistent UDF. The typed fixture
-        // target stays restricted to its own synthetic Space directory.
+        // Recheck the scoped UDF and durable reservation immediately before
+        // the native API; test targets remain separate from product targets.
         target.RequireStartPath();
         var options=new CoreWebView2EnvironmentOptions {
             ExclusiveUserDataFolderAccess=true,
@@ -242,6 +256,7 @@ internal sealed class ManagedTemporaryProxySession : IAsyncDisposable
         finally {verifiedTabs.Clear();tabs.Clear();startup?.Dispose();}
         if(!retired)
             throw new InvalidOperationException("Managed WebView retirement was uncertain; the deny-only front remains reserved.");
+        target.ReleasePersistentLease();
         if(target.DeleteOnRetirement && Directory.Exists(Folder) && (File.GetAttributes(Folder)&FileAttributes.ReparsePoint)==0)
             try {Directory.Delete(Folder,recursive:true);}
             catch(IOException) { }
@@ -251,6 +266,11 @@ internal sealed class ManagedTemporaryProxySession : IAsyncDisposable
     internal bool CanNavigate()
     {
         anchor.Dispatcher.VerifyAccess();
+        if(!target.IsReservationCurrent())
+        {
+            StopAdmission();
+            return false;
+        }
         return ready && !lifetime.IsStopping && !process.HasExited && startup?.CanNavigate()==true;
     }
 
@@ -279,6 +299,7 @@ internal sealed class ManagedTemporaryProxySession : IAsyncDisposable
     {
         var options=env.CreateCoreWebView2ControllerOptions();
         options.IsInPrivateModeEnabled=target.InPrivate;
+        if(target.RequiredProfileName is { } name) options.ProfileName=name;
         return options;
     }
 
