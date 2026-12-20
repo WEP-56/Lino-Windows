@@ -159,6 +159,7 @@ internal static class SingBoxLiveFixture
             }
             Console.WriteLine("PASS closing the fixture Job terminated the live pinned process and released both listeners");
             await VerifyReplacementAsync(child,guardPort);
+            await ManagedConfigRouteSmoke.RunAsync(exe);
         }
         finally { await DeleteFixtureAsync(directory); }
     }
