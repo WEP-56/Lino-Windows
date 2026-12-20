@@ -30,6 +30,7 @@ internal static partial class ManagedTemporarySpaceWindowSmoke
         using var upstream=new MarkerUpstream();
         using var stopServer=CancellationTokenSource.CreateLinkedTokenSource(token);
         var server=upstream.ServeAsync(stopServer.Token);
+        Exception? firstFailure=null;
         var resources=new ResourceDictionary
         {
             Source=new Uri("pack://application:,,,/LinoBrowser;component/Visual/Chrome.xaml")
@@ -121,16 +122,16 @@ internal static partial class ManagedTemporarySpaceWindowSmoke
                 settings.SavedProxies.Single()!=proxy)
                 throw new InvalidOperationException("Managed history, tab state or settings leaked out of the temporary window.");
 
-            upstream.DenyFurtherConnections();
-            managed.Close();
+            managed.Close(); // The actual Closed handler denies the relay synchronously.
+            upstream.ObserveAfterStop();
             Task retirement=managed.ManagedTemporaryRetirement;
             if(!retirement.IsCompleted) RequirePortHeld(front);
             await retirement.WaitAsync(token);
             await RequirePortClosedAsync(front,token);
-            if(upstream.LateConnections!=0 || upstream.Listener.Pending())
-                throw new InvalidOperationException("The retired Temporary Space still reached upstream.");
+            await upstream.FinishRetirementObservationAsync(server,token);
             Console.WriteLine("PASS managed MainWindow first tab used the private pinned proxy, leaked no history/Agent access, and retired its reserved front");
         }
+        catch(Exception error) {firstFailure=error;throw;}
         finally
         {
             try
@@ -141,6 +142,8 @@ internal static partial class ManagedTemporarySpaceWindowSmoke
                     await managed.ManagedTemporaryRetirement.WaitAsync(TimeSpan.FromSeconds(20));
                 }
             }
+            catch(Exception) when(firstFailure is not null)
+            {Console.Error.WriteLine("Managed-window cleanup also failed; see the original fixture error.");}
             finally
             {
                 settings.AgentEnabled=false;
@@ -149,6 +152,8 @@ internal static partial class ManagedTemporarySpaceWindowSmoke
                 {
                     stopServer.Cancel();
                     try { await WebViewFrontendGateSmoke.DrainServerAsync(server,stopServer.Token); }
+                    catch(Exception error) when(firstFailure is not null)
+                    {Console.Error.WriteLine("Owned upstream also failed: "+error.Message);}
                     finally
                     {
                         Application.Current.Resources.MergedDictionaries.Remove(resources);
@@ -368,13 +373,12 @@ internal static partial class ManagedTemporarySpaceWindowSmoke
 
     private sealed class MarkerUpstream : IDisposable
     {
-        private int _phase, _accepted, _markers, _late;
+        private int _phase, _accepted, _markers, _emptyAfterStop, _resetAfterStop, _barrierPort;
         private readonly string _host, _path;
         internal TcpListener Listener { get; }=new(IPAddress.Loopback,0) { ExclusiveAddressUse=true };
         internal string Address=> $"http://{_host}{_path}";
         internal string Title { get; }=Guid.NewGuid().ToString("N");
         internal int Markers=>Volatile.Read(ref _markers);
-        internal int LateConnections=>Volatile.Read(ref _late);
 
         internal MarkerUpstream()
         {
@@ -389,7 +393,25 @@ internal static partial class ManagedTemporarySpaceWindowSmoke
                 throw new InvalidOperationException("The managed window reached upstream before opening a user tab.");
         }
         internal void AllowMarker()=>Volatile.Write(ref _phase,1);
-        internal void DenyFurtherConnections()=>Volatile.Write(ref _phase,2);
+        internal void ObserveAfterStop()=>Volatile.Write(ref _phase,2);
+
+        internal async Task FinishRetirementObservationAsync(Task server,CancellationToken token)
+        {
+            using var budget=CancellationTokenSource.CreateLinkedTokenSource(token);
+            budget.CancelAfter(TimeSpan.FromSeconds(5));
+            using var barrier=new Socket(AddressFamily.InterNetwork,SocketType.Stream,ProtocolType.Tcp);
+            barrier.ExclusiveAddressUse=true;
+            barrier.Bind(new IPEndPoint(IPAddress.Loopback,0));
+            // Only after exact retirement/Job exit: wake the accept loop behind
+            // any queued sockets. This fixture-owned barrier sends no data.
+            Volatile.Write(ref _barrierPort,((IPEndPoint)barrier.LocalEndPoint!).Port);
+            await barrier.ConnectAsync(Listener.LocalEndpoint,budget.Token);
+            await server.WaitAsync(budget.Token);
+            if(Listener.Pending()) throw new InvalidOperationException("Unclassified upstream socket remained after the retirement barrier.");
+            Console.WriteLine("Post-stop upstream sockets with no observed application bytes: " +
+                $"EOF={Volatile.Read(ref _emptyAfterStop)}, reset={Volatile.Read(ref _resetAfterStop)}.");
+        }
+
         public void Dispose()=>Listener.Dispose();
 
         internal async Task ServeAsync(CancellationToken token)
@@ -399,37 +421,80 @@ internal static partial class ManagedTemporarySpaceWindowSmoke
                 using var peer=await Listener.AcceptTcpClientAsync(token).ConfigureAwait(false);
                 Interlocked.Increment(ref _accepted);
                 int phase=Volatile.Read(ref _phase);
-                if(phase==2) { Interlocked.Increment(ref _late); continue; }
-                if(phase==0) continue;
+                if(phase==0)
+                    throw new InvalidOperationException("The owned upstream was contacted before a user tab.");
+                if(phase==2)
+                {
+                    if(peer.Client.RemoteEndPoint is IPEndPoint source &&
+                       source.Port==Volatile.Read(ref _barrierPort) && source.Address.Equals(IPAddress.Loopback))
+                    {
+                        if(LoopbackTcpOwner.TryGetPeerProcessId(peer.Client)!=Environment.ProcessId)
+                            throw new InvalidOperationException("The zero-data retirement barrier had an unexpected owner.");
+                        return;
+                    }
+                    using var lateBudget=CancellationTokenSource.CreateLinkedTokenSource(token);
+                    lateBudget.CancelAfter(TimeSpan.FromSeconds(2));
+                    int observed;
+                    try {observed=await peer.Client.ReceiveAsync(new byte[1].AsMemory(),SocketFlags.Peek,lateBudget.Token);}
+                    catch(SocketException error) when(error.SocketErrorCode is SocketError.ConnectionReset or SocketError.ConnectionAborted)
+                    {Interlocked.Increment(ref _resetAfterStop);continue;}
+                    catch(OperationCanceledException error)
+                    {throw new InvalidOperationException("Unclassified upstream socket stayed open after the managed window stopped.",error);}
+                    if(observed!=0)
+                        throw new InvalidOperationException("The stopped managed window's upstream received application bytes.");
+                    Interlocked.Increment(ref _emptyAfterStop);
+                    continue;
+                }
                 using var requestBudget=CancellationTokenSource.CreateLinkedTokenSource(token);
                 requestBudget.CancelAfter(TimeSpan.FromSeconds(3));
                 var requestToken=requestBudget.Token;
                 using var stream=peer.GetStream();
                 try
                 {
-                    string header=await WebViewFrontendGateSmoke.ReadHeaderAsync(stream,requestToken);
+                    string header=await ReadArmedHeaderAsync(stream,requestToken);
                     if(Matches(header,"CONNECT "+_host+":80"))
                     {
                         // Terminate the exact synthetic name locally, never dial
                         // a target, resolve DNS or forward anything elsewhere.
                         await stream.WriteAsync("HTTP/1.1 200 Connection Established\r\n\r\n"u8.ToArray(),requestToken);
-                        header=await WebViewFrontendGateSmoke.ReadHeaderAsync(stream,requestToken);
+                        header=await ReadArmedHeaderAsync(stream,requestToken);
                     }
                     else if(!Matches(header,"GET "+Address)) continue;
                     if(!Matches(header,"GET "+_path) && !Matches(header,"GET "+Address)) continue;
-                    if(Volatile.Read(ref _phase)!=1) { Interlocked.Increment(ref _late); continue; }
                     if(Interlocked.Increment(ref _markers)!=1)
                         throw new InvalidOperationException("Duplicate managed first-tab marker request.");
                     string body=$"<html><title>{Title}</title><link rel=\"icon\" href=\"data:,\"></html>";
                     var response=Encoding.ASCII.GetBytes(
                         $"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n{body}");
                     await stream.WriteAsync(response,requestToken);
-                    await stream.ReadAsync(new byte[1].AsMemory(),requestToken);
+                    if(await stream.ReadAsync(new byte[1].AsMemory(),requestToken)!=0)
+                        throw new InvalidOperationException("The marker tunnel carried unexpected trailing application bytes.");
                 }
                 catch(IOException) { } // Closed partial request or non-marker runtime housekeeping.
                 catch(OperationCanceledException) when(!token.IsCancellationRequested) { }
             }
             throw new InvalidOperationException("The managed-window upstream exceeded its fixture connection budget.");
+        }
+
+        private async Task<string> ReadArmedHeaderAsync(Stream stream,CancellationToken token)
+        {
+            var buffer=new byte[4096];
+            for(int length=1;length<=buffer.Length;length++)
+            {
+                if(await stream.ReadAsync(buffer.AsMemory(length-1,1),token)!=1) throw new EndOfStreamException();
+                // Attribute even a partial request on a socket accepted
+                // while armed, rather than relying only on header completion.
+                RequireArmedRequest();
+                if(length>=4 && buffer.AsSpan(length-4,4).SequenceEqual("\r\n\r\n"u8))
+                    return Encoding.ASCII.GetString(buffer,0,length);
+            }
+            throw new IOException("The synthetic managed-window header exceeded its bound.");
+        }
+
+        private void RequireArmedRequest()
+        {
+            if(Volatile.Read(ref _phase)!=1)
+                throw new InvalidOperationException("An already accepted upstream socket delivered a request after the managed window stopped.");
         }
 
         private static bool Matches(string header,string exactLine)=>
