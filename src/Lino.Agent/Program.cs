@@ -10,13 +10,33 @@ namespace Lino.Agent;
 
 internal static class Program
 {
-    const string Usage = "lino-agent status | health | spaces | space list | tabs [--space <id|name>] [--json]\nlino-agent tab request-focus <space-id> <tab-id> [--json]\nlino-agent tab request-find <space-id> <tab-id> <query> [--json]\nlino-agent mcp  (stdio; enable Local Agent in Lino Settings)\nlino-agent launch  (open the packaged Windows browser explicitly)";
+    const string Usage = "lino-agent connect (status | health | spaces | space list | tabs [--space <id|name>]) [--json]\nlino-agent mcp  (stdio; use lino_connect for a browser approval)\nlino-agent launch  (open the packaged Windows browser explicitly)";
     static async Task<int> Main(string[] args)
     {
         Console.InputEncoding = Console.OutputEncoding = new UTF8Encoding(false);
         if (args.Length == 0 || args is ["help"] or ["-h"] or ["--help"]) { Console.WriteLine(Usage); return 0; }
         if (args is ["launch"]) return LaunchBrowser();
-        if (args is ["mcp"]) return await Mcp.Run(Call);
+        if (args is ["mcp"])
+        {
+            var claim = Guid.NewGuid().ToString();
+            bool requested=false;
+            try { return await Mcp.Run(async request =>
+            {
+                var method=(string?)request["method"];
+                if(method=="session.request")requested=true;
+                if(requested)request["session"]=claim;
+                var reply=await Call(request);
+                if(method=="session.revoke" && (bool?)reply["ok"]==true)
+                {
+                    requested=false;
+                    claim=Guid.NewGuid().ToString();
+                }
+                return reply;
+            }); }
+            finally { if(requested)await Call(new JsonObject { ["method"]="session.revoke",["session"]=claim }); }
+        }
+        bool connect = args.FirstOrDefault()=="connect";
+        if(connect)args=args[1..];
         bool findRequest = args is ["tab","request-find",_,_,_] or ["tab","request-find",_,_,_,"--json"];
         bool json = findRequest ? args.Length == 6 : args.Contains("--json");
         var parts = findRequest ? args[..5] : args.Where(a => a != "--json").ToArray();
@@ -41,7 +61,33 @@ internal static class Program
                 return 2;
             }
         }
-        var reply = await Call(request);
+        JsonObject reply;
+        if(connect)
+        {
+            if(Console.IsInputRedirected || method is "tab.request_focus" or "tab.request_find")
+            { Console.Error.WriteLine("CLI connections require an interactive terminal and a read-only command."); return 2; }
+            var claim=Guid.NewGuid().ToString();
+            Console.Error.WriteLine("Focus the ordinary Lino window, then wait for its approval dialog.");
+            await Task.Delay(TimeSpan.FromSeconds(4));
+            var pairing=await Call(new JsonObject { ["method"]="session.request",["session"]=claim });
+            if((bool?)pairing["ok"]!=true)reply=pairing;
+            else
+            {
+                try
+                {
+                    Console.Error.WriteLine("After approving in Lino, press Enter in this terminal to read.");
+                    if(Console.ReadLine() is null)return 1;
+                    request["session"]=claim;
+                    reply=await Call(request);
+                }
+                finally { await Call(new JsonObject { ["method"]="session.revoke",["session"]=claim }); }
+            }
+        }
+        else reply=await Call(request);
+        if (!connect && (string?)reply["code"] == "SESSION_REQUIRED")
+            reply["message"] = method is "tab.request_focus" or "tab.request_find"
+                ? "Use the MCP client and call lino_connect before requesting Focus or Find. Each action still needs browser approval."
+                : "Use lino-agent connect <command> in an interactive terminal, then approve in the browser.";
         var ok = (bool?)reply["ok"] == true;
         if (json) Console.WriteLine(reply.ToJsonString());
         else (ok ? Console.Out : Console.Error).WriteLine(ok ? (string?)reply["text"] : $"[{reply["code"]}] {reply["message"]}");

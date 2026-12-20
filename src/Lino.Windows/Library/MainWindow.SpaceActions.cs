@@ -27,7 +27,10 @@ public partial class MainWindow
         bool IsLive(SavedProxyProfile profile)=>settings.SavedProxies.Count(p=>p.Id==profile.Id)==1 &&
             settings.SavedProxies.Contains(profile);
         var secondHop=selection.SecondHop;
-        bool SelectionIsLive()=>IsLive(selection.Profile) && (secondHop is null || IsLive(secondHop));
+        bool SelectionIsLive()=>IsLive(selection.Profile) && (secondHop is null || IsLive(secondHop)) &&
+            (selection.Preset is null || (credentials is null &&
+                ManagedTemporarySpaceDialog.SelectPreset(selection.Preset,selection.ArchivePath,settings.SavedProxies,
+                    settings.SavedHttpChains ?? []) is { } resolved && resolved.Profile==selection.Profile && resolved.SecondHop==secondHop));
         if (ExcludesPublicIntegrations || !ready || !SelectionIsLive() || cancellationToken.IsCancellationRequested) return null;
         credentials?.RequireFor(selection.Profile);
         if(secondHop is not null)
@@ -116,7 +119,7 @@ public partial class MainWindow
         Closed+=OnOwnerClosed;
         try
         {
-            var selection=ManagedTemporarySpaceDialog.Choose(this,settings.SavedProxies);
+            var selection=ManagedTemporarySpaceDialog.Choose(this,settings.SavedProxies,settings.SavedHttpChains ?? []);
             using var credentials=selection?.Credentials; // Also clean up if the owner closed in the dialog.
             if (selection is null || ownerClosed.IsCancellationRequested) return;
             if (await OpenManagedTemporarySpaceAsync(selection,ownerClosed.Token) is null)

@@ -1,4 +1,5 @@
 using System.IO;
+using System.Text.Json.Nodes;
 using System.Windows;
 using Lino.Windows.Agent;
 using Lino.Windows.Engine;
@@ -9,11 +10,14 @@ public partial class MainWindow
 {
     // One pipe per browser process, not per window. Every access here runs on the UI dispatcher.
     private static BrowserAgentHost? agentHost;
+    private static readonly LocalAgentGrants agentGrants=new();
     private bool agentCloseHook;
     private static bool agentFocusPending;
     private static long? agentFocusFinishedAt;
+    private static long? agentConnectionFinishedAt;
+    private static Guid? agentPendingClaim;
 
-    // Listener health is not client discovery: the request pipe has no pairing sessions.
+    // A live listener does not imply that any client has been approved.
     internal bool IsLocalAgentListening => !ExcludesPublicIntegrations && settings.AgentEnabled &&
         agentHost is { IsListening:true };
 
@@ -29,7 +33,7 @@ public partial class MainWindow
         }
         if (agentHost != null) return;
         try {
-            agentHost = new BrowserAgentHost(Dispatcher, ReadAgentSpaces, PrepareAgentTabFocus);
+            agentHost = new BrowserAgentHost(Dispatcher, DispatchLocalAgentRequest);
         } catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException) {
             MessageBox.Show(this, L("Local Agent could not start. Check that no other Lino instance has enabled it.",
                 "本地 Agent 未能启动。请确认其他 Lino 实例没有启用它。"), "Lino", MessageBoxButton.OK, MessageBoxImage.Warning);
@@ -58,7 +62,81 @@ public partial class MainWindow
             }).ToArray())];
     }
 
-    private static Action<bool>? PrepareAgentTabFocus(AgentFocusRequest request)
+    internal IReadOnlyList<LocalAgentGrants.Connection> AgentConnections =>
+        IsLocalAgentListening ? agentGrants.List() : [];
+    internal bool RevokeAgentConnection(int id) => IsLocalAgentListening && agentGrants.Revoke(id);
+
+    private static (JsonObject Reply,Action<bool>? Complete) DispatchLocalAgentRequest(JsonObject request)
+    {
+        static JsonObject Denied()=>AgentContract.Error("SESSION_REQUIRED",
+            "No approved local connection. Ask the person to connect Lino explicitly.");
+        if (!AgentContract.ReadId(request["session"],out var claim) ||
+            request["method"] is not JsonValue value || !value.TryGetValue<string>(out var method))
+            return (Denied(),null);
+        request.Remove("session");
+        var grant=agentGrants.Find(claim);
+        if (method=="session.revoke")
+        {
+            if(request.Count!=1)return (Denied(),null);
+            if(agentPendingClaim==claim)agentPendingClaim=null;
+            else if(grant is null)return (Denied(),null);
+            if(grant is not null)agentGrants.Revoke(grant.Id);
+            return (new JsonObject { ["ok"]=true,["text"]="Local connection revoked." },null);
+        }
+        if (method=="session.request")
+        {
+            if(request.Count!=1)return (Denied(),null);
+            if(grant is not null)
+                return (new JsonObject { ["ok"]=true,["text"]="This connection is already approved." },null);
+            if(!agentGrants.HasCapacity)
+                return (AgentContract.Error("CONNECTION_UNAVAILABLE","Revoke an existing connection in Lino before connecting another."),null);
+            if(agentHost is not { } listener || agentFocusPending ||
+                agentConnectionFinishedAt is { } last && Environment.TickCount64-last<30_000)
+                return (AgentContract.Error("CONNECTION_UNAVAILABLE","Wait for the current approval, then ask again."),null);
+            var owner=PublicAgentWindows().FirstOrDefault(w=>w.IsActive && w.IsEnabled);
+            if(owner is null || !owner.settings.AgentEnabled || owner.fullscreen ||
+                owner.ResolveAgentWorkspace() is not { } space ||
+                owner.session.Spaces.FirstOrDefault(item=>item.Id==space) is not { } selected)
+                return (AgentContract.Error("CONNECTION_UNAVAILABLE","Keep an ordinary Lino window in the foreground."),null);
+            var configured=owner.settings.AgentWorkspaceId;
+            bool Current() => agentPendingClaim==claim && ReferenceEquals(agentHost,listener) && owner.ready && owner.IsActive &&
+                owner.settings.AgentEnabled && owner.settings.AgentWorkspaceId==configured &&
+                owner.ResolveAgentWorkspace()==space;
+            agentFocusPending=true;
+            agentPendingClaim=claim;
+            return (new JsonObject { ["ok"]=true,["text"]="Approval requested in Lino. Nothing was granted yet." }, delivered =>
+            {
+                try
+                {
+                    if (!delivered || !Current()) return;
+                    var question=L($"A local process running under your Windows account is requesting access. Lino does not verify the client’s identity. Allow it to list tab titles and website origins in {selected.Name}?\n\nExpires in one hour. You can revoke it in Settings → Agent.",
+                        $"同一 Windows 账户下的本机进程正在申请访问。Lino 不验证客户端身份。允许其读取空间「{selected.Name}」中的标签页标题和网站来源吗？\n\n一小时后过期，也可在设置中撤销。");
+                    if (MessageBox.Show(owner,question,L("Lino · Approve local connection","Lino · 批准本机连接"),
+                        MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)==MessageBoxResult.Yes && Current())
+                        agentGrants.Approve(claim,space);
+                }
+                finally
+                {
+                    if(agentPendingClaim==claim)agentPendingClaim=null;
+                    agentFocusPending=false;
+                    if(delivered)agentConnectionFinishedAt=Environment.TickCount64;
+                }
+            });
+        }
+        if (grant is null)return (Denied(),null);
+        bool HasGrant()=>ReferenceEquals(agentGrants.Find(claim),grant);
+        if (AgentContract.IsFocusRequest(request))
+        {
+            var reply=AgentContract.PrepareFocus(request,
+                proposal=>proposal.SpaceId==grant.SpaceId ? PrepareAgentTabFocus(proposal,HasGrant) : null,
+                out var complete);
+            return (reply,complete);
+        }
+        var allowed=ReadAgentSpaces().Where(space=>space.Id==grant.SpaceId.ToString()).ToArray();
+        return (AgentContract.Query(request,allowed),null);
+    }
+
+    private static Action<bool>? PrepareAgentTabFocus(AgentFocusRequest request,Func<bool> hasGrant)
     {
         if (agentHost is not { } host || agentFocusPending ||
             agentFocusFinishedAt is { } last && Environment.TickCount64 - last < 30_000)
@@ -72,7 +150,7 @@ public partial class MainWindow
             w.ReadAgentTabDocument(target.Id) is not { } targetDocument) return null;
 
         var workspacePreference=w.settings.AgentWorkspaceId;
-        bool StillCurrent() => ReferenceEquals(agentHost, host) && w.settings.AgentWorkspaceId==workspacePreference &&
+        bool StillCurrent() => hasGrant() && ReferenceEquals(agentHost, host) && w.settings.AgentWorkspaceId==workspacePreference &&
             w.AgentTabRequestAvailable(request.SpaceId,find) &&
             w.Active == active && w.Space.Tabs.Contains(target) &&
             ReferenceEquals(w.ReadAgentTabDocument(active.Id), currentDocument) &&
@@ -120,5 +198,5 @@ public partial class MainWindow
         return state;
     }
 
-    private static void StopAgentHost() { agentHost?.Dispose(); agentHost = null; }
+    private static void StopAgentHost() { agentPendingClaim=null; agentGrants.RevokeAll(); agentHost?.Dispose(); agentHost = null; }
 }

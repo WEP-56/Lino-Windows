@@ -70,7 +70,7 @@ internal static class Program
         });
         Dispatcher.Run();
         check.GetAwaiter().GetResult();
-        Console.WriteLine("Windows local pipe ACL, typed CLI reply, scoped focus/find proposals, offline after disable: passed.");
+        Console.WriteLine("Synthetic transport fixture only: Windows pipe ACL, typed CLI reply, focus/find frames, offline after disable: passed.");
         return 0;
     }
     static async Task CheckMcpRoundTrip(string exe)
@@ -104,7 +104,7 @@ internal static class Program
             process.StandardInput.Close();
             await process.WaitForExitAsync(timeout.Token);
             if(process.ExitCode!=0)throw new InvalidOperationException("MCP stdio client did not shut down cleanly.");
-            Console.WriteLine("PASS MCP stdio initialize, discovery, scoped tab listing, and shutdown");
+            Console.WriteLine("PASS synthetic MCP transport: stdio initialize, discovery, typed tab listing, and shutdown (not production authorization)");
         }
         finally { if(!process.HasExited)process.Kill(); }
     }

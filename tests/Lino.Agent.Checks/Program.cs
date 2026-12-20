@@ -8,6 +8,20 @@ var spaces = new[] { new AgentSpace("s1","Work","W",true,tabs), new AgentSpace("
     new AgentSpace("s3","Private","P",false,[]) };
 int count = 0;
 void Check(bool ok, string name) { if (!ok) throw new Exception(name); count++; }
+long clock=0;
+var grants=new LocalAgentGrants(()=>clock);
+var claimA=Guid.NewGuid(); var claimB=Guid.NewGuid();
+var scopeA=Guid.NewGuid(); var scopeB=Guid.NewGuid();
+Check(grants.Find(claimA) is null && grants.List().Count==0,"connection is denied until explicitly approved");
+Check(grants.Approve(claimA,scopeA) && grants.Approve(claimB,scopeB) && grants.Find(claimA)?.SpaceId==scopeA &&
+    grants.Find(claimB)?.SpaceId==scopeB && !grants.Approve(claimA,scopeB),"connections retain their separate original Space");
+Check(grants.Revoke(grants.Find(claimA)!.Id) && grants.Find(claimA) is null && grants.Find(claimB) is not null,
+    "revoking one connection does not revoke another");
+clock=60*60*1000;
+Check(grants.Find(claimB) is null && grants.List().Count==0,"grant expires without persisting");
+Check(grants.Approve(claimA,scopeA),"the fixture can issue a new grant");
+grants.RevokeAll();
+Check(grants.Find(claimA) is null,"host shutdown invalidates its grants");
 JsonObject Run(string json) => AgentContract.Query(JsonNode.Parse(json)!.AsObject(), spaces);
 var setupDir=Directory.CreateTempSubdirectory("lino MCP 中文 ");
 try
@@ -66,7 +80,7 @@ int calls = 0;
 Task<JsonObject> Call(JsonObject req) { calls++; return Task.FromResult(AgentContract.Query(req, spaces)); }
 Task<JsonObject?> Rpc(string json) => Mcp.Handle(JsonNode.Parse(json), Call);
 Check(await Rpc("""{"jsonrpc":"2.0","method":"notifications/initialized"}""") == null, "notification");
-Check((await Rpc("""{"jsonrpc":"2.0","id":"abc","method":"tools/list"}"""))!["result"]!["tools"]!.AsArray().Count == 4, "advertised tools");
+Check((await Rpc("""{"jsonrpc":"2.0","id":"abc","method":"tools/list"}"""))!["result"]!["tools"]!.AsArray().Count == 6, "advertised tools including explicit connect and disconnect");
 Check((await Rpc("""{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"lino_tab","arguments":{"action":"list","space":"s1"}}}"""))!["result"]!["content"]![0]!["text"]?.ToString().Contains("sub.example") == true, "MCP reads actual scope");
 Check((await Rpc("""{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"lino_tab","arguments":{"action":"open"}}}"""))!["error"] != null && calls == 1,"read-only method boundary");
 var focusArgs = new JsonObject {

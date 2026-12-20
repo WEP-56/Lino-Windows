@@ -12,15 +12,20 @@ namespace Lino.Windows.Privacy;
 internal static class ManagedTemporarySpaceDialog
 {
     internal sealed record Selection(SavedProxyProfile Profile,string ArchivePath,ManagedUpstreamCredentials? Credentials=null,
-        SavedProxyProfile? SecondHop=null);
+        SavedProxyProfile? SecondHop=null,SavedHttpProxyChain? Preset=null);
 
     // Enable only after the real window-to-pinned-child HTTPS path is verified.
     private static readonly bool SessionHttpsAuthenticationEnabled=false;
     private static readonly bool SessionHttpChainEnabled=true;
 
+    internal static Selection? SelectPreset(SavedHttpProxyChain pair,string archivePath,
+        IReadOnlyList<SavedProxyProfile> nodes,IReadOnlyList<SavedHttpProxyChain> presets) =>
+        SessionHttpChainEnabled && SavedHttpProxyChains.TryResolve(pair,nodes,presets,out var first,out var second) &&
+        CanPair(first,second) ? new(first,archivePath,SecondHop:second,Preset:pair) : null;
+
     // Only collects a draft. The launcher must revalidate the live catalog and
     // verify the archive before starting any process or opening a window.
-    internal static Selection? Choose(Window owner, IReadOnlyList<SavedProxyProfile> catalog)
+    internal static Selection? Choose(Window owner, IReadOnlyList<SavedProxyProfile> catalog,IReadOnlyList<SavedHttpProxyChain> presets)
     {
         var choices = new List<SavedProxyProfile>();
         foreach (var item in catalog.GroupBy(profile => profile.Id).Where(group => group.Count() == 1).Select(group => group.Single()))
@@ -88,6 +93,21 @@ internal static class ManagedTemporarySpaceDialog
         if (choices.Count == 0)
             body.Children.Add(ToolWindow.Label(L("No eligible saved proxies.", "没有可用的已保存代理。"), 12, muted: true));
 
+        var visiblePairs=SessionHttpChainEnabled?presets.Where(p=>p is not null).ToArray():[];
+        ComboBox? presetPicker=null;
+        if(visiblePairs.Length>0)
+        {
+            string label=L("Saved HTTP pair","已保存的 HTTP 代理组合");
+            presetPicker=new ComboBox {MinHeight=32,Margin=new Thickness(0,6,0,0)};
+            AutomationProperties.SetName(presetPicker,label);
+            presetPicker.ItemsSource=new[]{L("Choose proxies manually","手动选择代理")}.Concat(visiblePairs.Select(p=>
+                SelectPreset(p,"",catalog,presets) is { SecondHop:{} exit } resolved
+                    ?$"{p.Name} · {resolved.Profile.Name} → {exit.Name}"
+                    :$"{p.Name} · {L("Unavailable","不可用")}")).ToArray();
+            presetPicker.SelectedIndex=0;
+            body.Children.Add(ToolWindow.Label(label,13,true));
+            body.Children.Add(presetPicker);
+        }
         string? archivePath = null;
         var archive = ToolWindow.Label(
             L("Requires the official sing-box 1.14.7 Windows x64 ZIP. Lino does not download it or save your selection.",
@@ -124,7 +144,14 @@ internal static class ManagedTemporarySpaceDialog
         cancel.IsDefault = true;
         var proceed = ToolWindow.Button(L("Continue", "继续"), () =>
         {
-            if (proxy.SelectedIndex < 0 || archivePath is not { } path) return;
+            if (archivePath is not { } path) return;
+            if(presetPicker is {SelectedIndex:>0})
+            {
+                result=SelectPreset(visiblePairs[presetPicker.SelectedIndex-1],path,catalog,presets);
+                if(result is not null) dialog.DialogResult=true;
+                return;
+            }
+            if(proxy.SelectedIndex<0) return;
             var selected=choices[proxy.SelectedIndex];
             var second=useChain?.IsChecked==true && secondPicker!.SelectedIndex>=0?
                 secondChoices[secondPicker.SelectedIndex]:null;
@@ -138,6 +165,21 @@ internal static class ManagedTemporarySpaceDialog
         proceed.IsEnabled = false;
         void Refresh()
         {
+            bool manual=presetPicker is not {SelectedIndex:>0};
+            proxy.IsEnabled=manual;
+            if(!manual)
+            {
+                if(requireAuthentication is not null) requireAuthentication.IsEnabled=false;
+                if(useChain is not null) useChain.IsEnabled=false;
+                if(secondPicker is not null) secondPicker.IsEnabled=false;
+                proceed.IsEnabled=archivePath is { } path &&
+                    SelectPreset(visiblePairs[presetPicker!.SelectedIndex-1],path,catalog,presets) is not null;
+                return;
+            }
+            if(requireAuthentication is not null) requireAuthentication.IsEnabled=proxy.SelectedIndex>=0 &&
+                choices[proxy.SelectedIndex].Endpoint.StartsWith("https://",StringComparison.Ordinal);
+            if(useChain is not null) useChain.IsEnabled=secondChoices.Length>0;
+            if(secondPicker is not null) secondPicker.IsEnabled=true;
             if(secondPicker is not null && exitLabel is not null)
                 secondPicker.Visibility=exitLabel.Visibility=useChain?.IsChecked==true?Visibility.Visible:Visibility.Collapsed;
             proceed.IsEnabled=proxy.SelectedIndex>=0 && archivePath is not null &&
@@ -169,6 +211,7 @@ internal static class ManagedTemporarySpaceDialog
             if(requireAuthentication is not null)
                 requireAuthentication.Checked+=(_,_)=>useChain.IsChecked=false;
         }
+        if(presetPicker is not null) presetPicker.SelectionChanged+=(_,_)=>Refresh();
         choose.Click += (_, _) => Refresh();
         buttons.Children.Add(cancel);
         proceed.Margin = new Thickness(8, 0, 0, 0);

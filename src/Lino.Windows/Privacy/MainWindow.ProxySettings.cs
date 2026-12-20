@@ -364,6 +364,16 @@ public partial class MainWindow
         }
     }
 
+    internal bool SaveNamedHttpPairs(IReadOnlyList<SavedHttpProxyChain> pairs)
+    {
+        if (SharedManagedSpaceLatched || !ready) return false;
+        var old=settings.SavedHttpChains;
+        settings.SavedHttpChains=[..pairs];
+        bool saved=false;
+        try {return saved=profile.SaveSettings();}
+        finally {if(!saved) settings.SavedHttpChains=old;}
+    }
+
     internal bool SaveNamedProxies(IReadOnlyList<SavedProxyProfile> proxies)
     {
         if (SharedManagedSpaceLatched) return false;

@@ -75,17 +75,29 @@ static partial class Program
         var session=(BrowserSession)typeof(MainWindow).GetField("session",FixtureInstance)!.GetValue(window)!;
         var mutedSpace=new SpaceState { Name="Unselected fixture Space" };
         session.Spaces.Add(mutedSpace);
-        async Task<JsonObject> ListSpaces() => await RequestFixtureAgent(new JsonObject { ["method"]="space.list" });
+        var unapproved=await RequestFixtureAgent(new JsonObject { ["method"]="space.list" });
+        Check((string?)unapproved["code"]=="SESSION_REQUIRED","the enabled listener denies an unapproved client");
+        Guid claim=Guid.NewGuid();
+        await Connect(claim,accept:false);
+        Check((string?)(await RequestFixtureAgent(new JsonObject { ["method"]="space.list" },claim))["code"]=="SESSION_REQUIRED",
+            "declining the native prompt grants nothing");
+        await Connect(claim,accept:true);
+        async Task<JsonObject> ListSpaces() => await RequestFixtureAgent(new JsonObject { ["method"]="space.list" },claim);
         var defaultList=await ListSpaces();
         Check(defaultList["spaces"]!.AsArray().Count==1 && (string?)defaultList["bound_space_id"]==space,
             "production pipe lists only the current workspace by default");
-        var wrongSpace=await RequestFixtureAgent(new JsonObject { ["method"]="tab.list", ["space"]=mutedSpace.Id.ToString() });
+        var connections=typeof(MainWindow).GetProperty("AgentConnections",FixtureInstance)!;
+        var firstConnection=((System.Collections.IEnumerable)connections.GetValue(window)!).Cast<object>().Single();
+        int firstId=(int)firstConnection.GetType().GetProperty("Id")!.GetValue(firstConnection)!;
+        Guid otherClaim=Guid.NewGuid();
+        await Connect(otherClaim,accept:true);
+        var wrongSpace=await RequestFixtureAgent(new JsonObject { ["method"]="tab.list", ["space"]=mutedSpace.Id.ToString() },claim);
         Check((string?)wrongSpace["code"]=="SPACE_NOT_FOUND","explicit filter cannot read the other workspace");
         settings.AgentWorkspaceId=mutedSpace.Id;
         var pinned=await ListSpaces();
-        Check(pinned["spaces"]!.AsArray().Count==1 && (string?)pinned["bound_space_id"]==mutedSpace.Id.ToString(),
-            "explicit workspace restricts production metadata even when another Space is foreground");
-        var forbidden=await RequestFixtureFind(space,tab);
+        Check(pinned["spaces"]!.AsArray().Count==0,
+            "a granted connection cannot follow a workspace change");
+        var forbidden=await RequestFixtureFind(space,tab,claim);
         Check((string?)forbidden["code"]=="FIND_UNAVAILABLE" && !bar.IsVisible,
             "app cannot request actions in a foreground Space outside the permitted workspace");
         session.Spaces.Remove(mutedSpace);
@@ -94,7 +106,7 @@ static partial class Program
         session.Spaces.Add(mutedSpace);
         settings.AgentWorkspaceId=null;
 
-        var wrong=await RequestFixtureFind(space,Guid.NewGuid().ToString());
+        var wrong=await RequestFixtureFind(space,Guid.NewGuid().ToString(),claim);
         Check((string?)wrong["code"]=="FIND_UNAVAILABLE" && !bar.IsVisible,
             "a different tab cannot prompt or open Find");
         await Prompt(async dialog=>{
@@ -136,6 +148,18 @@ static partial class Program
             "the next document is ready for the revocation check");
         lastRequest.SetValue(null,null);
         await Prompt(dialog=>{
+            Check((bool)typeof(MainWindow).GetMethod("RevokeAgentConnection",FixtureInstance)!.Invoke(window,[firstId])!,
+                "the production Settings revocation entrypoint removes the connection during confirmation");
+            Answer(dialog,6);
+            return Task.CompletedTask;
+        });
+        Check(!bar.IsVisible && input.Text=="","Yes cannot apply a request after its connection was revoked");
+        Check((string?)(await ListSpaces())["code"]=="SESSION_REQUIRED" &&
+            (string?)(await RequestFixtureAgent(new JsonObject { ["method"]="space.list" },otherClaim))["bound_space_id"]==space,
+            "revocation blocks the old connection and leaves the other approved connection active");
+        claim=otherClaim;
+        lastRequest.SetValue(null,null);
+        await Prompt(dialog=>{
             settings.AgentEnabled=false;
             typeof(MainWindow).GetMethod("SaveLibraryPreferences",FixtureInstance)!.Invoke(window,[true]);
             Check(hostField.GetValue(null) is null,"disabling local access stops the production host immediately");
@@ -146,7 +170,7 @@ static partial class Program
 
         async Task Prompt(Func<nint,Task> exercise)
         {
-            var response=await RequestFixtureFind(space,tab);
+            var response=await RequestFixtureFind(space,tab,claim);
             Check((string?)response["status"]=="confirmation_requested" &&
                 !response.ToJsonString().Contains(FixtureQuery,StringComparison.Ordinal),
                 "pipe acknowledges confirmation without returning query or matches");
@@ -161,6 +185,27 @@ static partial class Program
             await Until(()=>OwnPrompt(owner)==0&&window.IsActive,"confirmation finishes without stealing foreground");
         }
 
+        async Task Connect(Guid credential,bool accept)
+        {
+            typeof(MainWindow).GetField("agentConnectionFinishedAt",FixtureStatic)!.SetValue(null,null);
+            var proposal=await RequestFixtureAgent(new JsonObject { ["method"]="session.request" },credential);
+            Check((bool?)proposal["ok"]==true && !proposal.ToJsonString().Contains(credential.ToString(),StringComparison.Ordinal),
+                "native connection proposal does not expose its credential");
+            nint dialog=0;
+            try
+            {
+                await Until(()=>(dialog=OwnPrompt(owner))!=0,"native local connection prompt is owned by the fixture window");
+                Check((SendMessage(dialog,0x400,0,0).ToInt64() & 0xffff)==7,"connection prompt defaults to No");
+                Answer(dialog,accept?6:7);
+            }
+            catch
+            {
+                if(OwnPrompt(owner) is var pending && pending!=0) Answer(pending,7);
+                throw;
+            }
+            await Until(()=>OwnPrompt(owner)==0&&window.IsActive,"connection prompt closes");
+        }
+
         void Answer(nint dialog, int choice)
         {
             if (OwnPrompt(owner)!=dialog || FixtureGetDlgItem(dialog,choice)==0 ||
@@ -169,11 +214,12 @@ static partial class Program
         }
     }
 
-    static Task<JsonObject> RequestFixtureFind(string space,string tab) =>
-        RequestFixtureAgent(new JsonObject { ["method"]="tab.request_find", ["space"]=space, ["tab"]=tab, ["query"]=FixtureQuery });
+    static Task<JsonObject> RequestFixtureFind(string space,string tab,Guid claim) =>
+        RequestFixtureAgent(new JsonObject { ["method"]="tab.request_find", ["space"]=space, ["tab"]=tab, ["query"]=FixtureQuery },claim);
 
-    static async Task<JsonObject> RequestFixtureAgent(JsonObject request)
+    static async Task<JsonObject> RequestFixtureAgent(JsonObject request,Guid? claim=null)
     {
+        if(claim is { } credential)request["session"]=credential.ToString();
         using var identity=WindowsIdentity.GetCurrent();
         var user=identity.User ?? throw new InvalidOperationException("No Windows user SID.");
         using var pipe=new NamedPipeClientStream(".",FixturePipeName(),PipeDirection.InOut,
@@ -213,7 +259,8 @@ static partial class Program
         if(pid!=Environment.ProcessId) return 0;
         var title=new StringBuilder(100);
         FixtureGetWindowText(dialog,title,title.Capacity);
-        return title.ToString() is "Lino · Confirm find in page" or "Lino · 确认页内查找" ? dialog : 0;
+        return title.ToString() is "Lino · Confirm find in page" or "Lino · 确认页内查找" or
+            "Lino · Approve local connection" or "Lino · 批准本机连接" ? dialog : 0;
     }
 
     [DllImport("kernel32.dll",EntryPoint="WaitNamedPipeW",CharSet=CharSet.Unicode,SetLastError=true)]

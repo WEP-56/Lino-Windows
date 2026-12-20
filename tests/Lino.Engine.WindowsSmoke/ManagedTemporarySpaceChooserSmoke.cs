@@ -56,7 +56,7 @@ internal static partial class ManagedTemporarySpaceWindowSmoke
         },DispatcherPriority.Background);
 
         ManagedTemporarySpaceDialog.Selection? selection;
-        try { selection=ManagedTemporarySpaceDialog.Choose(owner,profiles); }
+        try { selection=ManagedTemporarySpaceDialog.Choose(owner,profiles,[]); }
         finally { if(verify.Status==DispatcherOperationStatus.Pending) verify.Abort(); }
 
         await verify.Task;
@@ -64,6 +64,44 @@ internal static partial class ManagedTemporarySpaceWindowSmoke
         Console.WriteLine(expectedEnabled
             ? "PASS native managed chain chooser lists eligible exits, resets selection and cancels without an archive"
             : "PASS native managed chooser keeps the disabled chain controls absent and cancels without an archive");
+
+        if(expectedEnabled)
+        {
+            var pair=SavedHttpProxyChains.Create("Fixture named pair",profiles[0],profiles[1],profiles,[]);
+            var unavailable=pair with
+            {
+                Id=Guid.NewGuid(),Name="Fixture unavailable",Second=new(Guid.NewGuid(),profiles[1].Endpoint)
+            };
+            var verifyPreset=owner.Dispatcher.InvokeAsync(() =>
+            {
+                var dialog=owner.OwnedWindows.Cast<Window>().Single(window=>!before.Contains(window) && window.IsVisible);
+                try
+                {
+                    var controls=Tree(dialog).ToArray();
+                    var presets=controls.OfType<ComboBox>().Single(box=>box.Items.Count==3 &&
+                        box.Items[1]?.ToString()?.Contains(pair.Name,StringComparison.Ordinal)==true);
+                    var entry=controls.OfType<ComboBox>().Single(box=>box!=presets && box.IsVisible);
+                    var cancel=controls.OfType<Button>().Single(button=>button.IsCancel);
+                    entry.SelectedIndex=0;
+                    var manual=controls.OfType<CheckBox>().Single(box=>box.IsEnabled);
+                    Require(presets.Items[1]?.ToString()?.Contains("Fixture first → Fixture exit",StringComparison.Ordinal)==true,
+                        "a named preset displays the entry and exit in order");
+                    Require(presets.Items[2]?.ToString()?.StartsWith(unavailable.Name,StringComparison.Ordinal)==true,
+                        "the unavailable preset remains distinguishable from the live entry");
+                    presets.SelectedIndex=1;
+                    Require(!entry.IsEnabled && !manual.IsEnabled,"choosing a named pair disables manual route changes");
+                    presets.SelectedIndex=0;
+                    Require(entry.IsEnabled && manual.IsEnabled,"returning to manual restores the original controls");
+                    cancel.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                }
+                finally {if(dialog.IsVisible) dialog.Close();}
+            },DispatcherPriority.Background);
+            try {selection=ManagedTemporarySpaceDialog.Choose(owner,profiles,[pair,unavailable]);}
+            finally {if(verifyPreset.Status==DispatcherOperationStatus.Pending) verifyPreset.Abort();}
+            await verifyPreset.Task;
+            Require(selection is null,"a selected named pair can be canceled without starting a window");
+            Console.WriteLine("PASS native chooser shows ordered named HTTP pair and restores manual controls");
+        }
 
         static void Require(bool condition,string detail)
         {

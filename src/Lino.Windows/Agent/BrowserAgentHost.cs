@@ -17,6 +17,14 @@ public sealed class BrowserAgentHost : IDisposable
     internal bool IsListening => !stop.IsCancellationRequested && !loop.IsCompleted;
     public BrowserAgentHost(Dispatcher dispatcher, Func<IReadOnlyList<AgentSpace>> readSpaces,
         Func<AgentFocusRequest, Action<bool>?>? prepareFocus = null)
+        : this(dispatcher,request =>
+        {
+            if (!AgentContract.IsFocusRequest(request)) return (AgentContract.Query(request, readSpaces()), null);
+            return (AgentContract.PrepareFocus(request, prepareFocus, out var complete),complete);
+        })
+    { }
+
+    internal BrowserAgentHost(Dispatcher dispatcher,Func<JsonObject,(JsonObject Reply,Action<bool>? Complete)> dispatch)
     {
         using var identity = WindowsIdentity.GetCurrent();
         var user = identity.User ?? throw new InvalidOperationException("No Windows user SID.");
@@ -28,11 +36,11 @@ public sealed class BrowserAgentHost : IDisposable
         acl.AddAccessRule(new PipeAccessRule(user, PipeAccessRights.FullControl, AccessControlType.Allow));
         pipe = NamedPipeServerStreamAcl.Create(AgentContract.PipeName(user), PipeDirection.InOut, 1,
             PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.FirstPipeInstance, 4096, 8192, acl);
-        loop = Serve(dispatcher, readSpaces, prepareFocus, stop.Token);
+        loop = Serve(dispatcher, dispatch, stop.Token);
     }
 
-    async Task Serve(Dispatcher dispatcher, Func<IReadOnlyList<AgentSpace>> readSpaces,
-        Func<AgentFocusRequest, Action<bool>?>? prepareFocus, CancellationToken stopToken)
+    async Task Serve(Dispatcher dispatcher, Func<JsonObject,(JsonObject Reply,Action<bool>? Complete)> dispatch,
+        CancellationToken stopToken)
     {
         try {
             while (!stopToken.IsCancellationRequested) {
@@ -43,7 +51,7 @@ public sealed class BrowserAgentHost : IDisposable
                 bool replied = false;
                 try {
                     var request = await AgentContract.ReadAsync(pipe, AgentContract.RequestLimit, deadline.Token).ConfigureAwait(false);
-                    var (reply, complete) = await dispatcher.InvokeAsync(() => Dispatch(request),
+                    var (reply, complete) = await dispatcher.InvokeAsync(() => dispatch(request),
                         DispatcherPriority.Background, deadline.Token).Task.ConfigureAwait(false);
                     finish = complete;
                     await AgentContract.WriteAsync(pipe, reply, AgentContract.ReplyLimit, deadline.Token).ConfigureAwait(false);
@@ -61,12 +69,6 @@ public sealed class BrowserAgentHost : IDisposable
             }
         } catch (Exception e) when (stopToken.IsCancellationRequested && e is OperationCanceledException or ObjectDisposedException or IOException) { }
 
-        (JsonObject Reply, Action<bool>? Complete) Dispatch(JsonObject request)
-        {
-            if (!AgentContract.IsFocusRequest(request)) return (AgentContract.Query(request, readSpaces()), null);
-            var reply = AgentContract.PrepareFocus(request, prepareFocus, out var complete);
-            return (reply, complete);
-        }
     }
 
     public void Dispose()

@@ -34,6 +34,12 @@ internal static partial class ManagedTemporarySpaceWindowSmoke
             var preferences=ownerSpace.Preferences.ToArray();
             settings.SavedProxies.AddRange([entry,exit]);
             var catalog=settings.SavedProxies.ToArray();
+            var originalPairs=settings.SavedHttpChains;
+            var pair=SavedHttpProxyChains.Create("Native ordered pair",entry,exit,catalog,originalPairs);
+            if(!owner.SaveNamedHttpPairs([..originalPairs,pair]) ||
+                ownerProfile.Store.LoadSettings().SavedHttpChains.LastOrDefault()!=pair)
+                throw new InvalidOperationException("The real settings save path did not round-trip the named pair.");
+            pair=ownerProfile.Store.LoadSettings().SavedHttpChains.Last();
             MainWindow? window=null;
             bool closed=false;
             using var stop=CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -43,6 +49,23 @@ internal static partial class ManagedTemporarySpaceWindowSmoke
             {
                 if(!reject)
                 {
+                    var chosen=ManagedTemporarySpaceDialog.SelectPreset(pair,archivePath,catalog,settings.SavedHttpChains)
+                        ?? throw new InvalidOperationException("The named pair was not selectable.");
+                    settings.SavedProxies.Remove(exit);
+                    try
+                    {
+                        if(await owner.OpenManagedTemporarySpaceAsync(chosen,token) is not null ||
+                            ManagedTemporarySpaceDialog.SelectPreset(pair,archivePath,settings.SavedProxies,settings.SavedHttpChains) is not null)
+                            throw new InvalidOperationException("A removed pair hop was offered or launched.");
+                    }
+                    finally {settings.SavedProxies.Add(exit);}
+                    settings.SavedHttpChains=originalPairs;
+                    try
+                    {
+                        if(await owner.OpenManagedTemporarySpaceAsync(chosen,token) is not null)
+                            throw new InvalidOperationException("A removed pair was launched from a stale selection.");
+                    }
+                    finally {settings.SavedHttpChains=[..originalPairs,pair];}
                     var stale=exit with {Endpoint=entry.Endpoint};
                     if(await owner.OpenManagedTemporarySpaceAsync(new(entry,archivePath,SecondHop:stale),token) is not null)
                         throw new InvalidOperationException("A stale chain profile opened a managed window.");
@@ -57,7 +80,9 @@ internal static partial class ManagedTemporarySpaceWindowSmoke
                 }
                 else unexpectedExit=second.AcceptTcpClientAsync(stop.Token).AsTask();
 
-                window=await owner.OpenManagedTemporarySpaceAsync(new(entry,archivePath,SecondHop:exit),token)
+                var selected=ManagedTemporarySpaceDialog.SelectPreset(pair,archivePath,catalog,settings.SavedHttpChains)
+                    ?? throw new InvalidOperationException("The named preset resolver did not return the expected pair.");
+                window=await owner.OpenManagedTemporarySpaceAsync(selected,token)
                     ?? throw new InvalidOperationException("The staged two-hop managed window did not open.");
                 window.Closed+=(_,_)=>closed=true;
                 if(first.Pending() || second.Pending() || unexpectedExit?.IsCompleted==true)
@@ -126,13 +151,15 @@ internal static partial class ManagedTemporarySpaceWindowSmoke
                 await retirement.WaitAsync(token);
                 await RequirePortClosedAsync(port,token);
                 if(!closed || !before.SetEquals(Application.Current.Windows.OfType<MainWindow>()) ||
-                   !settings.SavedProxies.SequenceEqual(catalog) || !ownerSpace.Tabs.Select(t=>t.Id).SequenceEqual(tabs) ||
+                   !settings.SavedProxies.SequenceEqual(catalog) || !settings.SavedHttpChains.SequenceEqual([..originalPairs,pair]) ||
+                   !ownerSpace.Tabs.Select(t=>t.Id).SequenceEqual(tabs) ||
                    !ownerSpace.Preferences.SequenceEqual(preferences) || ownerProfile.Store.GetHistory(ownerSpace.Id).Count!=0)
                     throw new InvalidOperationException("The managed chain changed the normal window, catalog, route or history.");
                 Console.WriteLine($"HTTP chain {scenario}: front closed after exact browser retirement");
             }
             finally
             {
+                settings.SavedHttpChains=originalPairs;
                 try
                 {
                     if(window is not null && !closed) window.Close();

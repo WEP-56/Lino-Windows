@@ -3,6 +3,7 @@
   <ItemGroup>
     <Compile Include="../../src/Lino.Windows/Agent/AgentContract.cs" Link="AgentContract.cs" />
     <Compile Include="../../src/Lino.Windows/Agent/LocalAgentSetup.cs" Link="LocalAgentSetup.cs" />
+    <Compile Include="../../src/Lino.Windows/Agent/LocalAgentGrants.cs" Link="LocalAgentGrants.cs" />
     <Compile Include="../../src/Lino.Agent/Mcp.cs" Link="Mcp.cs" />
   </ItemGroup>
 </Project>

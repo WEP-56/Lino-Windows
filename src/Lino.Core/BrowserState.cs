@@ -59,6 +59,7 @@ public sealed class BrowserSettings
     public string SettingsSection { get; set; } = "general";
     public Dictionary<string, string> ShortcutOverrides { get; set; } = [];
     public List<Privacy.SavedProxyProfile> SavedProxies { get; set; } = [];
+    public List<Privacy.SavedHttpProxyChain> SavedHttpChains { get; set; } = [];
     public bool AgentEnabled { get; set; }
     // null follows the selected normal Space. An unavailable explicit ID is never a fallback.
     public Guid? AgentWorkspaceId { get; set; }

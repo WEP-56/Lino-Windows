@@ -115,6 +115,24 @@ internal static partial class LibraryWindows
             AutomationProperties.SetName(find,L("Allow find-in-page requests","允许请求页内查找"));
             SwitchStyle(find);
             var bridgeStatus=Label("",12,muted:true);
+            var connections=new StackPanel();
+            void RefreshConnections()
+            {
+                connections.Children.Clear();
+                foreach(var grant in owner.AgentConnections)
+                {
+                    var workspaceName=owner.SpaceSettingsTargets.FirstOrDefault(item=>item.Id==grant.SpaceId)?.Name
+                        ?? L("Unavailable Space","空间不可用");
+                    var label=Label(L($"Connection {grant.Id} · {workspaceName}",$"连接 {grant.Id} · {workspaceName}"),13);
+                    var revoke=Button(L("Revoke","撤销"),()=>{
+                        owner.RevokeAgentConnection(grant.Id);
+                        RefreshConnections();
+                    });
+                    connections.Children.Add(SettingsCard(label,revoke,"Lock"));
+                }
+                if(connections.Children.Count==0)
+                    connections.Children.Add(Label(L("No approved connections","没有已批准的连接"),12,muted:true));
+            }
             bridgeStatus.TextWrapping=TextWrapping.Wrap;
             AutomationProperties.SetLiveSetting(bridgeStatus,AutomationLiveSetting.Polite);
             void RefreshBridgeStatus()
@@ -133,6 +151,7 @@ internal static partial class LibraryWindows
                 focus.IsEnabled=find.IsEnabled=settings.AgentEnabled;
                 Save();
                 RefreshBridgeStatus();
+                RefreshConnections();
             };
             find.Click+=(_,_)=>{settings.AgentFindEnabled=find.IsChecked==true;Save();};
             focus.Click+=(_,_)=>{settings.AgentTabFocusEnabled=focus.IsChecked==true;Save();};
@@ -203,6 +222,14 @@ internal static partial class LibraryWindows
             setup.TextWrapping=TextWrapping.Wrap;
             p.Children.Add(SettingsCard(setup,copy));
             p.Children.Add(copyFeedback);
+            Hint(p,L("From your MCP client, call lino_connect and explicitly approve in the foreground browser. Local listener access alone is not approval. Connections expire after one hour or when Lino closes.",
+                "在 MCP 客户端调用 lino_connect，然后在前台浏览器明确批准。仅开启本机监听不等于授权。连接在一小时后或退出 Lino 时失效。"));
+            Heading(p,L("Approved connections","已批准的连接"));
+            p.Children.Add(SettingsCard(Label(L("Refresh to see disconnected or expired connections. Revoking stops future reads and pending confirmations.",
+                "刷新可查看已断开或过期后的列表。撤销会阻止后续读取和待确认操作。"),12,muted:true),
+                Button(L("Refresh","刷新"),RefreshConnections)));
+            p.Children.Add(connections);
+            RefreshConnections();
         }
         void Spaces()
         {
@@ -334,6 +361,11 @@ internal static partial class LibraryWindows
                     ()=>owner.SpaceSettingsTargets,owner.SaveNamedProxies));
             manage.HorizontalAlignment=HorizontalAlignment.Left;
             p.Children.Add(SettingsCard(manage));
+            var chains=Button(L("Manage saved HTTP pairs…","管理已保存的 HTTP 代理组合…"),()=>
+                Lino.Windows.Privacy.SavedHttpProxyChainDialog.Edit(w,()=>settings.SavedProxies,
+                    ()=>settings.SavedHttpChains ?? [],owner.SaveNamedHttpPairs));
+            chains.HorizontalAlignment=HorizontalAlignment.Left;
+            p.Children.Add(SettingsCard(chains));
         });
         var passwords=L("Passwords","密码");
         Section("passwords",passwords,"Lock",()=>{

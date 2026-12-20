@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Reflection;
 using System.Text;
 using Lino.Core;
+using Lino.Core.Privacy;
 using Microsoft.Data.Sqlite;
 
 // Subprocesses open independent connections and CLR heaps against the same temporary SQLite file.
@@ -58,6 +59,31 @@ void Check(bool ok, string name)
 
 try
 {
+    using(var pairStore=new BrowserStore(Path.Combine(dir,"Pairs.db")))
+    {
+        var pairSettings=pairStore.LoadSettings();
+        var a=SavedProxyProfiles.Create("Entry","http://entry.invalid:7010",[]);
+        var b=SavedProxyProfiles.Create("Exit","http://exit.invalid:7020",[a]);
+        Check(pairSettings.SavedHttpChains.Count==0,"legacy/default settings have no saved HTTP pair");
+        var pair=SavedHttpProxyChains.Create("Work pair",a,b,[a,b],[]);
+        pairSettings.SavedProxies=[a,b];
+        pairSettings.SavedHttpChains=[pair];
+        pairStore.SaveSettings(pairSettings);
+        var loaded=pairStore.LoadSettings();
+        Check(loaded.SavedHttpChains.Single()==pair &&
+            SavedHttpProxyChains.TryResolve(pair,loaded.SavedProxies,loaded.SavedHttpChains,out var entry,out var exit) &&
+            entry==a && exit==b,"named HTTP pair round-trips SQLite with exact ordered nodes");
+        Check(!SavedHttpProxyChains.TryResolve(pair,[a,b with{Endpoint="http://changed.invalid:7020"}],[pair],out _,out _) &&
+            !SavedHttpProxyChains.TryResolve(pair,[a,b with{Id=Guid.NewGuid()}],[pair],out _,out _) &&
+            !SavedHttpProxyChains.TryResolve(pair,[a,b,b],[pair],out _,out _) &&
+            !SavedHttpProxyChains.TryResolve(pair,[a,b,b with{Id=Guid.NewGuid()}],[pair],out _,out _) &&
+            !SavedHttpProxyChains.TryResolve(pair,[a,b],[pair,pair with{Id=Guid.NewGuid()}],out _,out _) &&
+            !SavedHttpProxyChains.TryResolve(pair,[a,b],[],out _,out _),
+            "named HTTP pair never silently retargets edited, replaced or ambiguous catalog rows");
+        var renamed=a with{Name="New display name"};
+        Check(SavedHttpProxyChains.TryResolve(pair,[renamed,b],[pair],out var sameEntry,out _) && sameEntry==renamed,
+            "display-only node rename retains exact named HTTP pair route");
+    }
     Guid spaceId, workId, tabId, dlId;
     var sentinel = Path.Combine(dir,"do-not-touch.txt");
     File.WriteAllText(sentinel,"user download");
