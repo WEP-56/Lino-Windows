@@ -127,6 +127,26 @@ internal static class Program
                 // controlled tasks rather than racing WebView2's startup time.
                 var closedSurface=(TabSurface)x.FindName("Surface");
                 var liveSurface=(TabSurface)y.FindName("Surface");
+                var beginBlock=profileType.GetMethod("TryBlockSpaceRenderers",Internal)!;
+                IDisposable? Block(Guid id)=>(IDisposable?)beginBlock.Invoke(profile,[id]);
+                using (var lease=Block(copy.Id) ?? throw new InvalidOperationException("Expected a fresh renderer lease."))
+                {
+                    Check(Block(copy.Id)==null,"one Space lease cannot be acquired twice");
+                    Check(!await closedSurface.ShowAsync(copy.Id.ToString(),"blocked-a",null) &&
+                        !await liveSurface.ShowAsync(copy.Id.ToString(),"blocked-b",null) && !RouteNeedsRestart(y,copy.Id),
+                        "both real HWNDs reject ShowAsync before touching native setup for the leased Space");
+                    Check(await closedSurface.ShowAsync(aId.ToString(),"unaffected",null).WaitAsync(TimeSpan.FromSeconds(15)) &&
+                        RouteNeedsRestart(x,aId),"an unrelated Space can still start its renderer");
+                    closedSurface.CloseTab("unaffected");
+                    lease.Dispose();
+                    using var replacement=Block(copy.Id) ?? throw new InvalidOperationException("Expected a replacement lease.");
+                    lease.Dispose();
+                    Check(!await liveSurface.ShowAsync(copy.Id.ToString(),"blocked-b",null),
+                        "disposing a stale lease cannot release its replacement");
+                }
+                Check(await liveSurface.ShowAsync(copy.Id.ToString(),"unblocked",null).WaitAsync(TimeSpan.FromSeconds(15)) &&
+                    RouteNeedsRestart(y,copy.Id),"releasing the lease admits native setup for the same Space");
+                liveSurface.CloseTab("unblocked");
                 var observer=typeof(TabSurface).GetProperty("NativeSpaceWorkStarted",Internal)!;
                 var hasPending=profileType.GetMethod("HasPendingNativeSpaceWork",Internal)!;
                 bool Pending(Guid id)=>(bool)hasPending.Invoke(profile,[id])!;

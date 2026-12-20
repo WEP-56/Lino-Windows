@@ -67,6 +67,7 @@ public sealed partial class TabSurface : ContentControl, IDisposable
     public Func<string,Task<string?>>? CreatePopupTabAsync { get; set; }
     public Func<string,string?>? ProxyForSpace { get; set; }
     internal Action<string,Task>? NativeSpaceWorkStarted { get; set; }
+    internal Func<string,bool>? IsSpaceRendererBlocked { get; set; }
     public Func<string,string?>? LanguageForSpace { get; set; }
     public Func<string,string,string,bool>? BlockRequest { get; set; }
     public Func<string,string,string,ResourceKind,bool>? TypedBlockRequest { get; set; }
@@ -94,12 +95,14 @@ public sealed partial class TabSurface : ContentControl, IDisposable
         Content = host;
     }
 
-    public async Task ShowAsync(string spaceId, string tabId, string? url)
+    // False means setup was not admitted; native setup failures still use PageChanged.
+    public async Task<bool> ShowAsync(string spaceId, string tabId, string? url)
     {
         VerifyAccess();
         ObjectDisposedException.ThrowIf(disposed, this);
         ArgumentException.ThrowIfNullOrWhiteSpace(spaceId);
         ArgumentException.ThrowIfNullOrWhiteSpace(tabId);
+        if (IsSpaceRendererBlocked?.Invoke(spaceId)==true) return false;
         if (pages.TryGetValue(tabId, out var page) && page.SpaceId != spaceId)
             throw new InvalidOperationException("A tab cannot share a renderer across Spaces.");
         if (page == null)
@@ -123,6 +126,7 @@ public sealed partial class TabSurface : ContentControl, IDisposable
         await page.Initialization;
         StartMediaPolling();
         if (selected == page && !page.Closed) Emit(page);
+        return true;
     }
 
     async Task InitializeAsync(Page page)

@@ -88,10 +88,14 @@ public partial class MainWindow : Window
             (!bool.TryParse(target.Preferences.GetValueOrDefault("privacy.generalAutofill"),out var enabled) || enabled);
         Surface.ProxyForSpace = ResolveSpaceProxy;
         if (!privateMode)
+        {
             Surface.NativeSpaceWorkStarted = (raw,task) =>
             {
                 if (Guid.TryParse(raw,out var id)) profile.TrackNativeSpaceWork(id,task);
             };
+            Surface.IsSpaceRendererBlocked = raw =>
+                Guid.TryParse(raw,out var id) && profile.IsSpaceRendererBlocked(id);
+        }
         Surface.LanguageForSpace = raw => Guid.TryParse(raw,out var id) && session.Spaces.FirstOrDefault(s=>s.Id==id) is { } space
             ? BrowserLanguage.Resolve(space.Preferences) : null;
         Surface.TrackingLevel = raw => Guid.TryParse(raw,out var id) && session.Spaces.FirstOrDefault(s=>s.Id==id) is { } target
@@ -287,13 +291,14 @@ public partial class MainWindow : Window
         return imported;
     }
     private async Task<string?> CreatePopupTarget(string key){
-        if(!ready||!Guid.TryParse(key,out var id)||session.Spaces.FirstOrDefault(s=>s.Id==id) is not {} owner)return null;
+        if(!ready||!Guid.TryParse(key,out var id)||session.Spaces.FirstOrDefault(s=>s.Id==id) is not {} owner||
+            (!privateMode&&profile.IsSpaceRendererBlocked(id)))return null;
         EndAddressEdit();CloseFloatingAddress();
         var t=new TabState{Url="about:blank",Title=L("New Tab","新建标签页")};
         owner.Tabs.Insert(0,t);profile.Windows.Select(cursor,owner.Id,t.Id);ProfileChanged();
         CloseLauncher();CloseFind();ErrorBox.Visibility=Visibility.Collapsed;
         shownTab=t.Id;rendererSpaces[t.Id]=owner.Id;
-        await Surface.ShowAsync(key,t.Id.ToString(),null);return t.Id.ToString();
+        return await Surface.ShowAsync(key,t.Id.ToString(),null) ? t.Id.ToString() : null;
     }
     private void PlaceRail(){
         var definitions=ShellGrid.ColumnDefinitions;
@@ -430,6 +435,7 @@ public partial class MainWindow : Window
     private async Task ShowActive(bool retry=false)
     {
         var t=Active;
+        if(t!=null&&!privateMode&&profile.IsSpaceRendererBlocked(Space.Id))return;
         if(videoFullscreen&&shownTab!=t?.Id)SetFrameFullscreen(false,contentOwned:true);
         if(shownTab!=t?.Id){EndAddressEdit();CloseFloatingAddress();}
         shownTab=t?.Id;CloseFind();CloseLauncher();ErrorBox.Visibility=Visibility.Collapsed;
@@ -437,7 +443,7 @@ public partial class MainWindow : Window
         Surface.Visibility=Visibility.Visible;
         rendererSpaces[t.Id]=Space.Id;
         try{
-            await Surface.ShowAsync(Space.Id.ToString(),t.Id.ToString(),t.Url);
+            if(!await Surface.ShowAsync(Space.Id.ToString(),t.Id.ToString(),t.Url))return;
             if(ready&&Active==t){if(retry)Surface.Reload();else RefreshContentFullscreen(t.Id.ToString());}
         }
         catch(Exception e){ if(ready&&Active==t){ErrorText.Text=e.Message;ErrorBox.Visibility=Visibility.Visible;} }

@@ -31,7 +31,7 @@ public sealed partial class TabSurface
     public void Stop() => selected?.Core?.Stop();
     public void Reload()
     {
-        if (selected is not { } p) return;
+        if (selected is not { } p || IsSpaceRendererBlocked?.Invoke(p.SpaceId)==true) return;
         if (!p.NativeInvalid) { p.Core?.Reload(); return; }
         var address = p.PendingUrl ?? p.Url;
         CloseTab(p.TabId);

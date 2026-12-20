@@ -13,6 +13,7 @@ internal sealed class BrowserProfile : IDisposable
     // the dispatcher. Failed or closed attempts cannot make a Space unused.
     private readonly HashSet<Guid> requestedSpaceEnvironments = [];
     private readonly Dictionary<Guid,HashSet<Task>> nativeSpaceWork = [];
+    private readonly HashSet<Guid> rendererLeases = [];
     private bool disposed,stale;
     internal BrowserStore Store { get; }
     internal BrowserSettings Settings { get; }
@@ -64,6 +65,33 @@ internal sealed class BrowserProfile : IDisposable
     {
         save.Dispatcher.VerifyAccess();
         return nativeSpaceWork.TryGetValue(spaceId,out var work) && work.Any(task=>!task.IsCompleted);
+    }
+
+    internal bool IsSpaceRendererBlocked(Guid spaceId)
+    {
+        save.Dispatcher.VerifyAccess();
+        return disposed || rendererLeases.Contains(spaceId);
+    }
+
+    internal IDisposable? TryBlockSpaceRenderers(Guid spaceId)
+    {
+        save.Dispatcher.VerifyAccess();
+        if (disposed || stale || !Session.Spaces.Any(space=>space.Id==spaceId) ||
+            !rendererLeases.Add(spaceId)) return null;
+        return new RendererLease(this,spaceId);
+    }
+
+    private sealed class RendererLease(BrowserProfile owner, Guid spaceId) : IDisposable
+    {
+        private bool released;
+
+        public void Dispose()
+        {
+            owner.save.Dispatcher.VerifyAccess();
+            if (released) return;
+            released=true;
+            owner.rendererLeases.Remove(spaceId);
+        }
     }
 
     internal void Persist()
