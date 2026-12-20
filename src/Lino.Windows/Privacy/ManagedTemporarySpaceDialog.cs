@@ -53,13 +53,15 @@ internal static class ManagedTemporarySpaceDialog
             body.Children.Add(ToolWindow.Label(L("No eligible saved proxies.", "没有可用的已保存代理。"), 12, muted: true));
 
         string? archivePath = null;
-        var archive = ToolWindow.Label(L("No archive selected", "尚未选择压缩包"), 12, muted: true);
+        var archive = ToolWindow.Label(
+            L("Requires the official sing-box 1.14.7 Windows x64 ZIP. Lino does not download it or save your selection.",
+              "需要官方 sing-box 1.14.7 Windows x64 ZIP。Lino 不会自动下载，也不会保存本次选择。"), 12, muted: true);
         archive.TextWrapping = TextWrapping.Wrap;
         var choose = ToolWindow.Button(L("Choose local archive…", "选择本地压缩包…"), () =>
         {
             var picker = new OpenFileDialog
             {
-                Title = L("Choose the official pinned sing-box Windows x64 ZIP", "选择指定版本的官方 sing-box Windows x64 ZIP"),
+                Title = L("Choose the official sing-box 1.14.7 Windows x64 ZIP", "选择官方 sing-box 1.14.7 Windows x64 ZIP"),
                 CheckFileExists = true, Multiselect = false,
                 Filter = L("ZIP archives (*.zip)|*.zip", "ZIP 压缩包 (*.zip)|*.zip")
             };

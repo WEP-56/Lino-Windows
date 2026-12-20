@@ -49,6 +49,13 @@ internal static class ManagedTemporarySpaceWindowSmoke
             var parentSpace=ownerProfile.Session.Spaces.Single();
             settings.AgentWorkspaceId=parentSpace.Id;
             int originalTabCount=parentSpace.Tabs.Count;
+            await RejectInvalidArchiveAsync(owner,proxy,token);
+            upstream.RequireNoStartupTraffic();
+            if (!owner.IsLoaded || !owner.IsVisible || !settings.AgentEnabled ||
+                settings.AgentWorkspaceId!=parentSpace.Id || settings.SavedProxies.Single()!=proxy ||
+                parentSpace.Tabs.Count!=originalTabCount || ownerProfile.Store.GetHistory(parentSpace.Id).Count!=0)
+                throw new InvalidOperationException("The rejected startup changed the owner window, preferences, tabs or history.");
+            Console.WriteLine("PASS invalid pinned archive closed the exact staged managed window without upstream or owner changes");
             managed=await owner.OpenManagedTemporarySpaceAsync(
                 new ManagedTemporarySpaceDialog.Selection(proxy,archivePath),token)
                 ?? throw new InvalidOperationException("The staged managed Temporary Space did not open.");
@@ -129,6 +136,49 @@ internal static class ManagedTemporarySpaceWindowSmoke
                     finally { Application.Current.Resources.MergedDictionaries.Remove(resources); }
                 }
             }
+        }
+    }
+
+    private static async Task RejectInvalidArchiveAsync(MainWindow owner,SavedProxyProfile proxy,CancellationToken token)
+    {
+        string invalidPath=Path.Combine(Path.GetTempPath(),"Lino-invalid-archive-"+Guid.NewGuid().ToString("N")+".zip");
+        bool ownFile=false;
+        MainWindow? candidate=null;
+        bool closed=false;
+        var before=Application.Current.Windows.OfType<MainWindow>().ToHashSet();
+        try
+        {
+            using(var file=File.Open(invalidPath,FileMode.CreateNew,FileAccess.Write,FileShare.None))
+            {
+                ownFile=true;
+                file.Write("Owned synthetic fixture: this is not a release archive."u8);
+            }
+            var attempt=owner.OpenManagedTemporarySpaceAsync(new ManagedTemporarySpaceDialog.Selection(proxy,invalidPath),token);
+            // The caller is on the same dispatcher: the staged window is shown
+            // before the asynchronous verification can retire it on this thread.
+            candidate=Application.Current.Windows.OfType<MainWindow>().Single(window=>!before.Contains(window));
+            candidate.Closed+=(_,_)=>closed=true;
+            try
+            {
+                _=await attempt;
+                throw new InvalidOperationException("An invalid archive did not explicitly fail managed startup.");
+            }
+            catch(InvalidDataException) { }  // Pinned release rejected the owned fixture before launching.
+            if (!closed || candidate.IsVisible || !candidate.ManagedTemporaryRetirement.IsCompletedSuccessfully ||
+                !before.SetEquals(Application.Current.Windows.OfType<MainWindow>()))
+                throw new InvalidOperationException("Failed managed startup did not retire the exact staged window.");
+        }
+        finally
+        {
+            try
+            {
+                if(candidate is not null && !closed)
+                {
+                    candidate.Close();
+                    await candidate.ManagedTemporaryRetirement.WaitAsync(TimeSpan.FromSeconds(20));
+                }
+            }
+            finally {if(ownFile) File.Delete(invalidPath);}
         }
     }
 

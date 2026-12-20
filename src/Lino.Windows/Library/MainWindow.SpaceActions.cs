@@ -84,6 +84,47 @@ public partial class MainWindow
         finally { managedLifetime?.Dispose(); }
     }
 
+    // Leave staged off until the native managed-window CI gate is confirmed.
+    private static readonly bool ManagedTemporaryMenuEnabled = false;
+    private static bool managedTemporaryLaunchPending;
+    private bool CanOfferManagedTemporarySpace => ManagedTemporaryMenuEnabled && ready && !privateMode &&
+        OperatingSystem.IsWindows() && System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture ==
+            System.Runtime.InteropServices.Architecture.X64;
+
+    private async void NewManagedTemporarySpace()
+    {
+        if (!CanOfferManagedTemporarySpace || managedTemporaryLaunchPending) return;
+        managedTemporaryLaunchPending=true;
+        using var ownerClosed=new CancellationTokenSource();
+        void OnOwnerClosed(object? sender, EventArgs args) => ownerClosed.Cancel();
+        Closed+=OnOwnerClosed;
+        try
+        {
+            var selection=ManagedTemporarySpaceDialog.Choose(this,settings.SavedProxies);
+            if (selection is null || ownerClosed.IsCancellationRequested) return;
+            if (await OpenManagedTemporarySpaceAsync(selection,ownerClosed.Token) is null)
+                ReportFailure();
+        }
+        catch (Exception)
+        {
+            ReportFailure();
+        }
+        finally
+        {
+            Closed-=OnOwnerClosed;
+            managedTemporaryLaunchPending=false;
+        }
+
+        void ReportFailure()
+        {
+            if (ownerClosed.IsCancellationRequested || !ready || Dispatcher.HasShutdownStarted) return;
+            MessageBox.Show(this,L(
+                "The managed Temporary Space could not open. Check the selected proxy and official sing-box 1.14.7 Windows x64 ZIP, then try again. Lino did not fall back to a direct connection.",
+                "无法打开托管临时空间。请检查所选代理和官方 sing-box 1.14.7 Windows x64 ZIP 后重试。Lino 没有改用直连。"),
+                L("Managed Temporary Space","托管临时空间"),MessageBoxButton.OK,MessageBoxImage.Warning);
+        }
+    }
+
     private void NewTemporarySpace()
     {
         if (privateMode) return;

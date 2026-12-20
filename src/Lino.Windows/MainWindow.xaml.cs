@@ -269,7 +269,11 @@ public partial class MainWindow : Window
             Item("Tab",L("New Window","新建窗口"),NewBrowserWindow,"Ctrl+N");
             Item("Lock",L("New Private Window","新建隐私窗口"),NewPrivateWindow,"Ctrl+Shift+N");
             if(!privateMode)
+            {
                 Item("Tab",L("New Temporary Space in a window","在新窗口创建临时空间"),NewTemporarySpace);
+                if(CanOfferManagedTemporarySpace)
+                    Item("Tab",L("Managed Temporary Space (experimental)","托管临时空间（实验性）"),NewManagedTemporarySpace);
+            }
             Item("Reload",L("Reopen closed tab","恢复关闭的标签页"),Reopen,"Ctrl+Shift+T");
             menu.Items.Add(new Separator());
             if(!privateMode)Item("History",L("History","历史记录"),()=>OpenLibrary("History"),"Ctrl+H");
