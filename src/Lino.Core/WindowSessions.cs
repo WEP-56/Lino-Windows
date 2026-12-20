@@ -1,3 +1,5 @@
+using Lino.Core.Privacy;
+
 namespace Lino.Core;
 
 /// <summary>One durable catalog, with a separate selection in each live window.
@@ -44,17 +46,18 @@ public sealed class WindowSessions(BrowserSession session)
         view.SpaceId=spaceId;
         view.Tabs[spaceId]=tabId;
         if(ReferenceEquals(Foreground,view)){ ProjectSelection(view);ClaimCurrent(view); }
-        else if(tabId is { } newId && !writers.ContainsKey(newId)) writers[newId]=view;
+        else if(tabId is { } newId && !IsHeld(space) && !writers.ContainsKey(newId)) writers[newId]=view;
     }
 
     // A renderer can report its own title/URL to its local window, but only this
     // lease may change the durable tab metadata used by other windows or restart.
-    public bool CanWrite(View view, Guid tabId)=>writers.GetValueOrDefault(tabId)==view;
+    public bool CanWrite(View view, Guid tabId)=>writers.GetValueOrDefault(tabId)==view &&
+        !session.Spaces.Any(space=>IsHeld(space) && space.Tabs.Any(tab=>tab.Id==tabId));
 
     public void Reconcile()
     {
         var current=session.Spaces.ToDictionary(s=>s.Id);
-        var allTabs=current.Values.SelectMany(s=>s.Tabs).Select(t=>t.Id).ToHashSet();
+        var allTabs=current.Values.Where(space=>!IsHeld(space)).SelectMany(s=>s.Tabs).Select(t=>t.Id).ToHashSet();
         foreach(var id in writers.Keys.Where(id=>!allTabs.Contains(id)).ToArray())writers.Remove(id);
         foreach(var view in views)
         {
@@ -82,12 +85,18 @@ public sealed class WindowSessions(BrowserSession session)
 
     private void ClaimCurrent(View view)
     {
-        if(view.SelectedTab(view.SpaceId) is {} id)writers[id]=view;
+        if(view.SelectedTab(view.SpaceId) is {} id &&
+            session.Spaces.Any(space=>space.Id==view.SpaceId && !IsHeld(space))) writers[id]=view;
     }
 
     private void ProjectSelection(View view)
     {
         session.SelectedSpaceId=view.SpaceId;
-        foreach(var space in session.Spaces)space.SelectedTabId=view.SelectedTab(space.Id);
+        // An ordinary window may still display a held Space's logical cursor,
+        // but it must not replace the durable selection of that Space.
+        foreach(var space in session.Spaces)
+            if(!IsHeld(space)) space.SelectedTabId=view.SelectedTab(space.Id);
     }
+
+    private static bool IsHeld(SpaceState space)=>ManagedSpaceIntent.ReservesOrdinaryRenderer(space.Preferences);
 }

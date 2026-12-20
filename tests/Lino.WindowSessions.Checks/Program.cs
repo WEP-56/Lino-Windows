@@ -1,4 +1,5 @@
 using Lino.Core;
+using Lino.Core.Privacy;
 
 var root = Path.Combine(Path.GetTempPath(),"Lino-WindowSessions-"+Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(root);
@@ -62,6 +63,49 @@ try {
         ephemeral.Spaces[0].Tabs.Add(new TabState{Url="https://ephemeral.example/"});
         transient.SaveSession(ephemeral);
         Check(store.LoadSession().Spaces[0].Tabs.Count==1,"a private memory store cannot alter normal profile data");
+    }
+    string heldPath=Path.Combine(root,"held.db");
+    Guid heldId,savedId,alternateId;
+    using (var store=new BrowserStore(heldPath)) {
+        var model=store.LoadSession();
+        var held=model.Spaces.Single();
+        var saved=new TabState { Title="Held original",Url="https://fixture.test/held" };
+        var alternate=new TabState { Title="Held alternate",Url="https://fixture.test/alternate" };
+        held.Tabs.AddRange([saved,alternate]);held.SelectedTabId=saved.Id;
+        heldId=held.Id;savedId=saved.Id;alternateId=alternate.Id;
+        var normal=new SpaceState{Name="Ordinary"};
+        var ordinary=new TabState { Title="Ordinary",Url="https://fixture.test/allowed" };
+        normal.Tabs.Add(ordinary);
+        model.Spaces.Add(normal);
+        store.SaveSession(model);
+        store.RecordVisit(heldId,saved.Url,saved.Title);
+
+        var windows=new WindowSessions(model);
+        var a=windows.Open();windows.Focus(a);
+        Check(windows.CanWrite(a,savedId),"control: an ordinary tab's metadata writer is acquired before reservation");
+        held.Preferences[ManagedSpaceIntent.Preference]="future-unknown-marker";
+        Check(!windows.CanWrite(a,savedId),"a held Space immediately denies previously granted ordinary writeback");
+        var b=windows.Open();
+        windows.Select(a,heldId,alternateId);
+        Check(a.SelectedTab(heldId)==alternateId && held.SelectedTabId==savedId && !windows.CanWrite(a,alternateId),
+            "ordinary foreground selection stays local in a held Space and cannot claim its metadata writer");
+        windows.Select(b,heldId,alternateId);
+        windows.Focus(b);
+        Check(held.SelectedTabId==savedId && !windows.CanWrite(b,alternateId),
+            "a second ordinary window cannot claim or project a held tab after background selection and focus");
+        windows.Select(b,normal.Id,ordinary.Id);
+        windows.Reconcile();
+        Check(held.SelectedTabId==savedId && normal.SelectedTabId==ordinary.Id && windows.CanWrite(b,ordinary.Id),
+            "ordinary projection leaves all held selection intact while updating the unrelated Space");
+        windows.Close(b);windows.Close(a);
+        store.SaveSession(model);
+    }
+    using (var reopened=new BrowserStore(heldPath)) {
+        var model=reopened.LoadSession();
+        var held=model.Spaces.Single(space=>space.Id==heldId);
+        Check(held.SelectedTabId==savedId && held.Tabs.Select(tab=>tab.Id).SequenceEqual([savedId,alternateId]) &&
+            held.Tabs[0].Title=="Held original" && reopened.GetHistory(heldId).Count==1,
+            "closing and restarting ordinary windows preserves held Space tabs, metadata, history, and the original durable selection");
     }
     Console.WriteLine($"{tested} window session checks passed.");
 } finally{Directory.Delete(root,true);}

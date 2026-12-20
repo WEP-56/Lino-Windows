@@ -37,7 +37,8 @@ internal static class ManagedSpaceIntentSmoke
             reserved.Preferences[ManagedSpaceIntent.Preference]=ManagedSpaceIntent.ReservedV1;
             reserved.Preferences[ProxyEndpoint.Preference]=proxy.Endpoint;
             reserved.Tabs.Add(new TabState { Url=restoredAddress });
-            reserved.SelectedTabId=reserved.Tabs.Single().Id;
+            reserved.Tabs.Add(new TabState { Url=ProxyFixture.Origin+"/route?intent=held-alternate" });
+            reserved.SelectedTabId=reserved.Tabs[0].Id;
             var ordinary=new SpaceState { Name="Synthetic ordinary Space",Preferences={ [ProxyEndpoint.Preference]=proxy.Endpoint }};
             var unknown=new SpaceState { Name="Synthetic future reservation",Preferences={ [ManagedSpaceIntent.Preference]="future-value",
                 [ProxyEndpoint.Preference]=proxy.Endpoint },Tabs={ new TabState { Url=restoredAddress }}};
@@ -78,9 +79,21 @@ internal static class ManagedSpaceIntentSmoke
                 "ordinary window restoration did not construct a renderer for the reserved saved tab");
             external.Invoke(window,[externalAddress]);
             Check(await (Task<string?>)popup.Invoke(window,[reservedId.ToString()])! is null &&
-                !await surface.ShowAsync(reservedId.ToString(),reservedState.Tabs.Single().Id.ToString(),null) &&
-                reservedState.Tabs.Count==1 && !Requested(reservedId) && grid.Children.Count==0 && proxy.RequestCount==0,
+                !await surface.ShowAsync(reservedId.ToString(),reservedState.Tabs[0].Id.ToString(),null) &&
+                reservedState.Tabs.Count==2 && !Requested(reservedId) && grid.Children.Count==0 && proxy.RequestCount==0,
                 "external activation, popup and direct TabSurface admission cannot open the reserved Space");
+            var cursor=(WindowSessions.View)typeof(MainWindow).GetField("cursor",Internal)!.GetValue(window)!;
+            var cursors=(WindowSessions)profileType.GetProperty("Windows",Internal)!.GetValue(profile)!;
+            cursors.Focus(cursor);
+            typeof(MainWindow).GetMethod("SelectTab",Internal)!.Invoke(window,[reservedState.Tabs[1]]);
+            profileType.GetMethod("Flush",Internal)!.Invoke(profile,null);
+            using (var verify=new BrowserStore(database))
+            {
+                var held=verify.LoadSession().Spaces.Single(space=>space.Id==reservedId);
+                Check(held.SelectedTabId==held.Tabs[0].Id && !cursors.CanWrite(cursor,held.Tabs[1].Id) &&
+                    !Requested(reservedId) && proxy.RequestCount==0,
+                    "ordinary MainWindow cannot persist a different held-tab selection or claim its writer");
+            }
             switchSpace.Invoke(window,[unknownState]);
             Check(!await surface.ShowAsync(unknownId.ToString(),unknownState.Tabs.Single().Id.ToString(),restoredAddress) &&
                 !Requested(unknownId) && proxy.RequestCount==0,
