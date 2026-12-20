@@ -89,3 +89,19 @@ jobs:
             dotnet run -c Release --project $project -- $env:TEST_OPTION
           }
           exit $LASTEXITCODE
+
+  known-sing-box:
+    name: Native Windows / pinned sing-box interoperability
+    if: github.event_name != 'pull_request'
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Check verified upstream binary with disposable loopback fixtures
+        shell: pwsh
+        run: ./scripts/check-sing-box-windows.ps1 -DisposableRunner
