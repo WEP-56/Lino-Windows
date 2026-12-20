@@ -94,33 +94,61 @@ internal static class Program
         Require(await MeasureAsync(bc, token) == new Sample(NewYork, 300, 240), "New York first inline script mismatch.");
         Require(await MeasureAsync(ac, token) == new Sample(Tokyo, -540, -540), "Second target changed Tokyo controller.");
 
-        Console.WriteLine("Phase: reject invalid identifier; explicitly restore runtime default.");
-        bool rejected = false;
-        try { await ApplyAsync(bc, "Lino/Invalid_Zone_Not_Real", token); }
-        catch (Exception ex) when (ex is COMException or ArgumentException) { rejected = true; }
-        Require(rejected, "Runtime unexpectedly accepted invalid time zone identifier.");
+        Console.WriteLine("PASS A/B: independent first-script display and winter/summer offsets.");
+
+        Console.WriteLine("Phase: classify invalid-ID response and verify observable state.");
+        // Deliberately bypass the valid canary inputs. Runtime success alone cannot validate
+        // settings; WebView2 may return an empty object with no effective change.
+        string responseKind;
+        try
+        {
+            using var reply = JsonDocument.Parse(await CallTimezoneAsync(bc, "Lino/Invalid_Zone_Not_Real", token));
+            Require(reply.RootElement.ValueKind == JsonValueKind.Object, "Invalid ID returned unexpected JSON.");
+            responseKind = reply.RootElement.TryGetProperty("error", out _) ? "CDP error member" :
+                reply.RootElement.EnumerateObject().MoveNext() ? "nonempty object without error member" : "empty object";
+        }
+        catch (Exception ex) when (ex is COMException or ArgumentException)
+        {
+            responseKind = $"exception 0x{ex.HResult:X8}";
+        }
+        var afterInvalid = await MeasureAsync(bc, token);
+        Console.WriteLine($"Invalid fixed ID: reply={responseKind}; effective state=" +
+            (afterInvalid == new Sample(NewYork, 300, 240) ? "unchanged" :
+                afterInvalid == baseline ? "runtime default" : "unexpected changed state"));
+        Require(afterInvalid == new Sample(NewYork, 300, 240), "Invalid ID changed the active synthetic display time zone.");
+        Require(await MeasureAsync(ac, token) == new Sample(Tokyo, -540, -540), "Invalid target ID changed sibling controller.");
+
         await ApplyAsync(bc, "", token);
         Require(await MeasureAsync(bc, token) == baseline, "Explicit reset did not restore runtime default.");
+        Console.WriteLine("PASS reset: empty ID restored runtime-default first-script values.");
 
         Console.WriteLine("Phase: dispose and reopen first controller over the same synthetic UDF.");
         a.Dispose();
+        using (var reopenedDefault = new HostedView(panel))
+        {
+            var freshDefault = await reopenedDefault.EnsureAsync(env, token);
+            Require(await MeasureAsync(freshDefault, token) == baseline, "Recreated controller inherited a target-only override.");
+        }
         using var reopened = new HostedView(panel);
         var fresh = await reopened.EnsureAsync(env, token);
-        Require(await MeasureAsync(fresh, token) == baseline, "Recreated controller inherited a target-only override.");
         await ApplyAsync(fresh, Tokyo, token);
         Require(await MeasureAsync(fresh, token) == new Sample(Tokyo, -540, -540), "Reapplied override was not visible to first script after reopen.");
+        Console.WriteLine("PASS reopen: fresh controller starts at default; applying a valid selection before navigation reaches its first script.");
         // GitHub destroys all ephemeral runner files after the job. Do not delete a profile while
         // the native browser may still be shutting down.
     }
 
     private static async Task ApplyAsync(CoreWebView2 view, string zone, CancellationToken token)
     {
-        var response = await view.CallDevToolsProtocolMethodAsync(SetTimezone,
-            JsonSerializer.Serialize(new { timezoneId = zone })).WaitAsync(token);
+        var response = await CallTimezoneAsync(view, zone, token);
         using var json = JsonDocument.Parse(response);
         Require(json.RootElement.ValueKind == JsonValueKind.Object &&
             !json.RootElement.TryGetProperty("error", out _), "CDP didn't confirm a time-zone change.");
     }
+
+    private static Task<string> CallTimezoneAsync(CoreWebView2 view, string zone, CancellationToken token) =>
+        view.CallDevToolsProtocolMethodAsync(SetTimezone,
+            JsonSerializer.Serialize(new { timezoneId = zone })).WaitAsync(token);
 
     private static async Task<Sample> MeasureAsync(CoreWebView2 view, CancellationToken token)
     {
