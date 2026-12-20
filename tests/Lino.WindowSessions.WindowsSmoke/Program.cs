@@ -6,6 +6,8 @@ using System.Windows.Threading;
 using Lino.Core;
 using Lino.Windows;
 using Lino.Windows.Engine;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.Wpf;
 
 namespace Lino.Windows.WindowSessionsSmoke;
 
@@ -164,6 +166,7 @@ internal static class Program
                 firstWork.SetCanceled();
                 Check(!Pending(aId),"native cancellation clears the final pending task without touching other Space state");
                 Check(y.IsVisible,"closing the first normal HWND leaves the second window alive");
+                await CheckRendererRetirement(y,profile,profileType,common,copy.Id);
                 y.Close();b=null;
                 profile.Dispose();profile=null;
                 using var reopened=new BrowserStore(path);
@@ -183,6 +186,74 @@ internal static class Program
         catch(IOException){Console.WriteLine("Temporary test profile still in use: "+folder);}
         return result;
     }
+    private static async Task CheckRendererRetirement(MainWindow window, object profile, Type profileType,
+        BrowserSession session, Guid previousSpace)
+    {
+        var tab=new TabState{Url="about:blank",Title="Renderer retirement probe"};
+        var space=new SpaceState{Name="Renderer retirement fixture",Tabs={tab}};
+        var windows=(WindowSessions)profileType.GetProperty("Windows",Internal)!.GetValue(profile)!;
+        var cursor=Cursor(window);
+        var surface=(TabSurface)window.FindName("Surface");
+        var grid=(Grid)surface.Content;
+        var show=typeof(MainWindow).GetMethod("ShowActive",Internal)!;
+        var hasDocument=typeof(TabSurface).GetMethod("HasReadyDocument",Internal)!;
+        var retire=typeof(MainWindow).GetMethod("TryRetireCurrentSpaceRendererAsync",Internal)!;
+        string key=space.Id.ToString(),tabId=tab.Id.ToString();
+        Task<IDisposable?> Retire(CancellationToken token)=>(Task<IDisposable?>)retire.Invoke(window,[space.Id,token])!;
+        CoreWebView2? VisibleCore()=>grid.Children.OfType<WebView2>().SingleOrDefault(view=>view.IsVisible)?.CoreWebView2;
+
+        async Task<CoreWebView2> OpenReadyAsync(string phase)
+        {
+            Console.WriteLine($"Renderer retirement fixture: {phase}, starting visible ShowActive.");
+            await ((Task)show.Invoke(window,[false])!).WaitAsync(TimeSpan.FromSeconds(20));
+            using var clock=new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            while (true)
+            {
+                if (VisibleCore() is { } core && core.BrowserProcessId!=0 && core.Source=="about:blank" &&
+                    (bool)hasDocument.Invoke(surface,[key,tabId,"about:blank"])!)
+                {
+                    Console.WriteLine($"Renderer retirement fixture: {phase}, ready PID {core.BrowserProcessId}.");
+                    return core;
+                }
+                try { await Task.Delay(50,clock.Token); }
+                catch (OperationCanceledException ex)
+                {
+                    throw new TimeoutException($"Renderer retirement {phase}: no ready blank document; surface visible={surface.IsVisible}, native view count={grid.Children.Count}, visible core={VisibleCore()!=null}.",ex);
+                }
+            }
+        }
+
+        session.Spaces.Add(space);
+        windows.Select(cursor,space.Id,tab.Id);
+        try
+        {
+            var before=await OpenReadyAsync("initial");
+            var pid=before.BrowserProcessId;
+            var folder=before.Environment.UserDataFolder;
+            Check(await Retire(new CancellationToken(canceled:true))==null &&
+                VisibleCore()?.BrowserProcessId==pid,"pre-canceled retirement leaves the original renderer attached");
+            Console.WriteLine("Renderer retirement fixture: awaiting exact normal exit.");
+            using (var lease=await Retire(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(13))
+                ?? throw new InvalidOperationException("Expected the idle current-Space renderer to retire normally."))
+            {
+                Check(space.Tabs.Single()==tab && cursor.SelectedTab(space.Id)==tab.Id && VisibleCore()==null,
+                    "normal retirement removed only the native renderer and kept the logical tab selected");
+                Check(!await surface.ShowAsync(key,tabId,null),"successful retirement keeps the Space lease held for its caller");
+            }
+
+            var reopened=await OpenReadyAsync("reopen");
+            Check(string.Equals(reopened.Environment.UserDataFolder,folder,StringComparison.OrdinalIgnoreCase),
+                "released retirement lease permits the original logical tab to reopen in the same durable profile");
+        }
+        finally
+        {
+            Call(window,"ReleaseRenderer",tab.Id);
+            windows.Select(cursor,previousSpace,null);
+            session.Spaces.Remove(space);
+            windows.Reconcile();
+        }
+    }
+
     private static object Field(MainWindow target,string name)=>typeof(MainWindow).GetField(name,Internal)!.GetValue(target)!;
     private static WindowSessions.View Cursor(MainWindow w)=>(WindowSessions.View)Field(w,"cursor");
     private static void Call(MainWindow w,string method,params object?[] args)=>typeof(MainWindow).GetMethod(method,Internal)!.Invoke(w,args);

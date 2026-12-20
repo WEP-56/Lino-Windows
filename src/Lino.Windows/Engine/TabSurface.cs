@@ -189,9 +189,7 @@ public sealed partial class TabSurface : ContentControl, IDisposable
                 options.Language = language;
             if (rawProxy != null)
                 options.AdditionalBrowserArguments = "--proxy-server=" + ProxyEndpoint.Normalize(rawProxy);
-            // Never use untrusted display names to form a filesystem path.
-            var key = Guid.TryParse(spaceId, out var id) ? id.ToString("N") : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(spaceId)));
-            create = CreateIsolated(Path.Combine(ProfileRoot, key), options);
+            create = CreateIsolated(SpaceProfileFolder(spaceId), options);
             environments.Add(spaceId, create);
         }
         try { return await create; }
@@ -207,7 +205,49 @@ public sealed partial class TabSurface : ContentControl, IDisposable
             return environment;
         }
 
-        static string NormalizedPath(string path) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+    }
+
+    string SpaceProfileFolder(string spaceId)
+    {
+        // Never use untrusted display names to form a filesystem path.
+        var key = Guid.TryParse(spaceId, out var id) ? id.ToString("N") : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(spaceId)));
+        return Path.Combine(ProfileRoot,key);
+    }
+
+    static string NormalizedPath(string path) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+
+    internal bool PreventsPeerRetirement(string spaceId)
+    {
+        VerifyAccess();
+        return HasPendingNativeWork(spaceId) || environments.ContainsKey(spaceId) ||
+            pages.Values.Any(page=>page.SpaceId==spaceId);
+    }
+
+    internal bool HasLiveDownload
+    {
+        get { VerifyAccess(); return liveDownloads.Count!=0; }
+    }
+
+    // Caller holds the profile lease and has checked for work in its peer windows.
+    internal BrowserProcessExitWatch? WatchSoleRendererRetirement(string spaceId, string tabId)
+    {
+        VerifyAccess();
+        if (disposed || IsSpaceRendererBlocked?.Invoke(spaceId)!=true ||
+            HasPendingNativeWork(spaceId) || HasLiveDownload ||
+            selected is not { Core: { } core, Loading:false, Error:null, IsPopup:false, PrivateMode:false } page ||
+            page.SpaceId!=spaceId || page.TabId!=tabId || pages.Values.Count(p=>p.SpaceId==spaceId)!=1 ||
+            core.ContainsFullScreenElement || !environments.TryGetValue(spaceId,out var create) ||
+            !create.IsCompletedSuccessfully) return null;
+
+        var environment=core.Environment;
+        var pid=core.BrowserProcessId;
+        var expected=NormalizedPath(SpaceProfileFolder(spaceId));
+        if (pid==0 || !string.Equals(expected,NormalizedPath(environment.UserDataFolder),StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(expected,NormalizedPath(create.Result.UserDataFolder),StringComparison.OrdinalIgnoreCase)) return null;
+
+        var watch=new BrowserProcessExitWatch(environment,pid);
+        environments.Remove(spaceId);
+        return watch;
     }
 
     // Page-close cancellation only stops our managed wait. Native completion is
