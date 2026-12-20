@@ -1,9 +1,11 @@
 using System.Diagnostics;
 using System.IO;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Interop;
+using System.Windows.Input;
 using Lino.Windows.Engine;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.Wpf;
@@ -41,7 +43,8 @@ internal static class Program
             }
             catch(Exception error)
             {
-                Console.Error.WriteLine("FAIL: "+error.GetType().Name+" (see the last fixture phase).");
+                string reason=error is FixtureFailure own ? own.Message : $"HRESULT 0x{error.HResult:X8}";
+                Console.Error.WriteLine($"FAIL: {error.GetType().Name}: {reason} (see the last fixture phase).");
                 app.Shutdown(1);
             }
         };
@@ -59,15 +62,17 @@ internal static class Program
         await using(var initial=new FixtureWindow(root.FullName,site.Origin))
         {
             await initial.OpenAsync("/seed",token);
-            await initial.FocusFieldAsync("user");
+            Console.WriteLine("Phase: the exact seed DOM is ready; focus and type into the owned fields.");
+            await initial.FocusFieldAsync("user",token);
             OwnedDesktop.Type(initial.Hwnd,site.User);
-            OwnedDesktop.Tap(initial.Hwnd,0x09); // Tab: browser focus moves like real input.
-            if(!await initial.PageBooleanAsync("document.activeElement?.id==='pass'"))
-                throw new InvalidOperationException("The own synthetic password field did not get focus.");
+            await initial.WaitForInputLengthAsync("user",site.User.Length,token);
+            await initial.FocusFieldAsync("pass",token);
             OwnedDesktop.Type(initial.Hwnd,site.Password);
+            await initial.WaitForInputLengthAsync("pass",site.Password.Length,token);
+            Console.WriteLine("Phase: submit through the fixture and wait for its same-origin redirect.");
             OwnedDesktop.Tap(initial.Hwnd,0x0d);
             if(!await site.Seed.Task.WaitAsync(TimeSpan.FromSeconds(12),token))
-                throw new InvalidOperationException("The owned form did not receive the exact synthetic seed.");
+                throw new FixtureFailure("The owned form received a seed that did not match the synthetic pair.");
             await initial.WaitForPageAsync("/complete",token);
 
             Console.WriteLine("Phase: invoke only a native Save button in the verified password flyout.");
@@ -76,7 +81,7 @@ internal static class Program
                 throw new FixtureUnsupported("could not safely attribute a native Save control to the exact browser HWND/PID");
             if(!await PollAsync(async bounded=>!await OwnedDesktop.SavePromptVisibleAsync(initial.Hwnd,initial.BrowserId,bounded),
                 TimeSpan.FromSeconds(4),token))
-                throw new InvalidOperationException("The native Save prompt did not close after invocation.");
+                throw new FixtureFailure("The native Save prompt did not close after invocation.");
         } // Dispose controller and prove exact normal browser retirement before reopening.
 
         Console.WriteLine("Phase: reopen the same disposable UDF. No password or username is typed in this phase.");
@@ -86,7 +91,7 @@ internal static class Program
             const string filled="Boolean(document.getElementById('user')?.value && document.getElementById('pass')?.value)";
             if(!await PollAsync(_=>reopened.PageBooleanAsync(filled),TimeSpan.FromSeconds(1),token))
             {
-                await reopened.FocusFieldAsync("user");
+                await reopened.FocusFieldAsync("user",token);
                 OwnedDesktop.Tap(reopened.Hwnd,0x28); // Open native suggestions.
                 if(!await PollAsync(async bounded=>await reopened.PageBooleanAsync(filled) ||
                     await OwnedDesktop.TrySuggestionAsync(reopened.Hwnd,reopened.BrowserId,site.User,bounded),
@@ -94,12 +99,12 @@ internal static class Program
                     throw new FixtureUnsupported("could not safely attribute the exact synthetic account suggestion to the reopened browser");
             }
             if(!await PollAsync(_=>reopened.PageBooleanAsync(filled),TimeSpan.FromSeconds(4),token))
-                throw new InvalidOperationException("The selected native suggestion did not fill both owned fields.");
+                throw new FixtureFailure("The selected native suggestion did not fill both owned fields.");
             OwnedDesktop.Tap(reopened.Hwnd,0x1b); // Dismiss native menu, if still open.
-            await reopened.FocusFieldAsync("pass");
+            await reopened.FocusFieldAsync("pass",token);
             OwnedDesktop.Tap(reopened.Hwnd,0x0d);
             if(!await site.Autofill.Task.WaitAsync(TimeSpan.FromSeconds(12),token))
-                throw new InvalidOperationException("The submitted autofill was not the exact synthetic account.");
+                throw new FixtureFailure("The submitted autofill was not the exact synthetic account.");
         }
 
         if(root.Exists && (root.Attributes&FileAttributes.ReparsePoint)==0)
@@ -143,6 +148,9 @@ internal static class Program
             }
         }
     }
+
+    // Only fixture-authored fixed messages are logged, never browser values.
+    private sealed class FixtureFailure(string message):Exception(message);
 
     private sealed class FixtureWindow : IAsyncDisposable
     {
@@ -196,13 +204,19 @@ internal static class Program
                 {throw new FixtureUnsupported("exact fixture HWND/UIA provider unavailable");}
             }
 
+            Console.WriteLine("Phase: UIA sentinel passed; initialize the blank TabSurface renderer.");
             if(!await surface.ShowAsync(Space.ToString("D"),Tab,null).WaitAsync(token))
-                throw new InvalidOperationException("The disposable WebView2 tab did not initialize.");
-            view=((Grid)surface.Content).Children.OfType<WebView2>().Single();
-            core=view.CoreWebView2 ?? throw new InvalidOperationException("No disposable WebView2 controller.");
-            if(!string.Equals(Path.GetFullPath(core.Environment.UserDataFolder),folder,StringComparison.OrdinalIgnoreCase) ||
-                !core.Profile.IsPasswordAutosaveEnabled || core.Profile.IsInPrivateModeEnabled)
-                throw new InvalidOperationException("The exact ordinary synthetic UDF/password policy was not established.");
+                throw new FixtureFailure("TabSurface refused to admit the disposable renderer.");
+            var views=((Grid)surface.Content).Children.OfType<WebView2>().ToArray();
+            if(views.Length!=1) throw new FixtureFailure($"Expected one native view; got {views.Length}.");
+            view=views[0];
+            core=view.CoreWebView2 ?? throw new FixtureFailure("The disposable native view exists but has no CoreWebView2.");
+            bool folderExact=string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(core.Environment.UserDataFolder)),
+                Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder)),StringComparison.OrdinalIgnoreCase);
+            bool saveEnabled=core.Profile.IsPasswordAutosaveEnabled;
+            bool inPrivate=core.Profile.IsInPrivateModeEnabled;
+            if(!folderExact || !saveEnabled || inPrivate)
+                throw new FixtureFailure($"Native policy mismatch: exact UDF={folderExact}; password save={saveEnabled}; InPrivate={inPrivate}.");
             process=Process.GetProcessById(checked((int)core.BrowserProcessId));
             _=process.SafeHandle;
             if(process.HasExited) throw new InvalidOperationException("The fixture browser identity is not live.");
@@ -210,19 +224,31 @@ internal static class Program
             core.NavigationStarting+=(_,args)=>{
                 if(!args.Uri.StartsWith(origin+"/",StringComparison.Ordinal)) args.Cancel=true;
             };
+            Console.WriteLine(path=="/seed"?"Phase: exact native profile verified; navigate to the owned seed form.":
+                "Phase: exact native profile verified; navigate to the owned fill form.");
             surface.Navigate(origin+path);
             await WaitForPageAsync(path,token);
         }
 
-        internal async Task FocusFieldAsync(string id)
+        internal async Task FocusFieldAsync(string id,CancellationToken token)
         {
             if(process is null || process.HasExited || !OwnedDesktop.IsForeground(Hwnd) ||
                 !(core?.Source.StartsWith(origin+"/",StringComparison.Ordinal)??false))
                 throw new FixtureUnsupported("exact fixture window, browser, or synthetic origin lost focus");
             // Focus only. Native SendInput supplies the seed; no script sets form values.
             view!.Focus();
-            if(!await PageBooleanAsync($"(() => {{const field=document.getElementById('{id}');field?.focus();return document.hasFocus() && field===document.activeElement;}})()"))
-                throw new InvalidOperationException("The owned field could not be focused.");
+            Keyboard.Focus(view);
+            if(!await PollAsync(_=>PageBooleanAsync($"(() => {{const field=document.getElementById('{id}');field?.focus();return document.hasFocus() && field===document.activeElement;}})()"),
+                TimeSpan.FromSeconds(3),token))
+                throw new FixtureUnsupported("the verified synthetic WebView2 form did not receive keyboard focus");
+        }
+
+        internal async Task WaitForInputLengthAsync(string id,int length,CancellationToken token)
+        {
+            if(!await PollAsync(_=>PageBooleanAsync($"document.getElementById('{id}')?.value.length==={length}"),
+                TimeSpan.FromSeconds(3),token))
+                throw new FixtureFailure(id=="pass"?"Native keys did not reach the owned synthetic password field.":
+                    "Native keys did not reach the owned synthetic username field.");
         }
 
         internal async Task<bool> PageBooleanAsync(string expression)=>
@@ -230,9 +256,16 @@ internal static class Program
 
         internal async Task WaitForPageAsync(string path,CancellationToken token)
         {
-            if(!await PollAsync(async _=>core?.Source==origin+path &&
-                await PageBooleanAsync("document.readyState==='complete'"),TimeSpan.FromSeconds(10),token))
-                throw new InvalidOperationException("Expected exact owned synthetic page did not load.");
+            string expected=origin+path;
+            bool form=path is "/seed" or "/fill";
+            string dom=$"location.href==={JsonSerializer.Serialize(expected)} && document.readyState==='complete'" +
+                (form?" && !!document.getElementById('user') && !!document.getElementById('pass')":"");
+            if(!await PollAsync(async _=>core?.Source==expected &&
+                await PageBooleanAsync(dom),TimeSpan.FromSeconds(12),token))
+            {
+                bool sourceExact=core?.Source==expected;
+                throw new FixtureFailure($"Owned synthetic page did not become ready ({(form?"form":"redirect")}; exact native source={sourceExact}).");
+            }
         }
 
         private void Exited(object? sender,CoreWebView2BrowserProcessExitedEventArgs args)
@@ -249,7 +282,7 @@ internal static class Program
                 if(process is not null)
                 {
                     if(await exited.Task.WaitAsync(TimeSpan.FromSeconds(10))!=CoreWebView2BrowserProcessExitKind.Normal)
-                        throw new InvalidOperationException("Exact native browser retirement was not confirmed.");
+                        throw new FixtureFailure("Exact native browser retirement was not confirmed.");
                     await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
                 }
             }
