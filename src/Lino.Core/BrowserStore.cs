@@ -193,9 +193,8 @@ public sealed class BrowserStore : IDisposable
     public void ReserveManagedSpaceOnRestart(BrowserSession expectedSession,BrowserSettings expectedSettings,
         Guid spaceId,SavedProxyProfile expectedRoute)
     {
-        if (spaceId==Guid.Empty || expectedRoute.Id==Guid.Empty ||
-            !ProxyEndpoint.Normalize(expectedRoute.Endpoint).StartsWith("http://",StringComparison.Ordinal))
-            throw new ArgumentException("An existing Space and an unauthenticated saved HTTP route are required.");
+        if (spaceId==Guid.Empty) throw new ArgumentException("An existing Space is required.",nameof(spaceId));
+        string marker=ManagedSpaceIntent.EncodeBinding(expectedRoute);
 
         var expectedSpace=expectedSession.Spaces.SingleOrDefault(space=>space.Id==spaceId)
             ?? throw new InvalidOperationException("The selected persistent Space no longer exists.");
@@ -214,7 +213,7 @@ public sealed class BrowserStore : IDisposable
                 ? Decode<BrowserSettings>(saved) : throw new BrowserStateConflictException();
             RequireCandidate(current,settings.SavedProxies);
 
-            current.Preferences.Add(ManagedSpaceIntent.Preference,ManagedSpaceIntent.ReservedV1);
+            current.Preferences.Add(ManagedSpaceIntent.Preference,marker);
             NextRevision(SessionRevision,expectedSession.Revision,tx);
             Exec("UPDATE spaces SET value=$value WHERE key=$id",tx,
                 ("$value",JsonSerializer.Serialize(current)),("$id",Key(spaceId)));

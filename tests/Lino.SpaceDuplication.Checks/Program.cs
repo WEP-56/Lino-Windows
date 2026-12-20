@@ -196,7 +196,8 @@ try {
         var unrelated=session.Spaces.Single(space=>space.Id==unrelatedId);
         var unknown=session.Spaces.Single(space=>space.Id==unknownId);
         var persistedTab=chosen.Tabs.Single();
-        Check(chosen.Preferences[ManagedSpaceIntent.Preference]==ManagedSpaceIntent.ReservedV1 &&
+        string marker=chosen.Preferences[ManagedSpaceIntent.Preference];
+        Check(marker==$"reserved-v2|{route.Id:N}|{route.Endpoint}" &&
             chosen.Preferences[SavedProxyProfiles.Preference]==route.Id.ToString("D") &&
             chosen.Preferences[BrowserPrivacy.Ads]=="false" && chosen.Preferences.Count==3 &&
             session.SelectedSpaceId==intentId && chosen.SelectedTabId==tabId && persistedTab.Id==tabId &&
@@ -205,7 +206,40 @@ try {
             unrelated.Preferences.Single().Value==otherRoute.Id.ToString() &&
             unknown.Preferences[ManagedSpaceIntent.Preference]=="future-intent" &&
             reopenedIntent.LoadSettings().SavedProxies.SequenceEqual([route,otherRoute]),
-            "restart loads only the new reservation marker; route, tabs, history, other Spaces and settings remain unchanged");
+            "restart loads only the frozen binding marker; route, tabs, history, other Spaces and settings remain unchanged");
+
+        var liveCatalog=reopenedIntent.LoadSettings();
+        Check(ManagedSpaceIntent.ResolveExactSavedRoute(chosen.Preferences,liveCatalog.SavedProxies)==route &&
+            ManagedSpaceIntent.ResolveExactSavedRoute(chosen.Preferences,
+                [route with { Name="Cosmetic rename",Endpoint="HTTP://127.0.0.1:19821" },otherRoute])?.Id==route.Id,
+            "exact frozen canonical HTTP route resolves after reopen; cosmetic case/name changes do not alter its destination");
+        Check(ManagedSpaceIntent.ResolveExactSavedRoute(chosen.Preferences,[otherRoute])==null &&
+            ManagedSpaceIntent.ResolveExactSavedRoute(chosen.Preferences,[route,route,otherRoute])==null &&
+            ManagedSpaceIntent.ResolveExactSavedRoute(chosen.Preferences,
+                [route with { Endpoint="http://fixture:dummy@127.0.0.1:19821" },otherRoute])==null,
+            "missing, duplicated or invalid saved routes remain held without fallback");
+
+        liveCatalog.SavedProxies[0]=route with { Endpoint="http://127.0.0.1:19829" };
+        reopenedIntent.SaveSettings(liveCatalog);
+        var durableCatalog=reopenedIntent.LoadSettings();
+        Check(ManagedSpaceIntent.ResolveExactSavedRoute(chosen.Preferences,durableCatalog.SavedProxies)==null &&
+            ManagedSpaceIntent.ReservesOrdinaryRenderer(chosen.Preferences) &&
+            reopenedIntent.LoadSession().Spaces.Single(space=>space.Id==intentId).Preferences[ManagedSpaceIntent.Preference]==marker,
+            "persisted replacement of the endpoint under the same ID fails closed and does not rewrite the frozen marker");
+
+        var rebound=new Dictionary<string,string>(chosen.Preferences){[SavedProxyProfiles.Preference]=otherRoute.Id.ToString("N")};
+        var inline=new Dictionary<string,string>(chosen.Preferences){[ProxyEndpoint.Preference]=route.Endpoint};
+        Check(ManagedSpaceIntent.ResolveExactSavedRoute(rebound,[route,otherRoute])==null &&
+            ManagedSpaceIntent.ResolveExactSavedRoute(inline,[route,otherRoute])==null &&
+            ManagedSpaceIntent.ReservesOrdinaryRenderer(rebound) && ManagedSpaceIntent.ReservesOrdinaryRenderer(inline),
+            "changed Space binding and an inline alternate are held, not accepted as managed");
+        Check(new[] { ManagedSpaceIntent.ReservedV1,"future-intent","",marker+"|extra",
+                    $"reserved-v2|{route.Id:N}|HTTP://127.0.0.1:19821" }.All(value=>
+            {
+                var prefs=new Dictionary<string,string>(chosen.Preferences){[ManagedSpaceIntent.Preference]=value};
+                return ManagedSpaceIntent.ReservesOrdinaryRenderer(prefs) &&
+                    ManagedSpaceIntent.ResolveExactSavedRoute(prefs,[route,otherRoute])==null;
+            }),"legacy, unknown, empty and malformed marker values continue to block ordinary access without allowing managed startup");
     }
 
     using (var reopened = new BrowserStore(path)) {
