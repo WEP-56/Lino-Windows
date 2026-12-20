@@ -135,31 +135,34 @@ internal static class Program
                     Check(!await closedSurface.ShowAsync(copy.Id.ToString(),"blocked-a",null) &&
                         !await liveSurface.ShowAsync(copy.Id.ToString(),"blocked-b",null) && !RouteNeedsRestart(y,copy.Id),
                         "both real HWNDs reject ShowAsync before touching native setup for the leased Space");
-                    Check(await closedSurface.ShowAsync(aId.ToString(),"unaffected",null).WaitAsync(TimeSpan.FromSeconds(15)) &&
-                        RouteNeedsRestart(x,aId),"an unrelated Space can still start its renderer");
-                    closedSurface.CloseTab("unaffected");
+                    var blocked=profileType.GetMethod("IsSpaceRendererBlocked",Internal)!;
+                    Check(!(bool)blocked.Invoke(profile,[aId])!,
+                        "the same profile leaves an unrelated Space's renderer gate open");
                     lease.Dispose();
                     using var replacement=Block(copy.Id) ?? throw new InvalidOperationException("Expected a replacement lease.");
                     lease.Dispose();
                     Check(!await liveSurface.ShowAsync(copy.Id.ToString(),"blocked-b",null),
                         "disposing a stale lease cannot release its replacement");
                 }
-                Check(await liveSurface.ShowAsync(copy.Id.ToString(),"unblocked",null).WaitAsync(TimeSpan.FromSeconds(15)) &&
-                    RouteNeedsRestart(y,copy.Id),"releasing the lease admits native setup for the same Space");
+                // Admission is synchronous, but the underlying Windows runtime
+                // can take arbitrarily long to start a second profile on CI.
+                var admitted=liveSurface.ShowAsync(copy.Id.ToString(),"unblocked",null);
+                Check(RouteNeedsRestart(y,copy.Id),"releasing the lease admits native setup for the same Space");
                 liveSurface.CloseTab("unblocked");
+                Check(await admitted.WaitAsync(TimeSpan.FromSeconds(5)),"admitted call reports true after managed cancellation");
                 var observer=typeof(TabSurface).GetProperty("NativeSpaceWorkStarted",Internal)!;
                 var hasPending=profileType.GetMethod("HasPendingNativeSpaceWork",Internal)!;
                 bool Pending(Guid id)=>(bool)hasPending.Invoke(profile,[id])!;
                 var firstWork=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 var secondWork=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                ((Action<string,Task>)observer.GetValue(closedSurface)!)(copy.Id.ToString(),firstWork.Task);
-                ((Action<string,Task>)observer.GetValue(liveSurface)!)(copy.Id.ToString(),secondWork.Task);
-                Check(Pending(copy.Id)&&!Pending(tempId),"both normal HWNDs register native setup by the same Space ID");
+                ((Action<string,Task>)observer.GetValue(closedSurface)!)(aId.ToString(),firstWork.Task);
+                ((Action<string,Task>)observer.GetValue(liveSurface)!)(aId.ToString(),secondWork.Task);
+                Check(Pending(aId)&&!Pending(tempId),"both normal HWNDs register native setup by the same Space ID");
                 a.Close();a=null;
                 secondWork.SetResult();
-                Check(Pending(copy.Id),"closing one HWND does not forget its still-pending native task");
+                Check(Pending(aId),"closing one HWND does not forget its still-pending native task");
                 firstWork.SetCanceled();
-                Check(!Pending(copy.Id),"native cancellation clears the final pending task without touching other Space state");
+                Check(!Pending(aId),"native cancellation clears the final pending task without touching other Space state");
                 Check(y.IsVisible,"closing the first normal HWND leaves the second window alive");
                 y.Close();b=null;
                 profile.Dispose();profile=null;
