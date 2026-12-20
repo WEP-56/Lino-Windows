@@ -24,13 +24,13 @@ static class Program
             return ExclusiveWebViewPeerSmoke.RunChild(peerPort);
         bool singBox=args is ["--disposable-sing-box-fixture",_];
         if (!singBox && args is not ([] or ["--proxy-only"] or ["--permissions-only"] or ["--pip-probe"] or
-            [SpaceIsolationSmoke.Switch] or [ExclusiveWebViewUdfSmoke.Switch]))
+            [SpaceIsolationSmoke.Switch] or [ExclusiveWebViewUdfSmoke.Switch] or [PasswordAutofillSmoke.Switch]))
         {
-            Console.Error.WriteLine("Expected no arguments, --proxy-only, --permissions-only, --pip-probe, --space-isolation, --exclusive-webview-udf, or --disposable-sing-box-fixture <pinned zip>.");
+            Console.Error.WriteLine("Expected no arguments, --proxy-only, --permissions-only, --pip-probe, --space-isolation, --exclusive-webview-udf, --password-autofill-probe, or --disposable-sing-box-fixture <pinned zip>.");
             return 2;
         }
         var folder = Path.Combine(Path.GetTempPath(),"Lino-Native-Smoke-"+Guid.NewGuid().ToString("N"));
-        using var fixture = new Fixture();
+        using var fixture = new Fixture(passwordProbe:args is [PasswordAutofillSmoke.Switch]);
         var downloads=Directory.CreateDirectory(Path.Combine(folder,"downloads")).FullName;
         using var surface = new TabSurface { ProfileRoot=folder, DefaultDownloadDirectory=downloads };
         var app = new Application { ShutdownMode=ShutdownMode.OnExplicitShutdown };
@@ -40,6 +40,7 @@ static class Program
             var rc = 0;
             try {
                 if (args is ["--pip-probe"]) rc=await CheckPictureInPicture(surface,fixture);
+                else if (args is [PasswordAutofillSmoke.Switch]) rc=await PasswordAutofillSmoke.RunAsync(surface,window,fixture);
                 else if (args is [SpaceIsolationSmoke.Switch]) await SpaceIsolationSmoke.Run(surface,fixture).WaitAsync(TimeSpan.FromSeconds(90));
                 else if (args is [ExclusiveWebViewUdfSmoke.Switch]) {
                     await ExclusiveWebViewUdfSmoke.RunAsync();
@@ -494,8 +495,10 @@ sealed class Fixture : IDisposable
     public bool SendsLanguage(string target,string language) =>
         languages.TryGetValue(target,out var actual) &&
         string.Equals(actual.Split(',')[0].Trim(),language,StringComparison.OrdinalIgnoreCase);
-    public Fixture()
+    readonly bool passwordProbe;
+    public Fixture(bool passwordProbe=false)
     {
+        this.passwordProbe=passwordProbe;
         server.Start();
         Url="http://127.0.0.1:"+((IPEndPoint)server.LocalEndpoint).Port+"/";
         _=Serve(stop.Token);
@@ -555,7 +558,8 @@ sealed class Fixture : IDisposable
                     await stream.WriteAsync(bytes,token);
                     return;
                 }
-                string html=path switch {
+                string html=passwordProbe && PasswordAutofillSmoke.TryGetPage(line.Split(' ')[0],path,out var passwordPage)
+                    ? passwordPage : path switch {
                     "/seed"=>"<title>seed</title><script>localStorage.setItem('sample','A');document.cookie='sample=A; Path=/; SameSite=Lax';</script>",
                     "/probe"=>"<title>waiting</title><p>FIND-ME and FIND-ME</p><script>document.title=(localStorage.getItem('sample')||'empty')+':'+(document.cookie.includes('sample=A')?'present':'none');</script>",
                     "/filter"=>"<title>loading</title><script>fetch('/denied').then(r=>document.title='filtered-'+r.status);</script>",
