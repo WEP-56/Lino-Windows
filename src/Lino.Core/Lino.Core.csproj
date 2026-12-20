@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.16" />
+    <EmbeddedResource Include="Privacy/DomainRules.txt.gz" LogicalName="Lino.Core.Privacy.DomainRules" />
+    <EmbeddedResource Include="Privacy/public_suffix_list.dat" LogicalName="Lino.Core.Privacy.PublicSuffixList" />
+    <EmbeddedResource Include="Privacy/CosmeticRules.txt.gz" LogicalName="Lino.Core.Privacy.CosmeticRules" />
+    <InternalsVisibleTo Include="Lino.Privacy.Checks" />
+  </ItemGroup>
+</Project>

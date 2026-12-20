@@ -1,0 +1,229 @@
+using Lino.Core;
+using Lino.Core.Privacy;
+
+int checks = 0;
+void Check(bool expected, bool actual, string message) {
+    if (expected != actual) throw new Exception(message);
+    checks++;
+}
+using (var alreadyCancelled = new CancellationTokenSource()) {
+    alreadyCancelled.Cancel();
+    var cancelled = await ProxyReachability.CheckAsync("socks5://127.0.0.1:1",alreadyCancelled.Token);
+    Check(true,cancelled.Status==ProxyReachabilityStatus.Cancelled,"Cancelled reachability never dials");
+}
+try {
+    await ProxyReachability.CheckAsync("https://user:secret@127.0.0.1:1",CancellationToken.None);
+    throw new Exception("Reachability accepted an invalid endpoint");
+} catch (FormatException) {
+    Check(true,true,"Reachability rejects credentials before dialing");
+}
+
+var defaults = BrowserPrivacy.Default;
+const string site = "https://publisher.example/path";
+Check(true, defaults.ShouldBlock(site,"https://sub.0019x.com/image"),"Plain ad domain and child");
+Check(false, defaults.ShouldBlock(site,"https://fake0019x.com/image"),"Label boundary");
+Check(false, defaults.ShouldBlock(site,"https://cdn.example/0019x.com"),"No substring URL matching");
+Check(false, defaults.ShouldBlock(site,"data:text/plain,https://0019x.com"),"Do not filter data");
+Check(true, defaults.ShouldBlock(site,"https://003store.com"),"Regional default enabled");
+Check(false, new BrowserPrivacy(blockRegional:false).ShouldBlock(site,"https://003store.com"),"Regional switch");
+Check(false, defaults.ShouldBlock(site,"https://api.consentjs.datagrail.io"),"Annoyances default off");
+Check(true, new BrowserPrivacy(blockAnnoyances:true).ShouldBlock(site,"https://api.consentjs.datagrail.io"),"Annoyances opt-in");
+Check(true, defaults.ShouldBlock(site,"https://0.avmarket.rs."),"Trailing dot");
+Check(false, new BrowserPrivacy(blockTrackers:false).ShouldBlock(site,"https://0.avmarket.rs"),"Trackers switch");
+Check(false, new BrowserPrivacy(blockAds:false).ShouldBlock(site,"https://0019x.com"),"Master switch");
+var prefs = new Dictionary<string,string> { [BrowserPrivacy.AllowedSites] = "First.Example,出版.example" };
+var exceptions = BrowserPrivacy.FromPreferences(prefs);
+Check(false,exceptions.ShouldBlock("https://a.first.example","https://0019x.com"),"First party exception");
+Check(false,exceptions.ShouldBlock("https://出版.example","https://0019x.com"),"Unicode exception");
+Check(true, exceptions.ShouldBlock("https://notfirst.example","https://0019x.com"),"Exception boundary");
+Check(true, defaults.ShouldBlock("https://first.example","https://0019x.com"),"Space isolation");
+Check(false,defaults.ShouldBlock(site,"http://127.0.0.1"),"Local literal address");
+// All URL strings below are derived from the pinned baseline; no traffic leaves this process.
+Check(true,defaults.ShouldBlock(site,"https://api.bilibili.com/x/frontend/finger/fpfmc?test=1",ResourceKind.Fetch),"Literal URL and query prefix");
+Check(false,defaults.ShouldBlock(site,"https://api.bilibili.com/x/player/anything?track=1",ResourceKind.Fetch),"Block only matching paths on same host");
+Check(true,defaults.ShouldBlock("https://dstillery.com","https://action.dstillery.com/orbserv?a=1"),"ABP separator matches a query boundary");
+Check(false,defaults.ShouldBlock("https://dstillery.com","https://action.dstillery.com/orbserve"),"ABP separator does not match suffix character");
+Check(true,defaults.ShouldBlock(site,"https://168.it168.com/asset",ResourceKind.Script),"Resource-scoped script block");
+Check(false,defaults.ShouldBlock(site,"https://168.it168.com/asset",ResourceKind.Image),"Resource scopes do not block images as scripts");
+Check(false,defaults.ShouldBlock(site,"https://168.it168.com/asset"),"Unknown resources do not match typed block rules");
+Check(true,defaults.ShouldBlock(site,"https://2o7.net/test"),"Scoped exception doesn't erase whole-host rule globally");
+Check(false,defaults.ShouldBlock("https://cars.audiusa.com","https://sub.2o7.net/test"),"Allow rule matches subdomains of both sites");
+Check(true,defaults.ShouldBlock("https://not-audiusa.com","https://sub.2o7.net/test"),"Anchor escapes require complete site labels");
+Check(false,defaults.ShouldBlock("https://checkout.extrarebates.com","https://ad.linksynergy.com/pixel",ResourceKind.Image),"Scoped image exception wins");
+Check(true,defaults.ShouldBlock("https://checkout.extrarebates.com","https://ad.linksynergy.com/pixel",ResourceKind.Fetch),"Scoped image exception does not override fetch rule");
+Check(false,defaults.ShouldBlock("https://apps.azure.net","https://applicationinsights.azure.com/collect"),"Negated site qualifier");
+Check(true,defaults.ShouldBlock(site,"https://applicationinsights.azure.com/collect"),"Negated site qualifier doesn't fail entire rule");
+Check(false,defaults.ShouldBlock(null,"https://applicationinsights.azure.com/collect"),"No site attribution, no scoped block");
+Check(true,defaults.ShouldBlock(site,"https://cdn.02ip.ru/test"),"PSL-scoped third-party rule");
+Check(false,defaults.ShouldBlock("https://www.02ip.ru","https://cdn.02ip.ru/test"),"Subdomains share one PSL site");
+Check(true,PublicSuffixSites.Site("g.user.co.uk") == "user.co.uk","PSL compound public suffix");
+Check(true,PublicSuffixSites.Site("assets.one.github.io") == "one.github.io","PSL private suffix keeps tenants separate");
+Check(true,PublicSuffixSites.Site("cdn.sample.set.ck") == "sample.set.ck","PSL wildcard");
+Check(true,PublicSuffixSites.Site("foo.www.ck") == "www.ck","PSL wildcard exception");
+Check(true,PublicSuffixSites.Site("tracked.example") == "tracked.example","PSL prevailing implicit wildcard");
+Check(false,exceptions.ShouldBlock("https://first.example","https://api.bilibili.com/x/frontend/finger/fpfmc?test=1"),"Space allowlist skips URL filter as well");
+
+// Compare the bounded literal matcher to an independent reference for small inputs.
+var patterns = new[] { "/foo", "/foo|", "/foo^", "/foo**", "/*/a*b|", "/*ab^", "/a*b*^", "/*x/aa*aa^", "/a*b*a*b", "/b*bb^" };
+string[] tails = ["", "a", "b", "/", ".", "_", "%", "foo", "?x=", "x/aa", "ab", "aa"];
+var samples = (from a in tails from b in tails from c in tails select "/"+a+b+c).ToArray();
+foreach (string pattern in patterns) {
+    var literal = pattern.TrimEnd('|','^');
+    var suffix = pattern.EndsWith('|') ? "$" : pattern.EndsWith('^') ? "(?:[^a-z0-9_.%-]|$)" : "";
+    var oracle = new System.Text.RegularExpressions.Regex("^"+System.Text.RegularExpressions.Regex.Escape(literal).Replace("\\*",".*")+suffix,
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+    var candidate = new UrlPathPattern(pattern);
+    Check(true,samples.All(path => candidate.Matches(path)==oracle.IsMatch(path)),$"Wildcard pattern {pattern} matches reference over {samples.Length} URLs");
+}
+Check(true,defaults.ShouldBlock(site,"https://1password.com/gtag-production.abcdef.js"),"Pinned wildcard rule applies");
+Check(false,defaults.ShouldBlock(site,"https://1password.com/help/gtag-production.abcdef.js"),"Wildcard matching is anchored at the beginning of the URL path");
+Check(false,defaults.ShouldBlock(site,"https://1password.com:8443/gtag-production.abcdef.js"),"A slash-anchored path doesn't implicitly match an explicit port");
+Check(false,defaults.ShouldBlock(site,"https://2o7.net/" + new string('a',16_384)),"Overlong URL skips all rules including domain blocks");
+var wildcardPolicy = NetworkRules.Read(new StringReader(
+    "1\ttrack.test\t0\t/a*pixel^\t0\t\t0\n"
+    +"1\ttrack.test\t1\t/a*safe*pixel^\t0\tpublisher.test\t0\n"));
+Check(true,wildcardPolicy.ShouldBlock(1,"other.test","track.test",new Uri("https://track.test/a/safe/pixel?q=1"),ResourceKind.Unknown),"Wildcard block matches a separated path");
+Check(false,wildcardPolicy.ShouldBlock(1,"publisher.test","track.test",new Uri("https://track.test/a/safe/pixel?q=1"),ResourceKind.Unknown),"Scoped wildcard exception wins over a block");
+Check(false,new UrlPathPattern("/a*aaaaaaaaab^").Matches("/a"+new string('a',16_380)),"Long repetitive URL does not backtrack");
+
+// Scoped cosmetic styles are compiled as immutable CSS data. No JS filters are interpreted.
+var css = defaults.CosmeticStyle("https://news.163.com/example");
+Check(true,css?.Contains(".idx_top_ad",StringComparison.Ordinal)==true,"Scoped selector comes from the pinned upstream rules");
+Check(true,css?.Contains("a[href*=\".admaster.\"]",StringComparison.Ordinal)==true,"Bundled site-scoped ordinary attribute rule is active");
+Check(false,css?.Contains(".newsapp-qrcode",StringComparison.Ordinal)==true,"Annoyance styles are not enabled by default");
+Check(true,new BrowserPrivacy(blockAnnoyances:true).CosmeticStyle("https://news.163.com")?.Contains(".newsapp-qrcode",StringComparison.Ordinal)==true,"Annoyance styles are opt-in");
+Check(false,new BrowserPrivacy(blockRegional:false).CosmeticStyle("https://news.163.com")?.Contains(".idx_top_ad",StringComparison.Ordinal)==true,"Regional cosmetic scope controlled by the same switch");
+Check(true,new BrowserPrivacy(allowedSites:["163.com"]).CosmeticStyle("https://news.163.com") is null,"Space allowlist skips cosmetic filtering");
+Check(true,defaults.CosmeticStyle("https://not163.com/location") is null,"No unrelated/global cosmetic filters applied");
+Check(true,defaults.CosmeticStyle("file:///163.com/") is null,"No styles injected on non-web URLs");
+var localStyles = CosmeticRules.Read(new StringReader(
+    "1\texample.com\t0\tdiv.ad#banner\n"
+    +"1\tpaid.example.com\t1\tdiv.ad#banner\n"
+    +"2\texample.com\t0\t#tracker\n"
+    +"1\tdisabled.example.com\t2\t\n"
+    +"1\texample.com\t0\t#evil{background:url(https://example.com)}\n"
+    +"1\texample.com\t0\t#ad,html\n"
+    +"1\texample.com\t0\tdiv:has(a)\n"));
+Check(true,localStyles.Style(1,"news.example.com") == "div.ad#banner{display:none!important}","Only the enumerated display property and ordinary selectors emitted");
+Check(true,localStyles.Style(1,"paid.example.com") is null,"Selector exception on a child site wins over broader parent hide");
+Check(true,localStyles.Style(3,"paid.example.com") == "#tracker{display:none!important}","Selector exception applies only to matching selectors");
+Check(true,localStyles.Style(3,"disabled.example.com") is null,"Site-wide cosmetic exception wins over parent styles");
+
+var extendedStyles = CosmeticRules.Read(new StringReader(
+    "1\texample.com\t0\tmain>.feed iframe[src^=\"https://ads.example.com/\"]\n"
+    + "1\tpaid.example.com\t1\tmain>.feed iframe[src^=\"https://ads.example.com/\"]\n"
+    + "1\texample.com\t0\t[data-slot=\"Ad Banner\"]\n"
+    + "1\texample.com\t0\t[href=\"x\"]{color:red}\n"
+    + "1\texample.com\t0\t[href=\"x\\22 \"].ad\n"
+    + "1\texample.com\t0\t.ad>body\n"
+    + "1\texample.com\t0\t.ad:has(iframe)\n"
+    + "1\texample.com\t0\t.ad +js(set, name, value)\n"));
+Check(true,extendedStyles.Style(1,"www.example.com") ==
+    "[data-slot=\"Ad Banner\"],main>.feed iframe[src^=\"https://ads.example.com/\"]{display:none!important}",
+    "Bounded attribute and ancestor selectors remain static CSS; complex inputs are discarded");
+Check(true,extendedStyles.Style(1,"paid.example.com") == "[data-slot=\"Ad Banner\"]{display:none!important}",
+    "Compound selector exception wins without removing other hides");
+Check(true,extendedStyles.Style(1,"unrelated.example.net") is null,"Expanded rules remain scoped to the site");
+
+foreach (var (input, expected) in new[]{
+    ("HTTP://Examples.Local","http://examples.local:80"),
+    ("https://[::1]:9443","https://[::1]:9443"),
+    ("socks5://127.0.0.1","socks5://127.0.0.1:1080"),
+    ("https://bücher.example:443","https://xn--bcher-kva.example:443"),
+    ("http://localhost:1","http://localhost:1"),
+    ("http://127.0.0.1:65535","http://127.0.0.1:65535")
+}) Check(true,expected==ProxyEndpoint.Normalize(input),$"Proxy normalization: {input}");
+foreach (var bad in new[]{ "", "http://", "127.0.0.1:1234", "file://demo", "http://u:p@domain.test:80", "http://x:0", "http://x:65536", "http://x:",
+    "http://x/a", "http://x?b", "http://x#b", "http://x;DIRECT", "http://x\n--foo", "http://x --flag", "http://%32%65", "http://x\\a",
+    "http://-x", "http://x.", "http://[]", "http://[fe80::1%eth0]", "http://1.2.3", "http://0177.0.0.1", "http://０１７７。０。０。１", "http://x:080/foo", "socks5://[::1]:1,socks5://x"})
+{
+    try { ProxyEndpoint.Normalize(bad); throw new Exception("Accepted malformed proxy: "+bad); }
+    catch (FormatException) { checks++; }
+}
+// Saved route links are stable across rename/reload, and missing links cannot quietly use a legacy endpoint.
+var legacy = new Dictionary<string,string> { [ProxyEndpoint.Preference]="http://legacy.test" };
+var alpha = SavedProxyProfiles.Create(" Alpha ","https://ALPHA.test:8443",[]);
+var beta = SavedProxyProfiles.Create("Beta","socks5://HOST-B.test",[alpha]);
+var linkedA = new Dictionary<string,string>(legacy) { [SavedProxyProfiles.Preference]=alpha.Id.ToString() };
+var linkedB = new Dictionary<string,string> { [SavedProxyProfiles.Preference]=beta.Id.ToString() };
+Check(true,SavedProxyProfiles.Resolve(new Dictionary<string,string>(),[alpha]) is null,"System route unchanged");
+Check(true,SavedProxyProfiles.Resolve(legacy,[alpha])=="http://legacy.test:80","Existing manual Space route remains compatible");
+Check(true,SavedProxyProfiles.Resolve(linkedA,[alpha,beta])=="https://alpha.test:8443","Saved route overrides any legacy inline value");
+Check(true,SavedProxyProfiles.Resolve(linkedB,[alpha,beta])=="socks5://host-b.test:1080","Only the selected profile is routed");
+var renamed = SavedProxyProfiles.Create("Renamed",alpha.Endpoint,[alpha,beta],alpha.Id);
+Check(true,SavedProxyProfiles.Resolve(linkedA,[renamed,beta])==alpha.Endpoint,"Rename preserves fixed route ID");
+var edited = SavedProxyProfiles.Create(renamed.Name,"http://new.test:3128",[renamed,beta],renamed.Id);
+Check(true,SavedProxyProfiles.Resolve(linkedA,[edited,beta])==edited.Endpoint,"Shared profile endpoint updates without rewriting its binding");
+var spaceA = new SpaceState { Preferences=linkedA };
+var spaceB = new SpaceState { Preferences=linkedB };
+Check(true,SavedProxyProfiles.IsReferenced(alpha.Id,[spaceA,spaceB]),"An assigned proxy cannot be removed as unreferenced");
+Check(false,SavedProxyProfiles.IsReferenced(Guid.NewGuid(),[spaceA,spaceB]),"An unused proxy may be removed");
+void RejectNamed(Action action,string message) {
+    try { action(); throw new Exception(message); }
+    catch(FormatException) { checks++; }
+}
+RejectNamed(()=>SavedProxyProfiles.Resolve(linkedA,[beta]),"Missing profile must not use legacy fallback");
+RejectNamed(()=>SavedProxyProfiles.Resolve(linkedA,[alpha,alpha]),"Duplicated ID must not choose arbitrary endpoint");
+RejectNamed(()=>SavedProxyProfiles.Resolve(new Dictionary<string,string>(legacy) { [SavedProxyProfiles.Preference]="not-an-id" },[alpha]),"Malformed refs must fail closed");
+RejectNamed(()=>SavedProxyProfiles.Resolve(linkedA,[alpha with { Endpoint="direct://" }]),"Unsafe saved endpoint must fail closed");
+RejectNamed(()=>SavedProxyProfiles.Create("Credentials","http://u:p@proxy.example:8080",[alpha]),"Credentials must not enter proxy catalog");
+try { SavedProxyProfiles.Create("alpha","http://dup.test",[alpha]); throw new Exception("Duplicate proxy name accepted"); }
+catch(ArgumentException) { checks++; }
+using (var database = new BrowserStore(":memory:")) {
+    var cache = database.LoadSettings();
+    cache.SavedProxies=[alpha,beta];
+    database.SaveSettings(cache);
+    var active = database.LoadSession();
+    active.Spaces[0].Preferences=linkedA; active.Spaces.Add(spaceB);
+    database.SaveSession(active);
+    var savedSession = database.LoadSession();
+    var savedCatalog = database.LoadSettings().SavedProxies;
+    Check(true,SavedProxyProfiles.Resolve(savedSession.Spaces[0].Preferences,savedCatalog)==alpha.Endpoint,"SQLite persists catalog and linked Space route");
+    Check(true,SavedProxyProfiles.Resolve(savedSession.Spaces[1].Preferences,savedCatalog)==beta.Endpoint,"Separate Space retains a separate persisted link");
+}
+
+Check(true,BrowserLanguage.Resolve(new Dictionary<string,string>()) is null,"Legacy preferences follow the system language");
+Check(true,BrowserLanguage.Resolve(new Dictionary<string,string> { [BrowserLanguage.Preference]=" ja, en " }) is null,"Arbitrary strings cannot become language settings");
+using (var database = new BrowserStore(":memory:")) {
+    var session=database.LoadSession();
+    session.Spaces[0].Preferences[BrowserLanguage.Preference]=" zh-cn ";
+    session.Spaces.Add(new SpaceState { Preferences=new() { [BrowserLanguage.Preference]="ja" } });
+    database.SaveSession(session);
+    var reloaded=database.LoadSession();
+    Check(true,BrowserLanguage.Resolve(reloaded.Spaces[0].Preferences)=="zh-CN","Canonical website language survives a restart");
+    Check(true,BrowserLanguage.Resolve(reloaded.Spaces[1].Preferences)=="ja","Other Space has a different preferred language");
+}
+
+var pasted = SavedProxyProfiles.ParseImport("\r\nhttps://ALPHA.test:8443\r\nsocks5://new.test\nsocks5://NEW.test:1080\r\nhttp://[::1]:8080", [alpha, beta]);
+Check(true,pasted.Select(x=>x.Endpoint).SequenceEqual(["socks5://new.test:1080","http://[::1]:8080"]),"Paste import normalizes, deduplicates and retains order");
+Check(true,pasted.All(x=>x.Id!=Guid.Empty)&&pasted.Select(x=>x.Id).Distinct().Count()==2,"New proxy identities are independent");
+Check(true,SavedProxyProfiles.ParseImport("  \n  ",[alpha]).Count==0,"Blank import has no effect");
+var collidingName=alpha with {Name="socks5://new.test:1080"};
+Check(true,SavedProxyProfiles.ParseImport("socks5://new.test",[collidingName])[0].Name=="socks5://new.test:1080 (2)","Suggestions avoid existing name collisions");
+const string credentialLine = "https://user:private-test-password@proxy.example.com";
+try { SavedProxyProfiles.ParseImport($"http://valid.test\n\n{credentialLine}",[alpha]); throw new Exception("Partial batch was accepted"); }
+catch(ProxyImportLineException ex) {
+    Check(true,ex.Line==3&&!ex.ToString().Contains("private-test-password",StringComparison.Ordinal),"Malformed line identifies its position without echoing its credentials");
+}
+RejectNamed(()=>SavedProxyProfiles.ParseImport(new string(' ',SavedProxyProfiles.MaxImportCharacters+1),[alpha]),"Paste cannot exceed text bound");
+RejectNamed(()=>SavedProxyProfiles.ParseImport(string.Join('\n',Enumerable.Repeat("http://example.test",101)),[alpha]),"Duplicate lines still count toward the paste bound");
+
+var localNamed=SavedProxyProfiles.ParseImport("socks://name.test#%E5%8C%97%E4%BA%AC\nhttps://other.test#北京\nhttp://third.test#alpha%2520value",[]);
+Check(true,localNamed.Select(x=>x.Endpoint).SequenceEqual(["socks5://name.test:1080","https://other.test:443","http://third.test:80"]),"Display labels are separate from route");
+Check(true,localNamed.Select(x=>x.Name).SequenceEqual(["北京","北京 (2)","alpha%20value"]),"Labels decode once and names stay distinct");
+var unicodeName=new string('x',55)+"😀abc";
+var unicodeCollision=SavedProxyProfiles.ParseImport("http://different.test#"+unicodeName,[alpha with {Name=unicodeName}]);
+Check(true,unicodeCollision[0].Name==new string('x',55)+" (2)","Suffix stays within display bounds without splitting an emoji");
+foreach (var bad in new[] {"bad%G0","bad%FF","bad%0A","bad%E2%80%AE","unsafe#line",new string('x',61)})
+    RejectNamed(()=>SavedProxyProfiles.ParseImport("http://valid.test\nhttp://other.test#"+bad,[]),"Invalid import labels cannot partially apply");
+using (var local = new MemoryStream([0xef,0xbb,0xbf,..System.Text.Encoding.UTF8.GetBytes("http://valid.test#北京")]))
+    Check(true,SavedProxyProfiles.ParseImport(SavedProxyProfiles.ReadImportText(local),[])[0].Name=="北京","Local list reads UTF-8 BOM");
+RejectNamed(()=>SavedProxyProfiles.ReadImportText(new MemoryStream([0xff,0xfe,0x00])),"Reject malformed UTF-8 local lists");
+RejectNamed(()=>SavedProxyProfiles.ReadImportText(new MemoryStream(new byte[SavedProxyProfiles.MaxImportCharacters+1])),"Enforce local list character limit");
+
+Check(true,BrowserPrivacy.PrefersStrictTracking(new Dictionary<string,string> { [BrowserPrivacy.StrictTracking]="true", [BrowserPrivacy.Ads]="false" }),
+    "Browser tracking preference is independent of Lino's filter master switch");
+Check(false,BrowserPrivacy.PrefersStrictTracking(new Dictionary<string,string>()),"Old saved Spaces preserve balanced tracking");
+Check(false,BrowserPrivacy.PrefersStrictTracking(new Dictionary<string,string> { [BrowserPrivacy.StrictTracking]="broken" }),"Invalid tracking values preserve balanced tracking");
+
+Console.WriteLine($"Privacy/proxy: {checks} offline assertions passed; no URLs fetched.");

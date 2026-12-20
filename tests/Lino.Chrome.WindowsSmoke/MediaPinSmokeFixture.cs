@@ -1,0 +1,114 @@
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Threading;
+using Lino.Core;
+using Lino.Windows;
+using Lino.Windows.Engine;
+
+namespace Lino.Chrome.WindowsSmoke;
+
+internal static class MediaPinSmokeFixture
+{
+    const BindingFlags Instance = BindingFlags.NonPublic | BindingFlags.Instance;
+    [DllImport("user32.dll", EntryPoint="GetWindowLongW")]
+    static extern int GetWindowLong(nint hwnd, int index);
+
+    internal static async Task Run()
+    {
+        // A real desktop HWND, but synthetic media metadata and no media files,
+        // navigation, browser account, standard user profile, or Agent bridge.
+        var profileType=typeof(MainWindow).Assembly.GetType("Lino.Windows.BrowserProfile",throwOnError:true)!;
+        using var profile=(IDisposable)Activator.CreateInstance(profileType,Instance,null,
+            [":memory:",new BrowserSettings{OnboardingComplete=true}],null)!;
+        var owner=(MainWindow)Activator.CreateInstance(typeof(MainWindow),Instance,null,[profile],null)!;
+        try
+        {
+            owner.Show();
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            var cards=(Dictionary<string,(BrowserMediaState State,long Rank)>)
+                typeof(MainWindow).GetField("mediaCards",Instance)!.GetValue(owner)!;
+            var popupField=typeof(MainWindow).GetField("floatingMedia",Instance)!;
+            var sourceField=typeof(MainWindow).GetField("shownMedia",Instance)!;
+            void Call(string method)=>typeof(MainWindow).GetMethod(method,Instance)!.Invoke(owner,null);
+            cards["source"]=(new BrowserMediaState("First synthetic video",true,true,0.5,false),1);
+            Call("RefreshMedia");
+            owner.UpdateLayout();
+            var card=(ContentControl)owner.FindName("MediaDock");
+            var options=FindControl<Button>(card,"MediaOptions")
+                ?? throw new Exception("The media card should have one secondary options target.");
+            if(options.ContextMenu?.PlacementTarget!=options)
+                throw new Exception("Media options must be anchored to their own accessible button.");
+            if(FindControl<Button>(card,"MediaSource") is not { IsEnabled:true } source ||
+                !AutomationProperties.GetName(source).Contains("First synthetic video") ||
+                FindControl<Button>(card,"MediaToggle") is not { IsEnabled:true })
+                throw new Exception("The source title and transport remain actionable controls.");
+            var dismiss=(MenuItem)options.ContextMenu.Items[options.ContextMenu.Items.Count-1];
+            Call("RefreshMedia");
+            dismiss.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            var dismissed=(HashSet<string>)typeof(MainWindow).GetField("dismissedMedia",Instance)!.GetValue(owner)!;
+            if(dismissed.Contains("source"))
+                throw new Exception("An action from an obsolete media options popup must not dismiss or pause playback.");
+            Call("OpenFloatingMedia");
+            var popup=(Window)popupField.GetValue(owner)!;
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            static bool IsNativeTopmost(Window window) =>
+                (GetWindowLong(new WindowInteropHelper(window).Handle,-20)&0x00000008)!=0;
+            var previewImage=(Image?)typeof(MainWindow).GetField("mediaPreview",Instance)!.GetValue(owner);
+            if(previewImage is not { MaxHeight:>=150, Stretch:Stretch.Uniform })
+                throw new Exception("The detached player must retain its larger uncropped video preview.");
+            if(popup.Topmost || IsNativeTopmost(popup))throw new Exception("Floating media starts pinned.");
+            var toggle=FindPin(popup) ?? throw new Exception("Missing floating mini-player pin.");
+            toggle.IsChecked=true;
+            if(!popup.Topmost || !IsNativeTopmost(popup))throw new Exception("Pin did not raise its native window.");
+            cards["other"]=(new BrowserMediaState("Second synthetic video",true,true,0.5,false),2);
+            Call("RefreshMedia");
+            if((string?)sourceField.GetValue(owner)!="source" || !IsNativeTopmost(popup))
+                throw new Exception("A new media session replaced the pinned session.");
+            cards.Remove("source");
+            Call("RefreshMedia");
+            if((string?)sourceField.GetValue(owner)!="other" || popup.Topmost || IsNativeTopmost(popup))
+                throw new Exception("A finished pinned session did not release foreground pin.");
+            Call("CloseFloatingMedia");
+            if(popupField.GetValue(owner)!=null || popup.IsVisible)throw new Exception("Docking leaked the floating window.");
+            Console.WriteLine("PASS floating player opt-in pin, native topmost state, source ownership, and cleanup");
+            var settings=(BrowserSettings)typeof(MainWindow).GetField("settings",Instance)!.GetValue(owner)!;
+            var dock=(ContentControl)owner.FindName("MediaDock");
+            if(!dock.IsVisible)throw new Exception("The active player should be visible in the dock.");
+            settings.AutoPictureInPicture=false;
+            Call("ApplyPreferences");
+            if(dock.Visibility!=Visibility.Collapsed || dock.Content!=null || !cards["other"].State.Playing)
+                throw new Exception("Disabling media controls must hide the dock without altering playback.");
+            Call("RefreshMedia");
+            Call("OpenFloatingMedia");
+            if(popupField.GetValue(owner)!=null || dock.Visibility!=Visibility.Collapsed)
+                throw new Exception("The disabled media card returned after refreshing the active session.");
+            settings.AutoPictureInPicture=true;
+            Call("ApplyPreferences");
+            if(!dock.IsVisible)throw new Exception("Restoring the media setting did not show the dock.");
+            Call("OpenFloatingMedia");
+            var floating=(Window)popupField.GetValue(owner)!;
+            settings.AutoPictureInPicture=false;
+            Call("ApplyPreferences");
+            if(floating.IsVisible || popupField.GetValue(owner)!=null || dock.Visibility!=Visibility.Collapsed)
+                throw new Exception("Disabling media controls must close the floating player and leave the dock hidden.");
+            Console.WriteLine("PASS media-card setting governs both dock and floating window without changing playback");
+        }
+        finally {owner.Close();}
+    }
+
+    static ToggleButton? FindPin(DependencyObject node) => FindControl<ToggleButton>(node,"PinFloatingMedia");
+
+    static T? FindControl<T>(DependencyObject node,string id) where T:Control
+    {
+        if(node is T control && AutomationProperties.GetAutomationId(control)==id)return control;
+        for(int i=0;i<VisualTreeHelper.GetChildrenCount(node);i++)
+            if(FindControl<T>(VisualTreeHelper.GetChild(node,i),id) is { } found)return found;
+        return null;
+    }
+}

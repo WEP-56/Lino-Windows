@@ -1,0 +1,166 @@
+using System.Buffers.Binary;
+using System.IO;
+using System.Globalization;
+using System.Text;
+using System.Security.Principal;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+namespace Lino.Windows.Agent;
+
+public sealed record AgentSpace(string Id, string Name, string Emoji, bool Active, IReadOnlyList<AgentTab> Tabs);
+public sealed record AgentFocusRequest(Guid SpaceId, Guid TabId, string? FindQuery = null);
+public sealed record AgentTab(string Id, string Title, string Url, bool Active, bool Loading = false);
+
+internal static class AgentContract
+{
+    internal static readonly JsonDocumentOptions StrictJson = new() { AllowDuplicateProperties = false };
+    internal const int RequestLimit = 4096, ReplyLimit = 1024 * 1024;
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    internal static string PipeName(SecurityIdentifier user) => "LinoBrowser.Agent.v1." + user.Value;
+    internal static JsonObject Error(string code, string message) => new() {
+        ["ok"] = false, ["code"] = code, ["message"] = message };
+
+    internal static JsonObject PrepareFocus(JsonObject req, Func<AgentFocusRequest, Action<bool>?>? prepare,
+        out Action<bool>? finish)
+    {
+        finish = null;
+        bool find = req["method"] is JsonValue v && v.TryGetValue<string>(out var method) && method == "tab.request_find";
+        if (!IsFocusRequest(req) || req.Count != (find ? 4 : 3) ||
+            !ReadId(req["space"], out var space) || !ReadId(req["tab"], out var tab))
+            return Error("INVALID_PARAMS", "Provide full Space and tab IDs from the tab list.");
+        string? query = null;
+        if (find && !ReadFindQuery(req["query"], out query))
+            return Error("INVALID_PARAMS", "Provide a short visible single-line find query.");
+        finish = prepare?.Invoke(new(space, tab, query));
+        return finish == null
+            ? Error(find ? "FIND_UNAVAILABLE" : "FOCUS_UNAVAILABLE",
+                "Request unavailable. Check the permission in Settings → Agent and keep the target Space in the active browser window.")
+            : new() { ["ok"] = true, ["status"] = "confirmation_requested",
+                ["text"] = find ? "Confirmation requested in Lino. No find was performed by this command."
+                              : "Confirmation requested in Lino. The tab has not been switched by this command." };
+    }
+
+    internal static bool IsFocusRequest(JsonObject req) =>
+        req["method"] is JsonValue v && v.TryGetValue<string>(out var method) && method is "tab.request_focus" or "tab.request_find";
+
+    internal const int MaxFindQuery = 80;
+    internal static bool ReadFindQuery(JsonNode? node, out string? query)
+    {
+        query = null;
+        string? text;
+        try {
+            if (node is not JsonValue value || !value.TryGetValue<string>(out text)) return false;
+        } catch (InvalidOperationException) { return false; }
+        if (text is null || text.Length is 0 or > MaxFindQuery || text.Trim() != text) return false;
+        bool visible = false;
+        for (int offset = 0; offset < text.Length;) {
+            if (Rune.DecodeFromUtf16(text.AsSpan(offset), out var rune, out int width) != System.Buffers.OperationStatus.Done)
+                return false;
+            offset += width;
+            if (rune.Value == ' ') continue;
+            var category = Rune.GetUnicodeCategory(rune);
+            if (category is UnicodeCategory.Control or UnicodeCategory.Format or UnicodeCategory.LineSeparator or
+                UnicodeCategory.ParagraphSeparator or UnicodeCategory.SpaceSeparator or UnicodeCategory.PrivateUse or
+                UnicodeCategory.OtherNotAssigned) return false;
+            if (category is not (UnicodeCategory.NonSpacingMark or UnicodeCategory.SpacingCombiningMark or
+                UnicodeCategory.EnclosingMark)) visible = true;
+        }
+        if (!visible) return false;
+        query = text;
+        return true;
+    }
+
+    internal static bool ReadId(JsonNode? node, out Guid id)
+    {
+        id = Guid.Empty;
+        return node is JsonValue value && value.TryGetValue<string>(out var text) && text.Length == 36 &&
+            Guid.TryParseExact(text, "D", out id) && id != Guid.Empty;
+    }
+
+    internal static JsonObject Query(JsonObject req, IReadOnlyList<AgentSpace> spaces)
+    {
+        if (req.Any(k => k.Key is not ("method" or "space")) ||
+            req["method"] is not JsonValue methodValue || !methodValue.TryGetValue<string>(out var method))
+            return Error("INVALID_PARAMS", "Invalid request.");
+        string? space = null;
+        if (req.ContainsKey("space") && (req["space"] is not JsonValue sv || !sv.TryGetValue<string>(out space) || string.IsNullOrWhiteSpace(space)))
+            return Error("INVALID_PARAMS", "Invalid Space.");
+        var active = spaces.FirstOrDefault(s => s.Active);
+        if (method != "tab.list" && space != null) return Error("INVALID_PARAMS", "Unexpected Space filter.");
+        switch (method) {
+            case "health":
+            case "browser.status":
+                int count = spaces.Sum(s => s.Tabs.Count);
+                return new() { ["ok"] = true, ["status"] = "ready", ["spaces"] = spaces.Count, ["tabs"] = count,
+                    ["text"] = $"Lino is running ({spaces.Count} Spaces; {count} tabs)." };
+            case "space.list":
+                return new() { ["ok"] = true, ["spaces"] = JsonSerializer.SerializeToNode(spaces.Select(s =>
+                    new { id = s.Id, name = Label(s.Name), emoji = Label(s.Emoji), tabs = s.Tabs.Count, active = s.Active })),
+                    ["bound_space_id"] = active?.Id, ["selected_space_id"] = active?.Id, ["text"] = string.Join("\n", spaces.Select(s => $"{(s.Active ? "*" : " ")}{Label(s.Emoji)} {Label(s.Name)} | {s.Id} | {s.Tabs.Count} tabs")) };
+            case "tab.list":
+                var match = space is null ? active : spaces.FirstOrDefault(s => s.Id.Equals(space, StringComparison.OrdinalIgnoreCase));
+                if (match == null && space != null) {
+                    var named = spaces.Where(s => s.Name.Equals(space, StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
+                    if (named.Length == 2) return Error("INVALID_PARAMS", "Ambiguous Space name; specify its ID.");
+                    match = named.FirstOrDefault();
+                }
+                if (match == null) return Error("SPACE_NOT_FOUND", "No matching Space.");
+                var tabs = match.Tabs.Select(t => new { id = t.Id, short_id = "t_" + t.Id[..Math.Min(4, t.Id.Length)],
+                    space_id = match.Id, title = DisplayTitle(t.Title, t.Url), url = Origin(t.Url), active = t.Active,
+                    loading = t.Loading }).ToArray();
+                return new() { ["ok"] = true, ["space_id"] = match.Id, ["tabs"] = JsonSerializer.SerializeToNode(tabs),
+                    ["text"] = tabs.Length == 0 ? "(no tabs)" : string.Join("\n", tabs.Select(t => $"{(t.active ? "*" : " ")}{t.id} | {t.title} | {t.url}")) };
+            default: return Error("UNKNOWN_METHOD", "Unsupported command.");
+        }
+    }
+
+    // Titles are page-controlled. Do not send terminal/bidi control bytes or raw URL fallback titles.
+    private static string Label(string text) => new string(text.Take(512).Where(c => !char.IsControl(c) &&
+        char.GetUnicodeCategory(c) != System.Globalization.UnicodeCategory.Format).ToArray());
+    private static string DisplayTitle(string title, string url) => title == url || Uri.TryCreate(title, UriKind.Absolute, out _)
+        ? Origin(url) : Label(title);
+
+    internal static string ApprovalTitle(string title, string url)
+    {
+        var safe = DisplayTitle(title,url).Trim();
+        if (safe.Length <= 96) return safe;
+        int cut = char.IsHighSurrogate(safe[95]) ? 95 : 96;
+        return safe[..cut] + "…";
+    }
+
+    // Never return credentials, paths, queries, fragments, or local file names.
+    internal static string Origin(string url)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https"))
+            return "(local page)";
+        string host;
+        try { host = uri.IdnHost; }
+        catch (UriFormatException) { return "(unknown site)"; }
+        if (uri.HostNameType == UriHostNameType.IPv6) host = "[" + host.Trim('[',']') + "]";
+        var port = uri.IsDefaultPort ? "" : ":" + uri.Port.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        return $"{uri.Scheme}://{host}{port}";
+    }
+
+    internal static async Task<JsonObject> ReadAsync(Stream stream, int limit, CancellationToken ct)
+    {
+        byte[] header = new byte[4];
+        await stream.ReadExactlyAsync(header, ct);
+        int size = BinaryPrimitives.ReadInt32LittleEndian(header);
+        if (size <= 0 || size > limit) throw new InvalidDataException("Invalid Lino frame length.");
+        byte[] body = new byte[size];
+        await stream.ReadExactlyAsync(body, ct);
+        return JsonNode.Parse(body, documentOptions: StrictJson) as JsonObject ?? throw new InvalidDataException("Expected a JSON object.");
+    }
+
+    internal static async Task WriteAsync(Stream stream, JsonObject message, int limit, CancellationToken ct)
+    {
+        var body = JsonSerializer.SerializeToUtf8Bytes(message);
+        if (body.Length > limit) throw new InvalidDataException("Response exceeds the local bridge size limit.");
+        byte[] header = new byte[4];
+        BinaryPrimitives.WriteInt32LittleEndian(header, body.Length);
+        await stream.WriteAsync(header, ct);
+        await stream.WriteAsync(body, ct);
+        await stream.FlushAsync(ct);
+    }
+}

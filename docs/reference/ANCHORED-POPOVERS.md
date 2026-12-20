@@ -1,0 +1,8 @@
+# Anchored popovers
+
+The original macOS proxy chooser and nested picker supplied for the design pass show two scales of elevated surfaces: a main sheet clearly attached to its action, and a smaller, quieter secondary choice floated beside its owning row. On Windows these are native menu and popup surfaces, not overlays painted over WebView2. Existing proxy capabilities have not changed.
+
+- Toolbar menus align their visible trailing edge with More. Menus can open above the anchor when the lower monitor edge is close. Submenus retain native `PART_Popup` and can open on either side without covering the parent row with the card.
+- Main raised surfaces have the shared sheet radius; nested menu choices, settings/onboarding dropdowns, and address suggestions use the smaller raised card radius. Shadow is contained in a transparent margin, with no line around the ordinary surface. High Contrast uses a system outline and disables shadow and motion.
+- The shared fade affects popup opacity only. Repeated keystrokes update address suggestions inside the same already-open popup, without repeatedly playing the entry transition or moving the WebView.
+- Verify on Windows at normal and increased scale: tab context menu → Move to Space → Escape; toolbar More near a monitor edge; Ctrl+L and type repeatedly with the suggestion card up; open and close the Space proxy and search-engine selectors by keyboard; repeat with animations disabled and in High Contrast. The native Chrome fixture checks measured anchors, corners and outlines, plus the actual disabled submenu item; a Linux cross-build does not attest to shadow appearance or keyboard behavior.

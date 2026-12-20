@@ -1,0 +1,39 @@
+name: Windows build
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  win-x64:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Check offline application behavior
+        shell: pwsh
+        run: |
+          foreach ($suite in 'Core.Smoke', 'BookmarkImport.Checks', 'SpaceDuplication.Checks', 'WindowSessions.Checks', 'Agent.Checks', 'Privacy.Checks', 'Shortcuts.Checks', 'Search.Checks', 'RailPeek.Checks', 'Downloads.Checks', 'UpdateTrust.Checks', 'Launcher.Checks', 'Find.Checks', 'AddressDisplay.Checks') {
+            dotnet run -c Release --project "tests/Lino.$suite"
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          node --test tests/Lino.Engine.WindowsSmoke/media-scripts.check.mjs tests/Lino.Chrome.WindowsSmoke/fullscreen-script.check.mjs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Compile interactive acceptance programs (not a native acceptance run)
+        shell: pwsh
+        run: |
+          foreach ($suite in 'Chrome', 'Engine', 'WindowSessions', 'Agent', 'ProxyAuth') {
+            dotnet build -c Release -r win-x64 "tests/Lino.$suite.WindowsSmoke"
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+      - name: Build portable app
+        shell: pwsh
+        run: ./scripts/build-windows.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Lino-Windows-win-x64
+          path: artifacts/Lino-Windows-win-x64/

@@ -1,0 +1,73 @@
+using System.Windows;
+using System.Windows.Threading;
+using Lino.Core;
+
+namespace Lino.Windows;
+
+/// <summary>Durable data and settings are shared by normal windows on the UI dispatcher.
+/// Each window has a local cursor and an independent WebView2 surface.</summary>
+internal sealed class BrowserProfile : IDisposable
+{
+    private readonly DispatcherTimer save = new() { Interval=TimeSpan.FromMilliseconds(250) };
+    private bool disposed,stale;
+    internal BrowserStore Store { get; }
+    internal BrowserSettings Settings { get; }
+    internal BrowserSession Session { get; }
+    internal WindowSessions Windows { get; }
+    internal MainWindow? LastFocused { get; set; }
+    internal event Action<MainWindow,bool>? Changed;
+
+    internal BrowserProfile(string databasePath,BrowserSettings? temporarySettings=null)
+    {
+        Store=new BrowserStore(databasePath);
+        if(temporarySettings==null)Store.RecoverInterruptedDownloads();
+        Settings=temporarySettings??Store.LoadSettings();
+        Session=Store.LoadSession();
+        if(!Settings.RestoreSession)
+            foreach(var s in Session.Spaces){s.Tabs.RemoveAll(t=>t.Kind==TabKind.Normal);s.SelectedTabId=null;}
+        if(!Session.Spaces.Any(s=>s.Id==Session.SelectedSpaceId))Session.SelectedSpaceId=Session.Spaces[0].Id;
+        Windows=new WindowSessions(Session);
+        save.Tick+=(_,_)=>Flush();
+    }
+
+    internal void Persist()
+    {
+        if(disposed||stale)return;
+        save.Stop();save.Start();
+    }
+    internal void Flush()
+    {
+        save.Stop();
+        if(disposed||stale)return;
+        try{Store.SaveSession(Session);}
+        catch(BrowserStateConflictException){ReportConflict();}
+    }
+    internal bool SaveSettings(){
+        if(disposed||stale)return false;
+        try{Store.SaveSettings(Settings);return true;}
+        catch(BrowserStateConflictException){ReportConflict();return false;}
+    }
+    internal void ReportConflict(){
+        if(stale)return;
+        stale=true;
+        save.Stop();
+        if(LastFocused is {} front)
+            MessageBox.Show(front,MainWindow.L("Another process changed this profile. Lino will not overwrite it. Close all Lino windows and reopen before making changes.",
+                "另一个进程更改了此配置，Lino 不会覆盖它。请关闭所有 Lino 窗口并重新打开后再修改。"),"Lino",MessageBoxButton.OK,MessageBoxImage.Warning);
+    }
+    internal void Notify(MainWindow origin,bool structure)
+    {
+        if(structure)Windows.Reconcile();
+        Persist();
+        Changed?.Invoke(origin,structure);
+    }
+    public void Dispose()
+    {
+        if(disposed)return;
+        try{Flush();}
+        finally{
+            disposed=true;
+            Store.Dispose();
+        }
+    }
+}

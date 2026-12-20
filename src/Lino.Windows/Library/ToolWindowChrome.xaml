@@ -1,0 +1,40 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+ <!-- Generic buttons, fields, pickers and scrolling use the framework's Fluent styles. -->
+ <Style x:Key="LinoToggleSwitch" TargetType="CheckBox">
+  <Setter Property="MinHeight" Value="32"/>
+  <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+  <Setter Property="Template">
+   <Setter.Value><ControlTemplate TargetType="CheckBox">
+    <Grid Background="Transparent">
+     <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+     <ContentPresenter VerticalAlignment="Center" RecognizesAccessKey="True"/>
+     <Grid Grid.Column="1" Width="40" Height="20" Margin="12,0,0,0" VerticalAlignment="Center">
+      <Border x:Name="Track" Background="{DynamicResource ControlFillColorDefaultBrush}"
+          BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="10"/>
+      <Ellipse x:Name="Thumb" Width="12" Height="12" Fill="{DynamicResource LinoTextSecondary}"
+          HorizontalAlignment="Left" Margin="4,0,0,0" VerticalAlignment="Center">
+       <Ellipse.RenderTransform><TranslateTransform/></Ellipse.RenderTransform>
+      </Ellipse>
+     </Grid>
+    </Grid>
+    <ControlTemplate.Triggers>
+     <Trigger Property="IsChecked" Value="True">
+      <Setter TargetName="Track" Property="Background" Value="{DynamicResource LinoAccent}"/>
+      <Setter TargetName="Track" Property="BorderBrush" Value="{DynamicResource LinoAccent}"/>
+      <Setter TargetName="Thumb" Property="Fill" Value="{DynamicResource LinoOnAccent}"/>
+     </Trigger>
+     <Trigger Property="IsMouseOver" Value="True">
+      <Setter TargetName="Thumb" Property="Width" Value="14"/>
+      <Setter TargetName="Thumb" Property="Height" Value="14"/>
+      <Setter TargetName="Thumb" Property="Margin" Value="3,0,0,0"/>
+     </Trigger>
+     <Trigger Property="IsEnabled" Value="False">
+      <Setter TargetName="Track" Property="Opacity" Value=".45"/>
+      <Setter TargetName="Thumb" Property="Opacity" Value=".45"/>
+     </Trigger>
+    </ControlTemplate.Triggers>
+   </ControlTemplate></Setter.Value>
+  </Setter>
+ </Style>
+</ResourceDictionary>

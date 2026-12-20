@@ -1,0 +1,284 @@
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using Lino.Core;
+using Lino.Core.Privacy;
+using static Lino.Windows.MainWindow;
+
+namespace Lino.Windows.Privacy;
+
+/// <summary>Edits a draft of the user's named HTTP(S)/SOCKS endpoints; no credential fields.</summary>
+internal sealed class ProxyProfilePicker
+{
+    private sealed record Option(string Label,Guid? Id,bool System = false);
+    private readonly Window owner;
+    private readonly ComboBox options;
+    private readonly TextBox endpoint;
+    private readonly TextBlock routeSummary;
+    private readonly Guid? initialProfile;
+    private readonly bool initialSystem;
+    private readonly Button edit,remove,testReachability;
+    private readonly TextBlock reachabilityStatus;
+    private CancellationTokenSource? reachabilityCheck;
+    private readonly List<SavedProxyProfile> draft;
+    private readonly IReadOnlyList<SpaceState> spaces;
+    private readonly Option system = new(L("Use system proxy settings","跟随系统代理"),null,true);
+    private readonly Option manual = new(L("Manual endpoint for this Space","仅此空间手动设置"),null);
+    private readonly Option missing = new(L("Missing saved proxy","已保存的代理不存在"),Guid.Empty);
+
+    public IReadOnlyList<SavedProxyProfile> Profiles => draft;
+
+    public ProxyProfilePicker(Window owner,Panel panel,IReadOnlyDictionary<string,string> prefs,IReadOnlyList<SavedProxyProfile> existing,IReadOnlyList<SpaceState> spaces)
+    {
+        this.owner = owner; this.spaces = spaces; draft = [..existing];
+        options = new ComboBox { DisplayMemberPath = nameof(Option.Label), MinHeight = 30, Margin = new Thickness(0,6,0,4) };
+        AutomationProperties.SetName(options,L("Proxy route","代理路由")); panel.Children.Add(options);
+        endpoint = ToolWindow.Entry(L("Browser proxy endpoint","浏览器代理地址"),prefs.GetValueOrDefault(ProxyEndpoint.Preference) ?? "");
+        panel.Children.Add(endpoint);
+        routeSummary=ToolWindow.Label("",12,muted:true);panel.Children.Add(routeSummary);
+        var row = new WrapPanel { Margin = new Thickness(0,4,0,0) };
+        var add = ToolWindow.Button(L("Add saved proxy…","添加代理配置…"),()=>Edit(null)); row.Children.Add(add);
+        row.Children.Add(ToolWindow.Button(L("Paste endpoints…","粘贴导入代理…"),Import));
+        edit = ToolWindow.Button(L("Edit saved proxy…","编辑代理配置…"),()=> { if (Selected is { } current) Edit(current); }); row.Children.Add(edit);
+        remove = ToolWindow.Button(L("Remove saved proxy","移除代理配置"),Remove); row.Children.Add(remove);
+        testReachability=ToolWindow.Button(L("Check TCP reachability","测试 TCP 连通性"),async()=>await CheckReachabilityAsync());
+        testReachability.ToolTip=L("Connects only to this proxy address. Does not send traffic through it.",
+            "只连接当前代理地址，不通过它访问任何网站。");
+        row.Children.Add(testReachability);
+        foreach(var button in row.Children.OfType<Button>())
+        {
+            button.SetResourceReference(Control.BackgroundProperty,"LinoSurfaceInset");
+            button.Margin=new Thickness(0,3,6,2);
+        }
+        panel.Children.Add(row);
+        reachabilityStatus=ToolWindow.Label("",12,muted:true); panel.Children.Add(reachabilityStatus);
+        AutomationProperties.SetLiveSetting(reachabilityStatus,AutomationLiveSetting.Polite);
+        reachabilityStatus.Visibility=Visibility.Collapsed;
+        owner.Closed+=(_,_)=>reachabilityCheck?.Cancel();
+        endpoint.TextChanged+=(_,_)=>InvalidateReachability();
+        options.SelectionChanged += (_,_)=>Refresh();
+        if (prefs.TryGetValue(SavedProxyProfiles.Preference,out var refText)) {
+            Guid.TryParse(refText,out var id); initialProfile=id;
+        } else initialSystem=!prefs.ContainsKey(ProxyEndpoint.Preference);
+        Populate(initialProfile,initialSystem);
+    }
+
+    private Option? Current => options.SelectedItem as Option;
+    private SavedProxyProfile? Selected => Current is { Id: { } id } && id!=Guid.Empty
+        ? draft.FirstOrDefault(profile=>profile.Id==id) : null;
+
+    private void Populate(Guid? id,bool systemMode=false)
+    {
+        var choice = new List<Option> { system,manual };
+        choice.AddRange(draft.OrderBy(p=>p.Name,StringComparer.CurrentCultureIgnoreCase).Select(p=>new Option(L("Saved · ","已保存 · ")+p.Name,p.Id)));
+        if (id is not null && !choice.Any(c=>c.Id==id)) { choice.Add(missing); id=Guid.Empty; }
+        options.ItemsSource=choice;
+        options.SelectedItem=id is not null ? choice.First(c=>c.Id==id) : systemMode ? system : manual;
+        Refresh();
+    }
+
+    private void Refresh()
+    {
+        endpoint.Visibility=Current==manual ? Visibility.Visible : Visibility.Collapsed;
+        var selected=Selected;
+        routeSummary.Text=selected==null ? "" : DisplayableEndpoint(selected) ?? L("Invalid endpoint","代理地址无效");
+        routeSummary.Visibility=selected!=null?Visibility.Visible:Visibility.Collapsed;
+        edit.IsEnabled=remove.IsEnabled=selected!=null;
+        InvalidateReachability();
+    }
+
+    private string? ReachabilityEndpoint()
+    {
+        if (Selected is {} selected) return DisplayableEndpoint(selected);
+        if (Current!=manual) return null;
+        try { return ProxyEndpoint.Normalize(endpoint.Text.Trim()); }
+        catch (FormatException) { return null; }
+    }
+
+    private void ShowReachability(string text)
+    {
+        reachabilityStatus.Text=text;
+        reachabilityStatus.Visibility=text.Length==0 ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void InvalidateReachability()
+    {
+        reachabilityCheck?.Cancel();
+        ShowReachability("");
+        testReachability.IsEnabled=reachabilityCheck==null && ReachabilityEndpoint()!=null;
+    }
+
+    private async Task CheckReachabilityAsync()
+    {
+        if (reachabilityCheck!=null || ReachabilityEndpoint() is not {} address) return;
+        using var check=new CancellationTokenSource();
+        reachabilityCheck=check;
+        testReachability.IsEnabled=false;
+        ShowReachability(L($"Checking {address}…",$"正在测试 {address}…"));
+        try {
+            var result=await ProxyReachability.CheckAsync(address,check.Token);
+            if (!owner.IsVisible || check.IsCancellationRequested) return;
+            ShowReachability(result.Status switch {
+                ProxyReachabilityStatus.Reachable => L($"TCP connection opened ({result.ElapsedMilliseconds} ms). Proxy forwarding was not tested.",
+                    $"TCP 连接成功（{result.ElapsedMilliseconds} 毫秒），未测试代理转发。"),
+                ProxyReachabilityStatus.TimedOut => L("TCP connection timed out.","TCP 连接超时。"),
+                ProxyReachabilityStatus.Unreachable => L("Could not open a TCP connection.","未能建立 TCP 连接。"),
+                _ => ""
+            });
+        } finally {
+            reachabilityCheck=null;
+            if(owner.IsVisible) testReachability.IsEnabled=ReachabilityEndpoint()!=null;
+        }
+    }
+
+    internal Dictionary<string,string> ApplyTo(IReadOnlyDictionary<string,string> prefs)
+    {
+        var result = new Dictionary<string,string>(prefs);
+        result.Remove(ProxyEndpoint.Preference); result.Remove(SavedProxyProfiles.Preference);
+        if (Current==manual) {
+            result[ProxyEndpoint.Preference]=ProxyEndpoint.Normalize(endpoint.Text.Trim());
+        } else if (Current!=system) {
+            if (Selected is not { } p) throw new FormatException("Choose a valid saved proxy or use the system route.");
+            ProxyEndpoint.Normalize(p.Endpoint);
+            result[SavedProxyProfiles.Preference]=p.Id.ToString("D");
+        }
+        return result;
+    }
+
+    private void Edit(SavedProxyProfile? previous)
+    {
+        string caption=previous == null ? L("Add saved proxy","添加代理配置") : L("Edit saved proxy","编辑代理配置");
+        var dialog = new Window { Title=caption, Owner=owner, WindowStartupLocation=WindowStartupLocation.CenterOwner,
+            Width=460,SizeToContent=SizeToContent.Height,ShowInTaskbar=false,ResizeMode=ResizeMode.NoResize };
+        ToolWindowAppearance.Apply(dialog);
+        var body=new StackPanel();
+        var sheet=ToolWindow.DialogContent(body);
+        body.Children.Add(ToolWindow.Label(caption,24,true));
+        var guidance=ToolWindow.Label(L("Name an HTTP, HTTPS or SOCKS5 route so you can select it again in a Space.",
+            "为 HTTP、HTTPS 或 SOCKS5 路由命名，以便在空间中复用。"),12,muted:true);
+        guidance.Margin=new Thickness(0,4,0,16);body.Children.Add(guidance);
+        var name = ToolWindow.Entry(L("Name","名称"),previous?.Name ?? "");
+        var address = ToolWindow.Entry(L("Endpoint","代理地址"),previous!=null?DisplayableEndpoint(previous) ?? "" : Current==manual?endpoint.Text:"");
+        body.Children.Add(ToolWindow.FormField(L("Name","名称"),name));
+        body.Children.Add(ToolWindow.FormField(L("Proxy address","代理地址"),address));
+        var hint=ToolWindow.Label(L("For example: socks5://127.0.0.1:1080. Do not include credentials.","例如 socks5://127.0.0.1:1080。不要包含账号密码。"),11.5,muted:true);
+        hint.Margin=new Thickness(0,0,0,5);body.Children.Add(hint);
+        var notice=ToolWindow.Label("",12);notice.SetResourceReference(TextBlock.ForegroundProperty,"LinoDangerText");body.Children.Add(notice);
+        var buttons=new DockPanel { LastChildFill=false, Margin=new Thickness(0,10,0,0) };
+        var cancel=ToolWindow.Button(L("Cancel","取消"),()=>dialog.DialogResult=false);cancel.IsCancel=true;
+        DockPanel.SetDock(cancel,Dock.Left);buttons.Children.Add(cancel);
+        SavedProxyProfile? made = null;
+        var save = ToolWindow.Button(L("Save","保存"),()=>{
+            try { made=SavedProxyProfiles.Create(name.Text,address.Text,draft,previous?.Id);dialog.DialogResult=true; }
+            catch(FormatException ex) { notice.Text=L(ex.Message,"请输入有效的代理地址，不要填写账号密码、路径或参数。");address.Focus(); }
+            catch(ArgumentException ex) { notice.Text=L(ex.Message,"请输入 1 至 60 个字符且不重复的名称。");name.Focus(); }
+        });
+        save.IsDefault=true;
+        ToolWindow.Accent(save);
+        DockPanel.SetDock(save,Dock.Right);buttons.Children.Add(save);body.Children.Add(buttons);dialog.Content=sheet;
+        dialog.Loaded+=(_,_)=>{LinoMotion.RevealOpacity(sheet,.8);name.Focus();name.SelectAll();};
+        if (dialog.ShowDialog()!=true || made==null) return;
+        int index=previous is null ? -1 : draft.IndexOf(previous);
+        if (index<0) draft.Add(made); else draft[index]=made;
+        Populate(made.Id);
+    }
+
+    private static string? DisplayableEndpoint(SavedProxyProfile proxy)
+    {
+        try { return ProxyEndpoint.Normalize(proxy.Endpoint); }
+        catch (FormatException) { return null; }
+    }
+
+    private void Import()
+    {
+        string title=L("Paste proxy endpoints","粘贴导入代理");
+        var dialog=new Window {Title=title,Owner=owner,WindowStartupLocation=WindowStartupLocation.CenterOwner,
+            Width=490,SizeToContent=SizeToContent.Height,ShowInTaskbar=false,ResizeMode=ResizeMode.NoResize};
+        ToolWindowAppearance.Apply(dialog);
+        var body=new StackPanel();
+        var sheet=ToolWindow.DialogContent(body);
+        body.Children.Add(ToolWindow.Label(title,24,true));
+        var hint=ToolWindow.Label(L("Paste endpoints or open a UTF-8 list. Use one HTTP, HTTPS or SOCKS5 endpoint per line with optional #name. No credentials or subscription URLs.",
+            "粘贴地址或打开 UTF-8 列表。每行一个 HTTP、HTTPS 或 SOCKS5 地址，可附 #名称。不填写账号密码或订阅链接。"),12,muted:true);
+        hint.Margin=new Thickness(0,4,0,10); body.Children.Add(hint);
+        var entry=ToolWindow.Entry(title,"");
+        entry.AcceptsReturn=true;entry.Height=120;entry.VerticalScrollBarVisibility=ScrollBarVisibility.Auto;
+        body.Children.Add(entry);
+        var notice=ToolWindow.Label("",12);notice.Margin=new Thickness(0,8,0,4);body.Children.Add(notice);
+        var previewText=ToolWindow.Label("",12,muted:true);
+        var scroller=ToolWindow.Scroller(previewText);scroller.MaxHeight=106;scroller.Visibility=Visibility.Collapsed;
+        body.Children.Add(scroller);
+        IReadOnlyList<SavedProxyProfile> candidate=[];
+        var buttons=new DockPanel {LastChildFill=false,Margin=new Thickness(0,12,0,0)};
+        var cancel=ToolWindow.Button(L("Cancel","取消"),()=>dialog.DialogResult=false);cancel.IsCancel=true;
+        DockPanel.SetDock(cancel,Dock.Left);buttons.Children.Add(cancel);
+        var confirm=ToolWindow.Button(L("Add to draft","加入草稿"),()=>dialog.DialogResult=true);confirm.IsEnabled=false;
+        ToolWindow.Accent(confirm);
+        DockPanel.SetDock(confirm,Dock.Right);buttons.Children.Add(confirm);
+        void ClearPreview() {
+            candidate=[];notice.Text="";previewText.Text="";scroller.Visibility=Visibility.Collapsed;confirm.IsEnabled=false;
+        }
+        entry.TextChanged+=(_,_)=>ClearPreview();
+        var preview=ToolWindow.Button(L("Preview","预览"),()=>{
+            ClearPreview();
+            try { candidate=SavedProxyProfiles.ParseImport(entry.Text,draft); }
+            catch (ProxyImportLineException ex) {
+                notice.Text=L($"Invalid endpoint on line {ex.Line}. Nothing was imported.",$"第 {ex.Line} 行代理地址无效，未导入任何配置。");
+                return;
+            }
+            catch (FormatException ex) {
+                notice.Text=L(ex.Message,"每次最多粘贴 100 个代理地址，总长不超过 32768 字符。");
+                return;
+            }
+            notice.Text=candidate.Count==0?L("No new endpoints. Duplicates are skipped.","没有新地址，重复项会跳过。"):
+                L($"New endpoints: {candidate.Count}. Duplicates are skipped.",$"新增 {candidate.Count} 个代理地址，重复项已跳过。");
+            previewText.Text=string.Join(Environment.NewLine,candidate.Select(item=>
+                item.Name==item.Endpoint ? item.Endpoint : $"{item.Name} · {item.Endpoint}"));
+            scroller.Visibility=candidate.Count>0?Visibility.Visible:Visibility.Collapsed;
+            confirm.IsEnabled=candidate.Count>0;
+        });
+        var open=ToolWindow.Button(L("Open text file…","打开文本文件…"),()=>{
+            var picker=new Microsoft.Win32.OpenFileDialog { CheckFileExists=true, Multiselect=false,
+                Filter=L("Text files (*.txt)|*.txt","文本文件 (*.txt)|*.txt") };
+            if (picker.ShowDialog(dialog)!=true) return;
+            try {
+                var path=picker.FileName;
+                if (path.StartsWith(@"\\",StringComparison.Ordinal) ||
+                    new System.IO.DriveInfo(System.IO.Path.GetPathRoot(path)??"").DriveType==System.IO.DriveType.Network)
+                    throw new InvalidOperationException();
+                using var input=System.IO.File.OpenRead(path);
+                entry.Text=SavedProxyProfiles.ReadImportText(input);
+                ClearPreview();
+                notice.Text=L("Text loaded. Preview before adding endpoints.","文本已载入，请先预览再添加。");
+            }
+            catch(Exception e) when(e is System.IO.IOException or UnauthorizedAccessException or FormatException or ArgumentException or InvalidOperationException) {
+                ClearPreview();
+                notice.Text=L("Could not read a local UTF-8 list. The previous text was kept.","无法读取本地 UTF-8 列表，已保留原文字。");
+            }
+        });
+
+        open.HorizontalAlignment=HorizontalAlignment.Left;
+        open.Margin=new Thickness(0,0,0,8);
+        body.Children.Insert(body.Children.IndexOf(entry),open);
+        preview.Margin=new Thickness(0,0,8,0);
+        DockPanel.SetDock(preview,Dock.Right);buttons.Children.Add(preview);body.Children.Add(buttons);dialog.Content=sheet;
+        dialog.Loaded+=(_,_)=>{LinoMotion.RevealOpacity(sheet,.8);entry.Focus();};
+        if(dialog.ShowDialog()!=true) return;
+        var previous=Current;
+        draft.AddRange(candidate);
+        Populate(previous?.Id,previous==system);
+    }
+
+    private void Remove()
+    {
+        if (Selected is not { } p) return;
+        if (SavedProxyProfiles.IsReferenced(p.Id,spaces)) {
+            MessageBox.Show(owner,L("A Space still uses this proxy. Select and save a different route there before removing it.",
+                "仍有空间使用此代理。请先在对应空间选择并保存其它路由，再移除。"));
+            return;
+        }
+        if (MessageBox.Show(owner,L($"Remove saved proxy {p.Name}?",$"移除代理配置「{p.Name}」？"),L("Remove proxy","移除代理"),
+            MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes) return;
+        draft.Remove(p); Populate(initialProfile,initialSystem);
+    }
+}

@@ -1,0 +1,135 @@
+using System.Text.Json.Nodes;
+using Lino.Windows.Agent;
+using Lino.Agent;
+
+var tabs = new[] { new AgentTab("d1", "Example\x1b[1m", "https://user:pass@sub.example:8443/x?code=abc#secret", true),
+    new AgentTab("d2","file:///private_path.txt", "file:///private_path.txt",false,Loading:true) };
+var spaces = new[] { new AgentSpace("s1","Work","W",true,tabs), new AgentSpace("s2","Private","P",false,[]),
+    new AgentSpace("s3","Private","P",false,[]) };
+int count = 0;
+void Check(bool ok, string name) { if (!ok) throw new Exception(name); count++; }
+JsonObject Run(string json) => AgentContract.Query(JsonNode.Parse(json)!.AsObject(), spaces);
+var list = Run("""{"method":"tab.list"}""");
+Check((bool?)list["ok"] == true && list["tabs"]!.AsArray().Count == 2, "selected Space");
+Check((string?)list["tabs"]![0]!["url"] == "https://sub.example:8443" && !list.ToJsonString().Contains("pass"),"only origins");
+Check(!list.ToJsonString().Contains("private_path") && !(string.IsNullOrEmpty(list["text"]?.ToString())), "no local file names");
+Check(!(list["text"]?.ToString() ?? "").Contains('\x1b'), "terminal escapes removed");
+Check(AgentContract.Origin("https://名.example:8443/path?private=1") == "https://xn--eqr.example:8443",
+    "approval uses ASCII site origin");
+Check(AgentContract.Origin("https://[::1]:8443/x") == "https://[::1]:8443", "origin preserves IPv6 bracket syntax");
+Check(AgentContract.ApprovalTitle("Tabs\u202e\nToday", "https://example.com/") == "TabsToday" &&
+    AgentContract.ApprovalTitle(new string('x',95) + "😀ending","https://example.com/") == new string('x',95) + "…",
+    "approval title strips format controls and clips before a surrogate pair");
+Check(Run("""{"method":"tab.list","space":"s2"}""")["tabs"]!.AsArray().Count == 0, "explicit scope");
+Check((string?)Run("""{"method":"tab.list","space":"Private"}""")["code"] == "INVALID_PARAMS","ambiguous name");
+Check((string?)Run("""{"method":"tab.list","space":"missing"}""")["code"] == "SPACE_NOT_FOUND","missing scope");
+Check((int?)Run("""{"method":"browser.status"}""")["tabs"] == 2,"status");
+Check((string?)Run("""{"method":"health"}""")["status"] == "ready", "health alias");
+Check((string?)list["tabs"]![0]!["short_id"] == "t_d1" &&
+    (string?)list["tabs"]![0]!["space_id"] == "s1" && (bool?)list["tabs"]![1]!["loading"] == true,
+    "upstream tab list metadata");
+Check(Run("""{"method":"space.list"}""")["spaces"]!.AsArray().Count == 3,"list spaces");
+Check((bool?)Run("""{"method":"eval"}""")["ok"] == false && (bool?)Run("""{"method":"tab.list","extra":1}""")["ok"] == false,"unknown method/field");
+int calls = 0;
+Task<JsonObject> Call(JsonObject req) { calls++; return Task.FromResult(AgentContract.Query(req, spaces)); }
+Task<JsonObject?> Rpc(string json) => Mcp.Handle(JsonNode.Parse(json), Call);
+Check(await Rpc("""{"jsonrpc":"2.0","method":"notifications/initialized"}""") == null, "notification");
+Check((await Rpc("""{"jsonrpc":"2.0","id":"abc","method":"tools/list"}"""))!["result"]!["tools"]!.AsArray().Count == 4, "advertised tools");
+Check((await Rpc("""{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"lino_tab","arguments":{"action":"list","space":"s1"}}}"""))!["result"]!["content"]![0]!["text"]?.ToString().Contains("sub.example") == true, "MCP reads actual scope");
+Check((await Rpc("""{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"lino_tab","arguments":{"action":"open"}}}"""))!["error"] != null && calls == 1,"read-only method boundary");
+var focusArgs = new JsonObject {
+    ["space"] = "1d806800-9f48-4007-a256-fd7d2388a18f",
+    ["tab"] = "88b17a32-c205-436a-9542-8311c3ef3942"
+};
+var requestFocus = new JsonObject { ["method"] = "tab.request_focus",
+    ["space"] = focusArgs["space"]!.DeepClone(), ["tab"] = focusArgs["tab"]!.DeepClone() };
+Check(AgentContract.IsFocusRequest(requestFocus), "separate tab confirmation route");
+Check(AgentContract.PrepareFocus(requestFocus, null, out var absent)["code"]?.ToString() == "FOCUS_UNAVAILABLE" &&
+    absent == null, "legacy host without opt-in denies focus");
+int requested = 0;
+bool? notified = null;
+Action<bool>? Prepare(AgentFocusRequest candidate)
+{
+    requested++;
+    Check(candidate == new AgentFocusRequest(Guid.Parse(focusArgs["space"]!.ToString()),
+        Guid.Parse(focusArgs["tab"]!.ToString())), "strict exact Space and tab IDs reach host");
+    return delivered => notified = delivered;
+}
+var prepared = AgentContract.PrepareFocus(requestFocus, Prepare, out var complete);
+Check((string?)prepared["status"] == "confirmation_requested" && notified == null, "only confirmation is acknowledged");
+complete!(false);
+Check(notified == false, "host can cancel prompt on failed delivery");
+var extra = (JsonObject)requestFocus.DeepClone();
+extra["url"] = "https://forbidden.example/";
+Check(AgentContract.PrepareFocus(extra, Prepare, out _)["code"]?.ToString() == "INVALID_PARAMS", "no navigation parameter");
+extra = (JsonObject)requestFocus.DeepClone(); extra["tab"] = "t_short";
+Check(AgentContract.PrepareFocus(extra, Prepare, out _)["code"]?.ToString() == "INVALID_PARAMS" && requested == 1,
+    "short IDs are rejected without invoking host");
+JsonObject? forwarded = null;
+async Task<JsonObject?> FocusRpc(JsonObject args,string tool = "lino_request_tab_focus")
+{
+    return await Mcp.Handle(new JsonObject { ["jsonrpc"]="2.0", ["id"]=48, ["method"]="tools/call",
+        ["params"]=new JsonObject { ["name"]=tool, ["arguments"]=args.DeepClone() } },
+        req => { forwarded = req; return Task.FromResult(AgentContract.PrepareFocus(req, null, out _)); });
+}
+var blocked = await FocusRpc(focusArgs);
+Check(JsonNode.DeepEquals(requestFocus, forwarded) && (bool?)blocked!["result"]!["isError"] == true,
+    "MCP forwards a scoped proposal, preserving browser-side denial");
+forwarded = null;
+var badFocusArgs = (JsonObject)focusArgs.DeepClone(); badFocusArgs["action"] = "click";
+Check((await FocusRpc(badFocusArgs))!["error"] != null && forwarded == null, "MCP cannot submit unrecognized operations");
+var findArgs = (JsonObject)focusArgs.DeepClone(); findArgs["query"] = "标记 🐈";
+forwarded = null;
+var findDenied = await FocusRpc(findArgs,"lino_request_find_in_page");
+Check((string?)forwarded?["method"] == "tab.request_find" && (bool?)findDenied!["result"]!["isError"] == true,
+    "find proposal is routed independently and denied without a permission handler");
+bool executed = false;
+var findResponse = AgentContract.PrepareFocus(forwarded!, r => {
+    Check(r is { FindQuery: "标记 🐈" } && r.SpaceId == Guid.Parse(focusArgs["space"]!.ToString()) &&
+        r.TabId == Guid.Parse(focusArgs["tab"]!.ToString()), "find reaches the browser as a scoped literal string");
+    return ok => executed = ok;
+}, out var finishFind);
+Check((string?)findResponse["status"] == "confirmation_requested" &&
+    !findResponse.ToJsonString().Contains("标记") && !executed, "successful IPC reply has no query, document text, or execution status");
+finishFind!(false);
+Check(!executed, "failed acknowledgements cannot prompt a find");
+foreach (var bad in new[]{ "", " text", "A\nB", "A\u202eB", "A\u00A0B", "\u0300", "A\uD800", new string('x',81) })
+{
+    findArgs["query"] = bad; forwarded = null;
+    Check((await FocusRpc(findArgs,"lino_request_find_in_page"))!["error"] != null && forwarded == null,
+        "invalid or misleading find query is locally rejected");
+}
+Check(!AgentContract.ReadFindQuery(JsonNode.Parse(""" "\uD800" """), out _), "broken JSON surrogate is not a valid query");
+findArgs["query"] = "valid"; findArgs["url"] = "https://not-used.test/";
+Check((await FocusRpc(findArgs,"lino_request_find_in_page"))!["error"] != null, "find cannot also set navigation");
+var tools = (await Rpc("""{"jsonrpc":"2.0","id":1,"method":"tools/list"}"""))!["result"]!["tools"]!.AsArray();
+Check((bool?)tools[2]!["annotations"]!["readOnlyHint"] == false && (bool?)tools[2]!["annotations"]!["openWorldHint"] == false,
+    "MCP advertises proposal as local and non-read-only");
+using var ms = new MemoryStream();
+await AgentContract.WriteAsync(ms,list,AgentContract.ReplyLimit,default); ms.Position=0;
+Check(JsonNode.DeepEquals(list,await AgentContract.ReadAsync(ms,AgentContract.ReplyLimit,default)),"frame round trip");
+ms.Position=0;
+try { await AgentContract.ReadAsync(ms,4,default); throw new Exception("accepted oversized frame"); }
+catch (InvalidDataException) { count++; }
+string Initialize(string v) => $$$"""{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"{{{v}}}"}}""";
+Check((string?)(await Rpc(Initialize("2025-03-26")))!["result"]!["protocolVersion"] == "2025-03-26", "legacy MCP negotiation");
+Check((string?)(await Rpc(Initialize("2025-11-25")))!["result"]!["protocolVersion"] == "2025-11-25", "modern MCP negotiation");
+Check((string?)(await Rpc(Initialize("unrecognized")))!["result"]!["protocolVersion"] == "2025-11-25", "MCP version fallback");
+var duplicate = """{"jsonrpc":"2.0","id":1,"method":"tools/list","method":"ping"}""";
+var ping = """{"jsonrpc":"2.0","id":2,"method":"ping"}""";
+var boundary = ping.PadRight(Mcp.MaxLineChars);
+var input = string.Join("\n", duplicate, new string('X', Mcp.MaxLineChars * 3), boundary, " ", ping);
+using var console = new StringWriter();
+await Mcp.Run(new StringReader(input), console, Call);
+var frames = console.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(s => JsonNode.Parse(s)!).ToArray();
+Check(frames.Length == 4, "bounded stdio, whitespace keeps stdout clean");
+Check((int?)frames[0]["error"]!["code"] == -32700,"duplicate key rejected");
+Check((int?)frames[1]["error"]!["code"] == -32600,"oversize line consumed exactly once");
+Check(frames[2]["result"] != null && frames[3]["result"] != null,"at-size request and following no-LF final line processed");
+using var badFrame = new MemoryStream();
+var duplicateBytes = System.Text.Encoding.UTF8.GetBytes("""{"method":"health","method":"tab.list"}""");
+await badFrame.WriteAsync(BitConverter.GetBytes(duplicateBytes.Length));
+await badFrame.WriteAsync(duplicateBytes); badFrame.Position = 0;
+try { await AgentContract.ReadAsync(badFrame, AgentContract.RequestLimit, default); throw new Exception("IPC accepted duplicate key"); }
+catch (System.Text.Json.JsonException) { count++; }
+Console.WriteLine($"{count} local Agent contract checks passed.");

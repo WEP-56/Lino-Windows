@@ -1,0 +1,130 @@
+using System.IO;
+using System.Reflection;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Threading;
+using Lino.Core;
+using Lino.Windows;
+using Lino.Windows.Engine;
+
+namespace Lino.Windows.WindowSessionsSmoke;
+
+/// <summary>Interactive Windows test using two real normal windows against an isolated profile.</summary>
+internal static class Program
+{
+    private const BindingFlags Internal=BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic;
+
+    [STAThread]
+    private static int Main()
+    {
+        var folder=Path.Combine(Path.GetTempPath(),"Lino-Normal-Windows-"+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        var path=Path.Combine(folder,"session.db");
+        Guid aId,bId,savedId;
+        using(var seed=new BrowserStore(path)){
+            var settings=seed.LoadSettings();settings.OnboardingComplete=true;settings.AgentEnabled=false;seed.SaveSettings(settings);
+            var data=seed.LoadSession();aId=data.Spaces[0].Id;
+            var work=new SpaceState {Name="Fixture work",Icon="◆",Preferences={ [AddressBar.SpaceSearchEnginePreference]="Kagi" }};data.Spaces.Add(work);bId=work.Id;
+            var tab=new TabState {Title="Fixture shared tab",Url="about:blank"};work.Tabs.Add(tab);work.SelectedTabId=tab.Id;savedId=tab.Id;
+            seed.SaveSession(data);
+            seed.RecordVisit(bId,"https://space.invalid/","Fixture visited");
+            seed.AddBookmark(bId,"https://space.invalid/","Fixture bookmark");
+            seed.SaveDownload(Guid.NewGuid(),bId,Path.Combine(folder,"fixture.bin"),"https://space.invalid/fixture.bin","Completed",1,1);
+        }
+        var app=new Application { ShutdownMode=ShutdownMode.OnExplicitShutdown };
+        app.Resources.MergedDictionaries.Add(new ResourceDictionary { Source=new Uri("pack://application:,,,/LinoBrowser;component/Visual/Chrome.xaml") });
+        app.Startup+=async (_,_)=>{
+            var rc=0;
+            MainWindow? a=null,b=null,privateWindow=null;
+            IDisposable? profile=null;
+            try{
+                var profileType=typeof(MainWindow).Assembly.GetType("Lino.Windows.BrowserProfile",throwOnError:true)!;
+                profile=(IDisposable)profileType.GetConstructor(Internal,null,[typeof(string),typeof(BrowserSettings)],null)!.Invoke([path,null]);
+                MainWindow NewWindow(){
+                    var w=(MainWindow)typeof(MainWindow).GetConstructor(Internal,null,[profileType],null)!.Invoke([profile]);
+                    w.Width=600;w.Height=430;
+                    // This is a real WebView2 controller, using only temporary profile storage.
+                    ((TabSurface)w.FindName("Surface")).ConfigureProfileRoot(Path.Combine(folder,"WebView2"));
+                    w.Show();
+                    return w;
+                }
+                a=NewWindow();b=NewWindow();
+                await Dispatcher.Yield(DispatcherPriority.ContextIdle);
+                var x=a;var y=b;
+                var common=(BrowserSession)Field(x,"session");
+                Check(ReferenceEquals(common,Field(y,"session")),"two live normal windows share one catalog object");
+                Check(!ReferenceEquals(Field(x,"cursor"),Field(y,"cursor")),"both windows own different cursor objects");
+                Check(!ReferenceEquals(x.FindName("Surface"),y.FindName("Surface")),"both windows own their own WebView host");
+                Call(y,"SwitchSpace",common.Spaces.Single(s=>s.Id==bId));
+                await Dispatcher.Yield(DispatcherPriority.ContextIdle);
+                Check(Cursor(x).SpaceId==aId&&Cursor(y).SpaceId==bId,"switching Space changes only the target window");
+                var workDock=((Panel)x.FindName("SpaceButtons")).Children.OfType<Button>()
+                    .Single(e=>Equals(e.ToolTip,"Fixture work"));
+                var privateAction=workDock.ContextMenu!.Items.OfType<MenuItem>()
+                    .Single(e=>e.Header is "Open this Space privately" or "在隐私窗口打开此空间");
+                privateAction.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+                await Dispatcher.Yield(DispatcherPriority.ContextIdle);
+                privateWindow=app.Windows.OfType<MainWindow>().Single(w=>w!=x&&w!=y);
+                var isolatedSession=(BrowserSession)Field(privateWindow,"session");
+                var isolated=isolatedSession.Spaces.Single();
+                var source=common.Spaces.Single(z=>z.Id==bId);
+                var isolatedStore=(BrowserStore)Field(privateWindow,"store");
+                var normalStore=(BrowserStore)Field(x,"store");
+                var isolatedSettings=(BrowserSettings)Field(privateWindow,"settings");
+                Check((bool)Field(privateWindow,"privateMode") && !ReferenceEquals(isolatedSession,common) &&
+                    isolated.Id!=bId && isolated.Tabs.Count==0 && Cursor(x).SpaceId==aId &&
+                    Cursor(y).SpaceId==bId && common.Spaces.Count==2,
+                    "Space private menu action opens a separate blank window without switching either normal window or adding to the catalog");
+                Check(isolated.Preferences[AddressBar.SpaceSearchEnginePreference]=="Kagi" &&
+                    !ReferenceEquals(isolated.Preferences,source.Preferences) && !isolatedSettings.AgentEnabled &&
+                    Field(privateWindow,"temporaryWebProfile") is string temporary && temporary.StartsWith(Path.GetTempPath(),StringComparison.OrdinalIgnoreCase),
+                    "private window uses only the selected Space settings, independent temp WebView storage and no Agent");
+                Check(!ReferenceEquals(isolatedStore,normalStore) &&
+                    normalStore.GetHistory(bId).Count==1 && normalStore.GetBookmarks(bId).Count==1 && normalStore.GetDownloads(bId).Count==1 &&
+                    isolatedStore.GetHistory(bId).Count==0 && isolatedStore.GetBookmarks(bId).Count==0 && isolatedStore.GetDownloads(bId).Count==0 &&
+                    isolatedStore.GetHistory(isolated.Id).Count==0 && isolatedStore.GetBookmarks(isolated.Id).Count==0 && isolatedStore.GetDownloads(isolated.Id).Count==0,
+                    "private window does not import stored history, bookmark or download records");
+                privateWindow.Close();privateWindow=null;
+                Call(y,"OpenUrl","about:blank",null);
+                await Dispatcher.Yield(DispatcherPriority.ContextIdle);
+                Check(common.Spaces.Single(s=>s.Id==bId).Tabs.Count==2,"new tab enters the shared catalog once");
+                Check(Cursor(y).SelectedTab(bId)!=savedId,"new tab does not duplicate the saved tab ID");
+                var dock=(Panel)y.FindName("SpaceButtons");
+                var sourceButton=dock.Children.OfType<Button>().Single(e=>Equals(e.ToolTip,"Fixture work"));
+                var duplicateCommand=sourceButton.ContextMenu!.Items.OfType<MenuItem>()
+                    .Single(e=>e.Header is "Duplicate Space" or "复制空间");
+                duplicateCommand.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+                await Dispatcher.Yield(DispatcherPriority.ContextIdle);
+                var copy=common.Spaces.Single(s=>s.Id!=aId&&s.Id!=bId);
+                Check(copy.Name is "Fixture work Copy" or "Fixture work 副本" &&
+                    copy.Icon=="◆" && copy.Preferences[AddressBar.SpaceSearchEnginePreference]=="Kagi" && copy.Tabs.Count==0,
+                    "real Space dock action makes an empty copy with source settings");
+                Check(Cursor(x).SpaceId==aId&&Cursor(y).SpaceId==copy.Id,"duplicate Space selects only the initiating window");
+                a.Close();a=null;
+                Check(y.IsVisible,"closing the first normal HWND leaves the second window alive");
+                y.Close();b=null;
+                profile.Dispose();profile=null;
+                using var reopened=new BrowserStore(path);
+                var restored=reopened.LoadSession();
+                Check(restored.Spaces.Single(s=>s.Id==bId).Tabs.Count==2,"both tabs survive closing either browser window and restarting");
+                Check(restored.Spaces.Single(s=>s.Id==copy.Id).Tabs.Count==0,"duplicate remains an independent Space after restarting");
+            }
+            catch(Exception e){Console.Error.WriteLine(e);rc=1;}
+            finally{
+                privateWindow?.Close();a?.Close();b?.Close();profile?.Dispose();
+                app.Shutdown(rc);
+            }
+        };
+        int result=app.Run();
+        try{Directory.Delete(folder,true);}
+        catch(IOException){Console.WriteLine("Temporary test profile still in use: "+folder);}
+        return result;
+    }
+    private static object Field(MainWindow target,string name)=>typeof(MainWindow).GetField(name,Internal)!.GetValue(target)!;
+    private static WindowSessions.View Cursor(MainWindow w)=>(WindowSessions.View)Field(w,"cursor");
+    private static void Call(MainWindow w,string method,params object?[] args)=>typeof(MainWindow).GetMethod(method,Internal)!.Invoke(w,args);
+    private static void Check(bool ok,string message){
+        if(!ok)throw new InvalidOperationException(message);
+        Console.WriteLine("PASS "+message);
+    }
+}

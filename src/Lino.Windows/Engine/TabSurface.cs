@@ -1,0 +1,409 @@
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
+using Lino.Core.Privacy;
+using Lino.Windows.Privacy;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.Wpf;
+
+namespace Lino.Windows.Engine;
+
+/// <summary>One live, parented Chromium controller per opened tab. Inactive pages retain their own back stack and renderer.</summary>
+public sealed partial class TabSurface : ContentControl, IDisposable
+{
+    // Freeze this choice for the process: concurrently open windows using a
+    // shared WebView2 profile must use matching environment options.
+    static readonly CoreWebView2ScrollbarStyle scrollbarStyle = SystemParameters.HighContrast
+        ? CoreWebView2ScrollbarStyle.Default : CoreWebView2ScrollbarStyle.FluentOverlay;
+
+    readonly Grid host = new();
+    readonly Dictionary<string, Page> pages = new(StringComparer.Ordinal);
+    readonly Dictionary<string, Task<CoreWebView2Environment>> environments = new(StringComparer.Ordinal);
+    Page? selected;
+    bool disposed;
+
+    sealed class Page(string spaceId, string tabId, bool privateMode)
+    {
+        public readonly string SpaceId = spaceId, TabId = tabId;
+        public readonly bool PrivateMode = privateMode;
+        public readonly WebView2 View = new();
+        public readonly CancellationTokenSource Lifetime = new();
+        public Task? Initialization;
+        public string Url = "about:blank", Title = "";
+        public readonly FindQueryState Find = new();
+        public readonly SemaphoreSlim FindGate = new(1,1);
+        public string? Error, PendingUrl;
+        public ulong Navigation;
+        public ulong? MediaBlockedNavigation;
+        public bool Loading, CanBack, CanForward, Closed, NativeInvalid, Wired, IsPopup;
+        public EventHandler<CoreWebView2WebResourceRequestedEventArgs>? ResourceHandler;
+        public long IconGeneration;
+        public bool HasIcon, ContentExitRequested;
+        public CoreWebView2? Core => Closed || NativeInvalid || !Wired ? null : View.CoreWebView2;
+    }
+
+    public event Action<TabPageState>? PageChanged;
+    public event Action<string,string>? NewTabRequested;
+    public event Action<string>? PopupCloseRequested;
+    public event Action<string,bool>? FullScreenChanged;
+    public event Action<string,byte[]>? FaviconChanged;
+    public event Action<string,bool,bool>? AudioChanged;
+    public event Action<BrowserDownload>? DownloadChanged;
+    public Func<string,Key,ModifierKeys,bool>? HandleShortcut { get; set; }
+
+    // WebView2 forwards accelerator PreviewKeyDown/KeyDown through the WPF tree
+    // synchronously. The host window must let our own guest handler claim them.
+    public bool IsGuestShortcutSource(object? source) => source is WebView2 view && host.Children.Contains(view);
+
+    public bool FocusSelectedPage() => selected is { Core: not null, View.IsVisible: true } page &&
+        ((IKeyboardInputSink)page.View).TabInto(new TraversalRequest(FocusNavigationDirection.First));
+    public Func<string,Task<string?>>? CreatePopupTabAsync { get; set; }
+    public Func<string,string?>? ProxyForSpace { get; set; }
+    public Func<string,string?>? LanguageForSpace { get; set; }
+    public Func<string,string,string,bool>? BlockRequest { get; set; }
+    public Func<string,string,string,ResourceKind,bool>? TypedBlockRequest { get; set; }
+    public Func<string,CoreWebView2TrackingPreventionLevel?>? TrackingLevel { get; set; }
+    public Func<string,bool>? PasswordAutosaveForSpace { get; set; }
+    public Func<string,bool>? GeneralAutofillForSpace { get; set; }
+    public Func<string,bool>? IsEphemeralSpace { get; set; }
+    public string? DefaultDownloadDirectory { get; init; }
+    string profileRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LinoBrowser", "WebView2");
+    public string ProfileRoot { get => profileRoot; init => ConfigureProfileRoot(value); }
+
+    public void ConfigureProfileRoot(string directory)
+    {
+        if (pages.Count != 0 || environments.Count != 0)
+            throw new InvalidOperationException("A live browser surface cannot change its profile root.");
+        if (!Path.IsPathFullyQualified(directory)) throw new ArgumentException("An absolute profile folder is required.", nameof(directory));
+        profileRoot = Path.GetFullPath(directory);
+    }
+
+    public TabSurface()
+    {
+        Focusable = false;
+        HorizontalContentAlignment = HorizontalAlignment.Stretch;
+        VerticalContentAlignment = VerticalAlignment.Stretch;
+        Content = host;
+    }
+
+    public async Task ShowAsync(string spaceId, string tabId, string? url)
+    {
+        VerifyAccess();
+        ObjectDisposedException.ThrowIf(disposed, this);
+        ArgumentException.ThrowIfNullOrWhiteSpace(spaceId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(tabId);
+        if (pages.TryGetValue(tabId, out var page) && page.SpaceId != spaceId)
+            throw new InvalidOperationException("A tab cannot share a renderer across Spaces.");
+        if (page == null)
+        {
+            page = new Page(spaceId, tabId, IsEphemeralSpace?.Invoke(spaceId) == true) { PendingUrl = url };
+            pages.Add(tabId, page);
+            host.Children.Add(page.View);
+        }
+        if (selected != page)
+        {
+            if (selected is { } prior)
+            {
+                _ = ExitContentFullscreenAsync(prior.TabId);
+                StopFind(prior);
+                SetVisibility(prior, false);
+            }
+            selected = page;
+            SetVisibility(page, true);
+        }
+        page.Initialization ??= InitializeAsync(page);
+        await page.Initialization;
+        StartMediaPolling();
+        if (selected == page && !page.Closed) Emit(page);
+    }
+
+    async Task InitializeAsync(Page page)
+    {
+        try
+        {
+            var env = await GetEnvironmentAsync(page.SpaceId).WaitAsync(page.Lifetime.Token);
+            if (page.Closed) return;
+            var options = env.CreateCoreWebView2ControllerOptions();
+            options.IsInPrivateModeEnabled = page.PrivateMode;
+            await page.View.EnsureCoreWebView2Async(env, options).WaitAsync(page.Lifetime.Token);
+            if (page.Closed) return;
+            var core = page.View.CoreWebView2;
+            if (DefaultDownloadDirectory != null) core.Profile.DefaultDownloadFolderPath = DefaultDownloadDirectory;
+            core.Settings.AreHostObjectsAllowed = false;
+            core.Settings.IsWebMessageEnabled = false;
+            ApplyAutofillSettings(page,core);
+            ApplyTrackingLevel(page,core);
+            Wire(page, core);
+            page.Wired = true;
+            SetVisibility(page, selected == page);
+            if (page.PendingUrl is { } url) Navigate(page, url);
+            page.PendingUrl = null;
+        }
+        catch (OperationCanceledException) when (page.Closed) { }
+        catch (Exception ex) when (ex is COMException or InvalidOperationException or IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or FormatException or DllNotFoundException or WebView2RuntimeNotFoundException or NotImplementedException)
+        {
+            if (page.Closed) return;
+            page.NativeInvalid = true;
+            page.Loading = false;
+            page.Error = ex is WebView2RuntimeNotFoundException
+                ? "Microsoft Edge WebView2 Runtime is not installed. Install the Evergreen Runtime and retry."
+                : $"Cannot start this tab: {ex.Message}";
+            Emit(page);
+        }
+    }
+
+    async Task<CoreWebView2Environment> GetEnvironmentAsync(string spaceId)
+    {
+        if (!environments.TryGetValue(spaceId, out var create))
+        {
+            var rawProxy = ProxyForSpace?.Invoke(spaceId);
+            WebViewIsolation.RequireCompatibleConfiguration(rawProxy != null);
+            // A native default only; site scrollbar CSS still applies.
+            var options = new CoreWebView2EnvironmentOptions
+            {
+                ExclusiveUserDataFolderAccess = false,
+                ScrollBarStyle = scrollbarStyle
+            };
+            if (LanguageForSpace?.Invoke(spaceId) is { } language)
+                options.Language = language;
+            if (rawProxy != null)
+                options.AdditionalBrowserArguments = "--proxy-server=" + ProxyEndpoint.Normalize(rawProxy);
+            // Never use untrusted display names to form a filesystem path.
+            var key = Guid.TryParse(spaceId, out var id) ? id.ToString("N") : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(spaceId)));
+            create = CreateIsolated(Path.Combine(ProfileRoot, key), options);
+            environments.Add(spaceId, create);
+        }
+        try { return await create; }
+        catch { if (environments.GetValueOrDefault(spaceId) == create) environments.Remove(spaceId); throw; }
+
+        static async Task<CoreWebView2Environment> CreateIsolated(string folder, CoreWebView2EnvironmentOptions options)
+        {
+            var environment = await CoreWebView2Environment.CreateAsync(null, folder, options);
+            if (!string.Equals(NormalizedPath(environment.UserDataFolder), NormalizedPath(folder), StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("WebView2 opened a different profile path. Lino cannot start an isolated tab.");
+            return environment;
+        }
+
+        static string NormalizedPath(string path) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+    }
+
+    void ApplyTrackingLevel(Page page, CoreWebView2 core)
+    {
+        if (TrackingLevel?.Invoke(page.SpaceId) is { } level && core.Profile.PreferredTrackingPreventionLevel != level)
+            core.Profile.PreferredTrackingPreventionLevel = level;
+    }
+
+    void ApplyAutofillSettings(Page page, CoreWebView2 core)
+    {
+        core.Profile.IsPasswordAutosaveEnabled = !page.PrivateMode && PasswordAutosaveForSpace?.Invoke(page.SpaceId) == true;
+        core.Profile.IsGeneralAutofillEnabled = !page.PrivateMode && GeneralAutofillForSpace?.Invoke(page.SpaceId) != false;
+    }
+
+    void Wire(Page page, CoreWebView2 core)
+    {
+        core.NavigationStarting += (_, e) =>
+        {
+            if (!IsWebAddress(e.Uri)) { e.Cancel = true; return; }
+            ApplyAutofillSettings(page,core);
+            ApplyTrackingLevel(page,core);
+            page.Error = null;
+            page.Navigation = e.NavigationId;
+            ForgetMedia(page);
+            page.Loading = true;
+            page.Find.Reset();
+            page.IconGeneration++;
+            if (page.HasIcon) { page.HasIcon = false; FaviconChanged?.Invoke(page.TabId,[]); }
+            Emit(page);
+        };
+        core.DOMContentLoaded += (_,e) => _ = ApplyCosmeticFilter(page,core,e.NavigationId);
+        core.NavigationCompleted += (_, e) =>
+        {
+            if (page.Closed || e.NavigationId != page.Navigation) return;
+            page.Loading = false;
+            if (!e.IsSuccess && e.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled)
+                page.Error = e.WebErrorStatus.ToString();
+            ReadState(page, core);
+        };
+        core.SourceChanged += (_,_) => ReadState(page,core);
+        void ReportAudio(object? sender, object args)
+        {
+            if (page.Closed) return;
+            bool playing = core.IsDocumentPlayingAudio;
+            AudioChanged?.Invoke(page.TabId,playing,core.IsMuted);
+            if (playing)
+                _ = Dispatcher.BeginInvoke(new Action(() => _ = UpdateMediaAsync(page)));
+        }
+        core.IsDocumentPlayingAudioChanged += ReportAudio;
+        core.IsMutedChanged += ReportAudio;
+        core.FaviconChanged += (_,_) => LoadFavicon(page,core);
+        core.DocumentTitleChanged += (_,_) => ReadState(page,core);
+        core.HistoryChanged += (_,_) => ReadState(page,core);
+        core.NewWindowRequested += (_, e) => Popup(page,e);
+        core.WindowCloseRequested += (_,_) =>
+        {
+            if (page.IsPopup) _ = Dispatcher.BeginInvoke(new Action(() => { if (!page.Closed) PopupCloseRequested?.Invoke(page.TabId); }));
+        };
+        core.ContainsFullScreenElementChanged += (_,_) =>
+        {
+            if (page.Closed || page.NativeInvalid) return;
+            var fullscreen = core.ContainsFullScreenElement;
+            if (!fullscreen) page.ContentExitRequested = false;
+            if (selected == page) FullScreenChanged?.Invoke(page.TabId,fullscreen);
+        };
+        core.LaunchingExternalUriScheme += (_,e) => e.Cancel = true;
+        core.ProcessFailed += (_,e) =>
+        {
+            if (page.Closed) return;
+            if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited)
+            {
+                page.NativeInvalid = true;
+                environments.Remove(page.SpaceId);
+            }
+            else if (e.ProcessFailedKind != CoreWebView2ProcessFailedKind.RenderProcessExited) return;
+            page.Loading = false;
+            ForgetMedia(page);
+            page.Error = $"WebView2: {e.ProcessFailedKind}. Reload to retry.";
+            Emit(page);
+        };
+        page.View.KeyDown += (_,e) =>
+        {
+            if (!e.Handled && selected == page && HandleShortcut != null)
+                e.Handled = HandleShortcut(page.TabId, e.Key == Key.System ? e.SystemKey : e.Key, Keyboard.Modifiers);
+        };
+        page.ResourceHandler = (_,e) =>
+        {
+            if (page.Closed || e.ResourceContext == CoreWebView2WebResourceContext.Document) return;
+            var url = e.Request.Uri;
+            var kind = e.ResourceContext switch
+            {
+                CoreWebView2WebResourceContext.Script => ResourceKind.Script,
+                CoreWebView2WebResourceContext.Image => ResourceKind.Image,
+                CoreWebView2WebResourceContext.Stylesheet => ResourceKind.Style,
+                CoreWebView2WebResourceContext.Media => ResourceKind.Media,
+                CoreWebView2WebResourceContext.Font => ResourceKind.Font,
+                CoreWebView2WebResourceContext.XmlHttpRequest or CoreWebView2WebResourceContext.Fetch => ResourceKind.Fetch,
+                CoreWebView2WebResourceContext.Ping => ResourceKind.Ping,
+                _ => ResourceKind.Unknown
+            };
+            var top = core.Source;
+            var blocked = TypedBlockRequest?.Invoke(page.SpaceId, top, url, kind)
+                ?? BlockRequest?.Invoke(page.SpaceId, top, url)
+                ?? Privacy(page.SpaceId).ShouldBlock(top, url, kind);
+            if (blocked) e.Response = core.Environment.CreateWebResourceResponse(null, 403, "Blocked", "Content-Length: 0\r\nCache-Control: no-store");
+        };
+        ApplyResourceFilter(page, core);
+        core.DownloadStarting += (_,e) => ObserveDownload(page, e.DownloadOperation);
+        try
+        {
+            var find = core.Find;
+            void Update(object? sender, object args)
+            {
+                PublishFind(page,find);
+            }
+            find.MatchCountChanged += Update;
+            find.ActiveMatchIndexChanged += Update;
+        }
+        catch (NotImplementedException) { /* Older runtimes can still browse. */ }
+    }
+
+    async void LoadFavicon(Page page, CoreWebView2 core)
+    {
+        if (page.Closed || FaviconChanged == null) return;
+        var generation = ++page.IconGeneration;
+        byte[] icon = [];
+        try
+        {
+            if (!string.IsNullOrEmpty(core.FaviconUri))
+            {
+                const int maxBytes = 128 * 1024;
+                using var src = await core.GetFaviconAsync(CoreWebView2FaviconImageFormat.Png);
+                if (page.Closed || generation != page.IconGeneration) return;
+                if (src != null)
+                {
+                    using var output = new MemoryStream();
+                    var buffer = new byte[4096];
+                    int n;
+                    while ((n = src.Read(buffer,0,buffer.Length)) != 0 && output.Length + n <= maxBytes)
+                        output.Write(buffer,0,n);
+                    if (n == 0) icon = output.ToArray();
+                }
+            }
+        }
+        catch (Exception ex) when (ex is COMException or IOException or InvalidOperationException or NotImplementedException) { }
+        if (page.Closed || generation != page.IconGeneration) return;
+        page.HasIcon = icon.Length != 0;
+        FaviconChanged?.Invoke(page.TabId,icon);
+    }
+
+    static void ApplyResourceFilter(Page page, CoreWebView2 core)
+    {
+        // NewWindow replaces the native web contents. Register on the assigned target as
+        // well as ordinary tabs so subresources in a user-opened window use the same rules.
+        core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All, CoreWebView2WebResourceRequestSourceKinds.All);
+        core.WebResourceRequested -= page.ResourceHandler;
+        core.WebResourceRequested += page.ResourceHandler;
+    }
+
+    static void SetVisibility(Page page, bool visible)
+    {
+        page.View.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        // Reclaim background caches while keeping JS, audio and the original back stack live.
+        try { if (page.Core is { } core) core.MemoryUsageTargetLevel = visible ? CoreWebView2MemoryUsageTargetLevel.Normal : CoreWebView2MemoryUsageTargetLevel.Low; }
+        catch (NotImplementedException) { }
+    }
+
+    static bool IsWebAddress(string? url) =>
+        string.Equals(url, "about:blank", StringComparison.OrdinalIgnoreCase) ||
+        (Uri.TryCreate(url, UriKind.Absolute, out var uri) && (uri.Scheme is "http" or "https") && !string.IsNullOrEmpty(uri.Host));
+
+    void ReadState(Page page, CoreWebView2 core)
+    {
+        if (page.Closed || page.NativeInvalid) return;
+        page.Url = core.Source;
+        page.Title = core.DocumentTitle;
+        page.CanBack = core.CanGoBack;
+        page.CanForward = core.CanGoForward;
+        Emit(page);
+    }
+
+    void Emit(Page p) => PageChanged?.Invoke(new(p.TabId,p.SpaceId,p.Url,p.Title,p.CanBack,p.CanForward,p.Loading,p.Error));
+
+    public void ClearSelection()
+    {
+        if (selected is { } prior)
+        {
+            _ = ExitContentFullscreenAsync(prior.TabId);
+            StopFind(prior);
+            SetVisibility(prior, false);
+        }
+        selected = null;
+    }
+
+    public void CloseTab(string tabId)
+    {
+        if (!pages.Remove(tabId,out var page)) return;
+        page.Closed = true;
+        MediaTabClosed?.Invoke(page.TabId);
+        ForgetMedia(page);
+        page.Lifetime.Cancel();
+        page.Lifetime.Dispose();
+        if (selected == page) selected = null;
+        host.Children.Remove(page.View);
+        page.View.Dispose();
+        if (pages.Count==0) mediaPoll?.Stop();
+    }
+
+    public void Dispose()
+    {
+        disposed = true;
+        mediaPoll?.Stop();
+        foreach (var id in pages.Keys.ToArray()) CloseTab(id);
+        foreach (var id in liveDownloads.Keys.ToArray()) ReleaseDownload(id);
+        environments.Clear();
+    }
+}

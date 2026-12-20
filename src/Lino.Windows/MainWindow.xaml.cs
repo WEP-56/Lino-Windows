@@ -1,0 +1,509 @@
+using System.Globalization;
+using System.IO;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Threading;
+using Lino.Core;
+using Lino.Core.Privacy;
+using Lino.Windows.Engine;
+using Microsoft.Win32;
+using Microsoft.Web.WebView2.Core;
+
+namespace Lino.Windows;
+
+public partial class MainWindow : Window
+{
+    private readonly BrowserStore store;
+    private readonly bool privateMode;
+    private readonly string? temporaryWebProfile;
+    private readonly BrowserSession session;
+    private readonly BrowserSettings settings;
+    private readonly Stack<(Guid Owner, TabState Tab)> closedTabs = new();
+    private readonly Dictionary<string, TabPageState> pages = new();
+    private readonly BrowserProfile profile;
+    private readonly WindowSessions.View cursor;
+    private readonly Dictionary<Guid,Guid> rendererSpaces=new();
+    private Guid? shownTab;
+    private bool ready, fullscreen, renderQueued;
+    private WindowState priorState;
+    private Button back = null!, forward = null!, reload = null!;
+    private SpaceState Space => session.Spaces.First(s=>s.Id==cursor.SpaceId);
+    private TabState? Active => Space.Tabs.FirstOrDefault(t=>t.Id==cursor.SelectedTab(Space.Id));
+    private static bool Chinese => CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "zh";
+    internal static string L(string en, string zh) => Chinese ? zh : en;
+
+    public MainWindow() : this(((App)Application.Current).Profile) { }
+    internal MainWindow(BrowserProfile sharedProfile) : this(null,null,sharedProfile) { }
+    private MainWindow(BrowserSettings privateDefaults,IReadOnlyDictionary<string,string>? privateSpacePreferences=null) :
+        this(privateDefaults,privateSpacePreferences,null) { }
+    private MainWindow(BrowserSettings? privateDefaults,IReadOnlyDictionary<string,string>? privateSpacePreferences,BrowserProfile? sharedProfile)
+    {
+        privateMode=privateDefaults!=null;
+        InitializeComponent();
+        Width = Math.Min(Width, SystemParameters.WorkArea.Width);
+        Height = Math.Min(Height, SystemParameters.WorkArea.Height);
+        if(privateMode){
+            var isolated=System.Text.Json.JsonSerializer.Deserialize<BrowserSettings>(System.Text.Json.JsonSerializer.Serialize(privateDefaults))!;
+            isolated.AgentEnabled=false;isolated.OnboardingComplete=true;isolated.HomeShortcuts.Clear();
+            profile=new BrowserProfile(":memory:",isolated);
+            temporaryWebProfile=Path.Combine(Path.GetTempPath(),"LinoBrowser-Private-"+Guid.NewGuid().ToString("N"));
+            Surface.ConfigureProfileRoot(temporaryWebProfile);
+        }else profile=sharedProfile??throw new ArgumentNullException(nameof(sharedProfile));
+        store=profile.Store;
+        settings=profile.Settings;
+        session=profile.Session;
+        cursor=profile.Windows.Open();
+        ApplyLanguage();
+        if(privateMode){
+            var first=session.Spaces[0];
+            first.Name=L("Private Browsing","隐私浏览");
+            first.Icon="◉";
+            if(privateSpacePreferences!=null)first.Preferences=new Dictionary<string,string>(privateSpacePreferences);
+        }
+        Mark.Data = Geometry.Parse(LinoMark.Data);
+        HomeTitle.Text = L("New tab", "新建标签页");
+        MakeControls();
+        BindFrame();
+        BindMedia();
+        AttachDownloadsRail();
+        AttachFloatingRail();
+        Surface.PageChanged += OnPage;
+        Surface.IsEphemeralSpace=_=>privateMode;
+        Surface.FaviconChanged+=ReceiveIcon;
+        Surface.AudioChanged+=(key,playing,muted)=>{if(!ready||!Guid.TryParse(key,out var id))return;var state=(playing,muted);if(audio.GetValueOrDefault(id)==state)return;if(playing||muted)audio[id]=state;else audio.Remove(id);if(Space.Tabs.Any(t=>t.Id==id))QueueRender();};
+        Surface.NewTabRequested += (spaceId,url) => { if (Guid.TryParse(spaceId, out var id) && session.Spaces.FirstOrDefault(s=>s.Id==id) is { } src) OpenUrl(url, src); };
+        Surface.HandleShortcut = (tabId,k,m)=>DispatchShortcut(k,m,true,tabId);
+        Surface.CreatePopupTabAsync = CreatePopupTarget;
+        Surface.PopupCloseRequested += raw => { if (Space.Tabs.FirstOrDefault(t=>t.Id.ToString()==raw) is {} tab) CloseTab(tab); };
+        // Move/resize the native frame outside the WebView callback; only the active
+        // tab may enter video fullscreen, and a user-started F11 session stays theirs.
+        Surface.FullScreenChanged += (id,_) => Dispatcher.BeginInvoke(()=>RefreshContentFullscreen(id));
+        Surface.PasswordAutosaveForSpace = raw => Guid.TryParse(raw,out var spaceGuid)&&session.Spaces.FirstOrDefault(s=>s.Id==spaceGuid)?.Preferences.GetValueOrDefault("privacy.passwordAutosave")?.Equals("true",StringComparison.OrdinalIgnoreCase)==true;
+        Surface.GeneralAutofillForSpace = raw => Guid.TryParse(raw,out var id) && session.Spaces.FirstOrDefault(s=>s.Id==id) is { } target &&
+            (!bool.TryParse(target.Preferences.GetValueOrDefault("privacy.generalAutofill"),out var enabled) || enabled);
+        Surface.ProxyForSpace = raw => Guid.TryParse(raw,out var id) && session.Spaces.FirstOrDefault(s=>s.Id==id) is { } space
+            ? SavedProxyProfiles.Resolve(space.Preferences,settings.SavedProxies) : throw new FormatException("The Space no longer has a browser route.");
+        Surface.LanguageForSpace = raw => Guid.TryParse(raw,out var id) && session.Spaces.FirstOrDefault(s=>s.Id==id) is { } space
+            ? BrowserLanguage.Resolve(space.Preferences) : null;
+        Surface.TrackingLevel = raw => Guid.TryParse(raw,out var id) && session.Spaces.FirstOrDefault(s=>s.Id==id) is { } target
+            ? (BrowserPrivacy.PrefersStrictTracking(target.Preferences) ? CoreWebView2TrackingPreventionLevel.Strict
+                : CoreWebView2TrackingPreventionLevel.Balanced)
+            : null;
+        Surface.PrivacyForSpace = id=>spacePrivacy.GetValueOrDefault(id)??BrowserPrivacy.Default;
+        Surface.DownloadChanged += d => { if (Guid.TryParse(d.SpaceId,out var spaceId) && session.Spaces.Any(s=>s.Id==spaceId) && Guid.TryParse(d.Id,out var id)) store.SaveDownload(id,spaceId,d.Path,d.Url,d.State,d.BytesReceived,d.TotalBytes<0?null:d.TotalBytes); };
+        PreviewKeyDown += (_,e) => {
+            if(!e.Handled && !Surface.IsGuestShortcutSource(e.OriginalSource ?? e.Source) &&
+                HandleShortcut(e.Key==Key.System?e.SystemKey:e.Key, Keyboard.Modifiers)) e.Handled=true;
+        };
+        SourceInitialized += (_,_)=>InitNativeFrame();
+        Loaded += (_,_) => {
+            ready=true;
+            if(IsActive||profile.Windows.Foreground==null)FocusProfile();
+            ApplyPreferences();Render();_=ShowActive();
+            if(!settings.OnboardingComplete)Dispatcher.BeginInvoke(ShowWelcome,DispatcherPriority.ContextIdle);
+        };
+        Activated+=(_,_)=>{if(ready)FocusProfile();};
+        profile.Changed+=OnProfileChanged;
+        SizeChanged += (_,_)=>{ if(ready) { ClampRail(); UpdatePopupPosition(); } };
+        LocationChanged += (_,_)=> { if(ready){CloseModalLauncher();CloseFloatingRail();CloseFloatingAddress();} };
+        Splitter.DragCompleted += (_,_)=> { settings.SidebarWidth=RailColumn.Width.Value; SaveSettings(); };
+        SystemEvents.UserPreferenceChanged += SystemPreferencesChanged;
+        Closed+=(_,_)=>{
+            ready=false;
+            profile.Changed-=OnProfileChanged;
+            if(profile.LastFocused==this)profile.LastFocused=null;
+            profile.Windows.Close(cursor);
+            SystemEvents.UserPreferenceChanged-=SystemPreferencesChanged;
+            CloseLauncher();
+            Surface.Dispose();
+            if(privateMode)profile.Dispose();else profile.Flush();
+            if(temporaryWebProfile!=null)CleanPrivateFiles(temporaryWebProfile);
+        };
+    }
+
+    private static void CleanPrivateFiles(string path){
+        // Dedicated one-time WebView directory, never another Space's profile or downloaded files.
+        _=Task.Run(async ()=>{
+            for(int i=0;i<20;i++){
+                try{ if(Directory.Exists(path))Directory.Delete(path,true);return; }
+                catch(IOException){} catch(UnauthorizedAccessException){}
+                await Task.Delay(250);
+            }
+        });
+    }
+    internal bool IsPrivateWindow=>privateMode;
+    internal void OpenExternalAddress(string url){
+        if(!ready){RoutedEventHandler? cb=null;cb=(_,_)=>{Loaded-=cb;OpenExternalAddress(url);};Loaded+=cb;return;}
+        OpenUrl(url);
+    }
+    public void ConfigureDefaultBrowser(){
+        if(privateMode)return;
+        if(MessageBox.Show(welcome??this,L("Register this copy of Lino for HTTP and HTTPS links and open Windows Default apps? You choose the default in Windows. Register again if you move the portable folder.","将此份 Lino 注册为 HTTP / HTTPS 链接的可选应用，并打开 Windows 默认应用设置？仍需你在 Windows 中选择。移动便携文件夹后请重新注册。"),"Lino",MessageBoxButton.OKCancel,MessageBoxImage.Question,MessageBoxResult.Cancel)!=MessageBoxResult.OK)return;
+        try{LaunchActivation.RegisterForCurrentUser();LaunchActivation.OpenDefaultAppsSettings();}
+        catch(Exception e) when(e is UnauthorizedAccessException or System.Security.SecurityException or IOException or System.ComponentModel.Win32Exception or InvalidOperationException){LinoContentDialog.Notice(welcome??this,L("Could not register this copy of Lino","无法注册此份 Lino"),e.Message);}
+    }
+    private void NewPrivateWindow()=>OpenSpacePrivately(Space);
+    private void OpenSpacePrivately(SpaceState template){
+        if(!session.Spaces.Contains(template))return;
+        var other=new MainWindow(settings,template.Preferences);
+        other.Show();
+    }
+    private void NewBrowserWindow()=>((App)Application.Current).NewBrowserWindow();
+    private void Persist()=>profile.Persist();
+    private void FocusProfile(){
+        profile.LastFocused=this;
+        profile.Windows.Focus(cursor);
+        if(Active is {} tab && pages.TryGetValue(tab.Id.ToString(),out var current))
+            RememberPage(current,tab);
+        Persist();
+    }
+    private void SaveSettings(){if(profile.SaveSettings())ProfileChanged();}
+    private void ProfileChanged(){profile.Notify(this,true);ApplyPreferences();Render();}
+    private void OnProfileChanged(MainWindow source,bool structure){
+        if(!ready||source==this)return;
+        if(!structure){QueueRender();return;}
+        var catalog=session.Spaces.SelectMany(s=>s.Tabs.Select(t=>(t.Id,Space:s.Id))).ToDictionary(p=>p.Id,p=>p.Space);
+        foreach(var (tab,owner) in rendererSpaces.ToArray())
+            if(catalog.GetValueOrDefault(tab)!=owner)ReleaseRenderer(tab);
+        ApplyPreferences();
+        Render();
+        if(shownTab!=Active?.Id)_=ShowActive();
+    }
+    private void ReleaseRenderer(Guid tab){
+        Surface.CloseTab(tab.ToString());rendererSpaces.Remove(tab);pages.Remove(tab.ToString());icons.Remove(tab);scale.Remove(tab);audio.Remove(tab);
+    }
+    private (string Url,string Title) LocalDetails(TabState tab){
+        var state=pages.GetValueOrDefault(tab.Id.ToString());
+        var url=state!=null&&IsWebUrl(state.Url)?state.Url:tab.Url;
+        var title=!string.IsNullOrWhiteSpace(state?.Title)?state.Title:tab.Title;
+        return (url,string.IsNullOrWhiteSpace(title)?HostTitle(url):title);
+    }
+    private void MakeControls()
+    {
+        void nav(string icon, string name, Action action, out Button button) { button=IconButton(icon,name,action); NavButtons.Children.Add(button); }
+        NavButtons.Children.Add(IconButton("Sidebar",L("Toggle sidebar  ·  Ctrl+S","切换侧栏  ·  Ctrl+S"),ToggleSidebar));
+        nav("Back",L("Go back  ·  Alt+Left","后退  ·  Alt+←"),Surface.Back,out back);
+        nav("Forward",L("Go forward  ·  Alt+Right","前进  ·  Alt+→"),Surface.Forward,out forward);
+        nav("Reload",L("Reload or stop","刷新或停止"),()=>{if(Active is {} a && pages.GetValueOrDefault(a.Id.ToString())?.IsLoading==true) Surface.Stop(); else Surface.Reload();},out reload);
+        ToolbarActions.Children.Add(MenuButton());
+        AddressDisplay.Click += (_,_)=>EditAddress();
+        BindAddressActions();
+        AddressEdit.TextChanged+=(_,_)=> {if(AddressEdit.IsKeyboardFocusWithin)RefreshAddressSuggestions();};
+        AddressEdit.PreviewKeyDown+=(_,e)=>{if(HandleAddressSuggestions(e.Key))e.Handled=true;};
+        AddressEdit.KeyDown += (_,e)=> {
+            if(e.Key==Key.Enter){e.Handled=true;SubmitInlineAddress(AddressEdit.Text);}
+            else if(e.Key==Key.Escape){e.Handled=true;EndAddressEdit();}
+        };
+        AddressEdit.LostKeyboardFocus+=(_,_)=>EndAddressEdit();
+        BindFindBar();
+        DownloadsSlot.Children.Add(IconButton("Downloads",L("Downloads","下载"),()=>OpenLibrary("Downloads")));
+        AddSpaceSlot.Children.Add(IconButton("Add",L("New Space","新建空间"),()=>SpaceEditor(null)));
+        AttachHomeLauncher();
+        ErrorTitle.Text=L("This page couldn’t be opened","无法打开此网页");
+        RetryButton.Content=L("Try again","重试"); RetryButton.Click+=(_,_)=> { ErrorBox.Visibility=Visibility.Collapsed; _=ShowActive(retry:true); };
+    }
+
+    private Button MenuButton()
+    {
+        Button? button=null;
+        button=IconButton("More",L("Browser menu","浏览器菜单"),() =>
+        {
+            var menu=new ContextMenu{
+                PlacementTarget=button,Placement=PlacementMode.Custom,
+                CustomPopupPlacementCallback=LinoPopupChrome.Trail
+            };
+            void Item(string icon,string title,Action action,string shortcut="")
+            {
+                var item=new MenuItem{Header=title};
+                if(shortcut.Length>0) item.InputGestureText=ShortcutBindings.Hint(settings.ShortcutOverrides,shortcut);
+                var glyph=Glyph(icon,15);
+                glyph.SetBinding(Control.ForegroundProperty,new System.Windows.Data.Binding(nameof(Control.Foreground)){Source=item});
+                item.Icon=glyph;
+                item.Click+=(_,_)=>action();
+                menu.Items.Add(item);
+            }
+            Item("Add",L("New Tab","新建标签页"),OpenLauncher,"Ctrl+T");
+            Item("Tab",L("New Window","新建窗口"),NewBrowserWindow,"Ctrl+N");
+            Item("Lock",L("New Private Window","新建隐私窗口"),NewPrivateWindow,"Ctrl+Shift+N");
+            Item("Reload",L("Reopen closed tab","恢复关闭的标签页"),Reopen,"Ctrl+Shift+T");
+            menu.Items.Add(new Separator());
+            if(!privateMode)Item("History",L("History","历史记录"),()=>OpenLibrary("History"),"Ctrl+H");
+            if(!privateMode)Item("Bookmark",L("Bookmarks","书签"),()=>OpenLibrary("Bookmarks"),"Ctrl+Shift+O");
+            if(!privateMode)Item("Downloads",L("Downloads","下载"),()=>OpenLibrary("Downloads"),"Ctrl+J");
+            if(Active is {} tab)
+            {
+                var (address,pageTitle)=LocalDetails(tab);
+                if(!privateMode&&IsWebUrl(address))
+                    Item("Star",L("Bookmark this page","将此页加入书签"),()=>{store.AddBookmark(Space.Id,address,pageTitle);DrawShortcuts();});
+                Item("Search",L("Find in page","在页面中查找"),OpenFind,"Ctrl+F");
+                Item("Link",L("Copy URL","复制网址"),CopyActiveAddress,"Ctrl+Shift+C");
+            }
+            menu.Items.Add(new Separator());
+            Item("Sidebar",L("Toggle sidebar","显示或隐藏侧栏"),ToggleSidebar,"Ctrl+S");
+            if(!settings.ShowSidebar)
+                Item("Sidebar",L("Preview sidebar","临时打开侧栏"),ToggleFloatingRail,"Ctrl+Shift+S");
+            Item("Tab",L("Toggle toolbar","显示或隐藏工具栏"),ToggleToolbar,"Ctrl+Shift+D");
+            Item("Globe",settings.ShowFullAddress?L("Hide Full URL","隐藏完整网址"):L("Show Full URL","显示完整网址"),ToggleFullAddress);
+            Item("FullScreen",L("Full screen","全屏"),ToggleFullScreen,"F11");
+            if(!privateMode)Item("Settings",L("Settings","设置"),OpenSettings,"Ctrl+Comma");
+            menu.IsOpen=true;
+        });
+        return button;
+    }
+    private static bool IsWebUrl(string url)=>Uri.TryCreate(url,UriKind.Absolute,out var u)&&u.Scheme is "https" or "http";
+    private static string DisplayTitle(TabState t)=>string.IsNullOrWhiteSpace(t.Title)?HostTitle(t.Url):t.Title;
+    private static string HostTitle(string url)=>Uri.TryCreate(url,UriKind.Absolute,out var u)&&u.Host.Length>0?u.Host:url;
+    private readonly Dictionary<string,BrowserPrivacy> spacePrivacy=new();
+    private void ApplyPreferences(){ ApplyTheme(); PlaceRail(); ClampRail();spacePrivacy.Clear();foreach(var s in session.Spaces)spacePrivacy[s.Id.ToString()]=BrowserPrivacy.FromPreferences(s.Preferences);RefreshAgentHost();RefreshMedia(); }
+    private void ActivateMediaTab(Guid id){
+        var owner=session.Spaces.FirstOrDefault(s=>s.Tabs.Any(t=>t.Id==id));
+        if(owner==null)return;
+        profile.Windows.Select(cursor,owner.Id,id);Persist();Render();_=ShowActive();
+    }
+    internal int ImportPinnedTabs(Guid spaceId,string file){
+        if(privateMode)throw new InvalidOperationException("Private windows do not import into the profile.");
+        int imported=store.ImportPinnedTabs(session,spaceId,file);
+        if(imported>0)ProfileChanged();
+        return imported;
+    }
+    private async Task<string?> CreatePopupTarget(string key){
+        if(!ready||!Guid.TryParse(key,out var id)||session.Spaces.FirstOrDefault(s=>s.Id==id) is not {} owner)return null;
+        EndAddressEdit();CloseFloatingAddress();
+        var t=new TabState{Url="about:blank",Title=L("New Tab","新建标签页")};
+        owner.Tabs.Insert(0,t);profile.Windows.Select(cursor,owner.Id,t.Id);ProfileChanged();
+        CloseLauncher();CloseFind();ErrorBox.Visibility=Visibility.Collapsed;
+        shownTab=t.Id;rendererSpaces[t.Id]=owner.Id;
+        await Surface.ShowAsync(key,t.Id.ToString(),null);return t.Id.ToString();
+    }
+    private void PlaceRail(){
+        var definitions=ShellGrid.ColumnDefinitions;
+        bool right=definitions.IndexOf(RailColumn)==2;
+        if(right!=settings.SidebarRight){
+            var page=definitions[right?0:2];definitions.Clear();
+            definitions.Add(settings.SidebarRight?page:RailColumn);definitions.Add(GutterColumn);definitions.Add(settings.SidebarRight?RailColumn:page);
+            CloseFloatingRail();
+            Grid.SetColumn(RailPane,settings.SidebarRight?2:0);Grid.SetColumn(Card,settings.SidebarRight?0:2);
+            Grid.SetColumn(ToolbarDock,settings.SidebarRight?0:2);
+            SetPageInsets();
+        }
+    }
+    private void ApplyLanguage(){
+        if(settings.Language is "en" or "zh-Hans") CultureInfo.CurrentUICulture=CultureInfo.GetCultureInfo(settings.Language);
+    }
+    private void ClampRail(){
+        RailColumn.MaxWidth=Math.Max(260, Math.Min(480,ActualWidth*.35));
+        bool visible=settings.ShowSidebar&&!fullscreen;
+        RailColumn.MinWidth=visible?260:0;
+        RailColumn.Width=new GridLength(visible?Math.Clamp(settings.SidebarWidth,260,RailColumn.MaxWidth):0);
+        GutterColumn.Width=new GridLength(visible?3:0);
+        Splitter.Visibility=visible?Visibility.Visible:Visibility.Collapsed;
+        UpdateRailMonitoring();
+        RailPane.Visibility=visible||FloatingRailOpen?Visibility.Visible:Visibility.Collapsed;
+        SetPageInsets();
+    }
+    private void ToggleSidebar(){ settings.ShowSidebar=!settings.ShowSidebar; if(!settings.ShowSidebar)DismissDownloadsRail(); SaveSettings(); }
+    private void ToggleToolbar(){ settings.ShowToolbar=!settings.ShowToolbar; SaveSettings(); }
+    private void SystemPreferencesChanged(object sender,UserPreferenceChangedEventArgs e){
+        if(ready)Dispatcher.BeginInvoke(()=>{ if(ready)ApplyTheme(); });
+    }
+
+    private void QueueRender(){
+        if(renderQueued||!ready)return;
+        renderQueued=true;
+        Dispatcher.BeginInvoke(DispatcherPriority.Background,new Action(()=>{
+            renderQueued=false;
+            Render();
+        }));
+    }
+
+    private void Render()
+    {
+        if(!ready)return;
+        var active=Active;
+        bool showToolbar=DockedAddressVisible;
+        UpdateAddressHost();
+        SetPageInsets();
+        UpdateRailMonitoring();
+        CaptionSidebarPreview.Visibility=!fullscreen&&!settings.ShowSidebar&&!showToolbar?Visibility.Visible:Visibility.Collapsed;
+        if(CaptionSidebarPreview.IsVisible)
+            CaptionSidebarPreview.ToolTip=L("Preview sidebar  ·  ","临时打开侧栏  ·  ")+ShortcutBindings.Hint(settings.ShortcutOverrides,"Ctrl+Shift+S");
+        RailHeaderLeft.Children.Clear();RailHeaderRight.Children.Clear();CompactAddressSlot.Children.Clear();compactAddressField=null;compactAddressCopy=null;
+        var railName=new DockPanel { Margin=new Thickness(4,0,6,0),MaxWidth=settings.SidebarRight&&showToolbar?66:128 };
+        if (Space.Icon!="•"){
+            var icon=SpaceEmoji.Create(Space.Icon,16);icon.Margin=new Thickness(0,0,5,0);
+            DockPanel.SetDock(icon,Dock.Left);railName.Children.Add(icon);
+        }
+        var railText=Label(Space.Name,12,"Secondary");railText.FontWeight=FontWeights.SemiBold;railName.Children.Add(railText);
+        if(showToolbar){
+            if(privateMode||session.Spaces.Count>1||Space.Icon!="•"||Space.Name!="Default")RailHeaderLeft.Children.Add(railName);
+            if(!privateMode)RailHeaderRight.Children.Add(IconButton("Settings",L("Settings","设置"),OpenSettings));
+        }
+        if(!showToolbar){
+            RailHeaderLeft.Children.Add(IconButton("Sidebar",L("Toggle sidebar","切换侧栏"),ToggleSidebar));
+            if(active!=null) {RailHeaderLeft.Children.Add(IconButton("Back",L("Go back","后退"),Surface.Back));RailHeaderLeft.Children.Add(IconButton("Forward",L("Go forward","前进"),Surface.Forward));}
+            else if(settings.ShowSidebar&&!privateMode&&(!settings.SidebarRight||!CaptionIdentity.IsVisible))
+            {
+                var identity=Label("Lino",12,"LinoTextPrimary");
+                identity.Margin=new Thickness(4,0,0,0);identity.IsHitTestVisible=false;
+                RailHeaderLeft.Children.Add(identity);
+            }
+            if(!privateMode)RailHeaderRight.Children.Add(IconButton("Settings",L("Settings","设置"),OpenSettings));
+            RailHeaderRight.Children.Add(MenuButton());
+            if(!settings.ShowToolbar)BuildCompactAddress();
+        }
+        animateTabIndicator=active!=null && active.Id!=lastActiveIndicator;
+        lastActiveIndicator=active?.Id;
+        Favorites.Children.Clear();Pinned.Children.Clear();TabList.Children.Clear();
+        var favs=Space.Tabs.Where(t=>t.Kind==TabKind.Favorite).ToList();
+        if(privateMode){var note=new StackPanel{Margin=new Thickness(12,8,12,8)};var title=Label(L("Private Browsing","隐私浏览"),16);title.FontWeight=FontWeights.SemiBold;note.Children.Add(title);note.Children.Add(Label(L("Your activity is not being saved","你的浏览活动不会被保存"),12,"Secondary"));Favorites.Children.Add(Rounded(note,"Hover",12));}
+        else if(favs.Count==0) Favorites.Children.Add(DropHint(TabKind.Favorite));else{
+            var tiles=new UniformGrid{Columns=Math.Min(3,favs.Count)}; foreach(var t in favs)tiles.Children.Add(TabRow(t,true));Favorites.Children.Add(tiles);
+        }
+        Pinned.Visibility=SpaceDock.Visibility=privateMode?Visibility.Collapsed:Visibility.Visible;
+        var pins=Space.Tabs.Where(t=>t.Kind==TabKind.Pinned).ToList();
+        if(pins.Count==0)Pinned.Children.Add(DropHint(TabKind.Pinned));else foreach(var t in pins)Pinned.Children.Add(TabRow(t,false));
+        var newTab=new Button{Content=Inline("Add",L("New Tab","新建标签页"),13,"LinoTextPrimary"),HorizontalContentAlignment=HorizontalAlignment.Left,Height=36};newTab.SetResourceReference(StyleProperty,"ChromeButton");newTab.Click+=(_,_)=>OpenLauncher();TabList.Children.Add(newTab);
+        foreach(var t in Space.Tabs.Where(t=>t.Kind==TabKind.Normal)) TabList.Children.Add(TabRow(t,false));
+        if(!privateMode){WireDrop(Favorites,TabKind.Favorite);WireDrop(Pinned,TabKind.Pinned);}WireDrop(TabList,TabKind.Normal);
+        SpaceButtons.Children.Clear();
+        foreach(var s in session.Spaces){
+            var emoji=SpaceEmoji.Create(s.Icon,20);
+            var dockItem=new Grid {Height=32,Width=32};
+            dockItem.Children.Add(emoji);
+            var b=new Button{Content=dockItem,Padding=new Thickness(0),Width=32,Height=32,Margin=new Thickness(2,0,2,0),ToolTip=s.Name};
+            b.SetResourceReference(StyleProperty,"ChromeButton");
+            if(s.Id==Space.Id)
+            {
+                var underline=new Border{Height=2,Width=12,CornerRadius=new CornerRadius(1),
+                    HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Bottom,Margin=new Thickness(0,0,0,2)};
+                underline.SetResourceReference(Border.BackgroundProperty,"LinoAccent");dockItem.Children.Add(underline);
+                b.SetResourceReference(BackgroundProperty,"LinoStateHover");
+            }
+            AutomationProperties.SetName(b,s.Name);
+            b.Click+=(_,_)=>{ if(s.Id!=Space.Id)SwitchSpace(s); };
+            var m=new ContextMenu();AddMenu(m,L("Edit Space","编辑空间"),()=>SpaceEditor(s));
+            if(!privateMode){
+                AddMenu(m,L("Open this Space privately","在隐私窗口打开此空间"),()=>OpenSpacePrivately(s));
+                AddMenu(m,L("Duplicate Space","复制空间"),()=>DuplicateSpace(s));
+            }
+            AddMenu(m,L("Delete Space","删除空间"),()=>RemoveSpace(s),session.Spaces.Count>1); b.ContextMenu=m;
+            SpaceButtons.Children.Add(b);
+        }
+        Home.Visibility=active==null?Visibility.Visible:Visibility.Collapsed;
+        Surface.Visibility=active!=null&&ErrorBox.Visibility!=Visibility.Visible?Visibility.Visible:Visibility.Collapsed;
+        DrawShortcuts();UpdateNav();
+    }
+    private async Task ShowActive(bool retry=false)
+    {
+        var t=Active;
+        if(videoFullscreen&&shownTab!=t?.Id)SetFrameFullscreen(false,contentOwned:true);
+        if(shownTab!=t?.Id){EndAddressEdit();CloseFloatingAddress();}
+        shownTab=t?.Id;CloseFind();CloseLauncher();ErrorBox.Visibility=Visibility.Collapsed;
+        if(t==null){ Surface.ClearSelection(); return; }
+        Surface.Visibility=Visibility.Visible;
+        rendererSpaces[t.Id]=Space.Id;
+        try{
+            await Surface.ShowAsync(Space.Id.ToString(),t.Id.ToString(),t.Url);
+            if(ready&&Active==t){if(retry)Surface.Reload();else RefreshContentFullscreen(t.Id.ToString());}
+        }
+        catch(Exception e){ if(ready&&Active==t){ErrorText.Text=e.Message;ErrorBox.Visibility=Visibility.Visible;} }
+    }
+    private void UpdateNav(){
+        var t=Active;
+        var state=t==null?null:pages.GetValueOrDefault(t.Id.ToString());
+        back.IsEnabled=state?.CanGoBack==true; forward.IsEnabled=state?.CanGoForward==true; reload.IsEnabled=t!=null;
+        reload.Content=Glyph(state?.IsLoading==true?"Close":"Reload");
+        var info=t==null?default:LocalDetails(t);
+        RefreshAddressChrome(t);
+        Title=(t==null?"Lino":info.Title+" · Lino")+(privateMode?L("  ·  Private","  ·  隐私浏览"):"");
+    }
+    private void OnPage(TabPageState state)
+    {
+        if(!ready || !Guid.TryParse(state.TabId,out var id) || !Guid.TryParse(state.SpaceId,out var spaceId))return;
+        var owner=session.Spaces.FirstOrDefault(x=>x.Id==spaceId);
+        var tab=owner?.Tabs.FirstOrDefault(x=>x.Id==id);
+        if(owner==null||tab==null||rendererSpaces.GetValueOrDefault(id)!=spaceId)return;
+        pages.TryGetValue(state.TabId,out var old);
+        pages[state.TabId]=state;
+        var titleChanged=RememberPage(state,tab);
+        if(!privateMode&&IsWebUrl(state.Url)&&!state.IsLoading&&string.IsNullOrEmpty(state.Error)&&(old?.IsLoading==true||old?.Url!=state.Url))
+            store.RecordVisit(owner.Id,state.Url,LocalDetails(tab).Title);
+        if(titleChanged||old?.Title!=state.Title||old?.Url!=state.Url)
+            if(owner.Id==Space.Id)QueueRender();
+        if(Active==tab){
+            UpdateNav();
+            SyncFindNavigation(state,old);
+            if(!string.IsNullOrEmpty(state.Error)){
+                if(videoFullscreen)Dispatcher.BeginInvoke(()=>{
+                    if(ready&&Active==tab&&videoFullscreen&&pages.GetValueOrDefault(state.TabId)?.Error==state.Error)
+                        SetFrameFullscreen(false,contentOwned:true);
+                });
+                Surface.Visibility=Visibility.Collapsed;ErrorText.Text=state.Error;ErrorBox.Visibility=Visibility.Visible;
+            }
+            else {ErrorBox.Visibility=Visibility.Collapsed;Surface.Visibility=Visibility.Visible;}
+        }
+    }
+    private bool RememberPage(TabPageState state,TabState tab){
+        if(!profile.Windows.CanWrite(cursor,tab.Id)||!IsWebUrl(state.Url))return false;
+        bool changed=false;
+        if(tab.Url!=state.Url){tab.Url=state.Url;changed=true;}
+        if(!string.IsNullOrWhiteSpace(state.Title)&&state.Title!=tab.Title){tab.Title=state.Title;changed=true;}
+        if(changed)profile.Notify(this,false);
+        return changed;
+    }
+    private void SelectTab(TabState t){
+        if(Active==t)return;
+        profile.Windows.Select(cursor,Space.Id,t.Id);EndAddressEdit();Persist();Render();_=ShowActive();
+    }
+    private void OpenUrl(string url,SpaceState? owner=null){
+        if(AddressBar.Resolve(url,settings,Space) is not { } uri)return;
+        owner??=Space;var t=new TabState{Id=Guid.NewGuid(),Url=uri.AbsoluteUri,Title=HostTitle(uri.AbsoluteUri)};
+        owner.Tabs.Insert(0,t);profile.Windows.Select(cursor,owner.Id,t.Id);ProfileChanged();_=ShowActive();
+    }
+    private void SwitchSpace(SpaceState s){
+        if(!session.Spaces.Contains(s))return;
+        profile.Windows.Select(cursor,s.Id,cursor.SelectedTab(s.Id));Persist();Render();_=ShowActive();
+    }
+    private void CloseTab(TabState t){
+        int idx=Space.Tabs.IndexOf(t);if(idx<0)return;
+        var selected=Active==t;
+        var (url,title)=LocalDetails(t);t.Url=url;t.Title=title;
+        closedTabs.Push((Space.Id,t));Space.Tabs.RemoveAt(idx);ReleaseRenderer(t.Id);
+        if(selected)profile.Windows.Select(cursor,Space.Id,Space.Tabs.Count==0?null:Space.Tabs[Math.Min(idx,Space.Tabs.Count-1)].Id);
+        ProfileChanged();if(selected)_=ShowActive();
+    }
+    private void Reopen(){
+        while(closedTabs.TryPop(out var last)){
+            if(session.Spaces.FirstOrDefault(s=>s.Id==last.Owner) is not {} owner)continue;
+            if(session.Spaces.Any(s=>s.Tabs.Any(t=>t.Id==last.Tab.Id)))continue;
+            owner.Tabs.Insert(0,last.Tab);profile.Windows.Select(cursor,owner.Id,last.Tab.Id);ProfileChanged();_=ShowActive();return;
+        }
+    }
+    private void MoveTab(TabState t,SpaceState dest){
+        var source=Space;
+        if(source.Id==dest.Id||!session.Spaces.Contains(dest)||!source.Tabs.Remove(t))return;
+        ReleaseRenderer(t.Id);
+        if(cursor.SelectedTab(source.Id)==t.Id)profile.Windows.Select(cursor,source.Id,source.Tabs.FirstOrDefault()?.Id);
+        dest.Tabs.Insert(0,t);
+        ProfileChanged();_=ShowActive();
+    }
+    private void SetKind(TabState t,TabKind kind){t.Kind=kind;t.SavedUrl=kind==TabKind.Normal?null:t.SavedUrl??LocalDetails(t).Url;ProfileChanged();}
+    private void RemoveSpace(SpaceState s){
+        if(session.Spaces.Count<=1||MessageBox.Show(this,L($"Delete “{s.Name}”, its tabs, history, bookmarks and download records? Downloaded files are not removed.",$"删除“{s.Name}”及其标签、历史、书签和下载记录？已下载的文件不会被删除。"),"Lino",MessageBoxButton.YesNo,MessageBoxImage.Warning)!=MessageBoxResult.Yes)return;
+        foreach(var t in s.Tabs)ReleaseRenderer(t.Id);
+        session.Spaces.Remove(s);ProfileChanged();_=ShowActive();
+    }
+    private void EditAddress(){
+        if(Active==null){OpenLauncher();return;}
+        CloseLauncher();
+        if(FloatingAddressOpen||DockedAddressVisible){BeginInlineAddressEdit();return;}
+        if(!OpenFloatingAddress(edit:true))OpenLauncher(edit:true);
+    }
+    private void EndAddressEdit(){addressEditingTarget=null;CloseAddressSuggestions();AddressEdit.Visibility=Visibility.Collapsed;AddressDisplay.Visibility=Visibility.Visible;AddressCopy.Visibility=Active==null?Visibility.Collapsed:Visibility.Visible;}
+    private void OpenLibrary(string section){if(privateMode)return;if(section=="Downloads"){OpenDownloadsRail();return;}LibraryWindows.Show(this,store,Space.Id,section,url=>OpenUrl(url));DrawShortcuts();}
+    private void OpenSettings(){if(privateMode)return;LibraryWindows.Settings(this,store,settings,Space,ProfileChanged);}
+}

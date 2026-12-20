@@ -1,0 +1,93 @@
+namespace Lino.Core;
+
+/// <summary>One durable catalog, with a separate selection in each live window.
+/// Call on the profile's dispatcher; this type does not hold a database or a renderer.</summary>
+public sealed class WindowSessions(BrowserSession session)
+{
+    private readonly HashSet<View> views = [];
+    private readonly Dictionary<Guid,View> writers = [];
+    public View? Foreground { get; private set; }
+
+    public sealed class View
+    {
+        internal View(BrowserSession snapshot)
+        {
+            SpaceId=snapshot.SelectedSpaceId;
+            Tabs=snapshot.Spaces.ToDictionary(s=>s.Id,s=>s.SelectedTabId);
+        }
+        public Guid SpaceId { get; internal set; }
+        internal Dictionary<Guid,Guid?> Tabs { get; }
+        public Guid? SelectedTab(Guid spaceId)=>Tabs.GetValueOrDefault(spaceId);
+    }
+
+    public View Open()
+    {
+        var view=new View(session);
+        views.Add(view);
+        return view;
+    }
+
+    public void Focus(View view)
+    {
+        if(!views.Contains(view))return;
+        Foreground=view;
+        ProjectSelection(view);
+        ClaimCurrent(view);
+    }
+
+    public void Select(View view, Guid spaceId, Guid? tabId)
+    {
+        if(!views.Contains(view))return;
+        var space=session.Spaces.Single(s=>s.Id==spaceId);
+        if(tabId is { } id && !space.Tabs.Any(t=>t.Id==id))
+            throw new ArgumentException("The selected tab does not belong to this Space.",nameof(tabId));
+        view.SpaceId=spaceId;
+        view.Tabs[spaceId]=tabId;
+        if(ReferenceEquals(Foreground,view)){ ProjectSelection(view);ClaimCurrent(view); }
+        else if(tabId is { } newId && !writers.ContainsKey(newId)) writers[newId]=view;
+    }
+
+    // A renderer can report its own title/URL to its local window, but only this
+    // lease may change the durable tab metadata used by other windows or restart.
+    public bool CanWrite(View view, Guid tabId)=>writers.GetValueOrDefault(tabId)==view;
+
+    public void Reconcile()
+    {
+        var current=session.Spaces.ToDictionary(s=>s.Id);
+        var allTabs=current.Values.SelectMany(s=>s.Tabs).Select(t=>t.Id).ToHashSet();
+        foreach(var id in writers.Keys.Where(id=>!allTabs.Contains(id)).ToArray())writers.Remove(id);
+        foreach(var view in views)
+        {
+            if(!current.ContainsKey(view.SpaceId))view.SpaceId=session.Spaces[0].Id;
+            foreach(var id in view.Tabs.Keys.Where(id=>!current.ContainsKey(id)).ToArray())view.Tabs.Remove(id);
+            foreach(var space in current.Values)
+                if(view.Tabs.GetValueOrDefault(space.Id) is {} selected && !space.Tabs.Any(t=>t.Id==selected))
+                    view.Tabs[space.Id]=space.Tabs.FirstOrDefault()?.Id;
+        }
+        if(Foreground is {} front){ProjectSelection(front);ClaimCurrent(front);}
+        else
+        {
+            if(!current.ContainsKey(session.SelectedSpaceId))session.SelectedSpaceId=session.Spaces[0].Id;
+            foreach(var s in session.Spaces)
+                if(s.SelectedTabId is {} old && !s.Tabs.Any(t=>t.Id==old))s.SelectedTabId=s.Tabs.FirstOrDefault()?.Id;
+        }
+    }
+
+    public void Close(View view)
+    {
+        if(!views.Remove(view))return;
+        if(ReferenceEquals(Foreground,view))Foreground=null;
+        foreach(var id in writers.Where(p=>ReferenceEquals(p.Value,view)).Select(p=>p.Key).ToArray())writers.Remove(id);
+    }
+
+    private void ClaimCurrent(View view)
+    {
+        if(view.SelectedTab(view.SpaceId) is {} id)writers[id]=view;
+    }
+
+    private void ProjectSelection(View view)
+    {
+        session.SelectedSpaceId=view.SpaceId;
+        foreach(var space in session.Spaces)space.SelectedTabId=view.SelectedTab(space.Id);
+    }
+}

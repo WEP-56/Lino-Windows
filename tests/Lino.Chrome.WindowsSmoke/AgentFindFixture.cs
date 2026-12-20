@@ -1,0 +1,164 @@
+using System.IO;
+using System.IO.Pipes;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Security.Principal;
+using System.Text;
+using System.Text.Json.Nodes;
+using System.Windows.Controls;
+using System.Windows.Interop;
+using Lino.Core;
+using Lino.Windows;
+using Lino.Windows.Engine;
+
+namespace Lino.Chrome.WindowsSmoke;
+
+static partial class Program
+{
+    const BindingFlags FixtureInstance = BindingFlags.NonPublic | BindingFlags.Instance;
+    const BindingFlags FixtureStatic = BindingFlags.NonPublic | BindingFlags.Static;
+    const string FixtureQuery = "FIND-LINO";
+
+    static (MainWindow Window,IDisposable Profile,string Directory) CreateAgentFixtureWindow()
+    {
+        // Never use a normal profile or an already-running browser's bridge.
+        if (FixturePipeExists()) throw new InvalidOperationException("Close Lino before running --agent-find.");
+        var profileType=typeof(MainWindow).Assembly.GetType("Lino.Windows.BrowserProfile",throwOnError:true)!;
+        var settings=new BrowserSettings { OnboardingComplete=true, AgentEnabled=true, AgentFindEnabled=true, Theme="Light" };
+        var profile=(IDisposable)Activator.CreateInstance(profileType,FixtureInstance,null,[":memory:",settings],null)!;
+        string directory=Path.Combine(Path.GetTempPath(),"Lino-agent-find-fixture-"+Guid.NewGuid().ToString("N"));
+        try {
+            var window=(MainWindow)Activator.CreateInstance(typeof(MainWindow),FixtureInstance,null,[profile],null)!;
+            Find<TabSurface>(window,"Surface").ConfigureProfileRoot(directory);
+            return (window,profile,directory);
+        } catch {
+            profile.Dispose();
+            throw;
+        }
+    }
+
+    static async Task RunAgentFind(MainWindow window)
+    {
+        using var server=new ContentFullscreenFixture();
+        var surface=Find<TabSurface>(window,"Surface");
+        var bar=Find<Border>(window,"FindBar");
+        var input=Find<TextBox>(window,"FindText");
+        var status=Find<StackPanel>(window,"FindActions").Children.OfType<TextBlock>().Single();
+        nint owner=new WindowInteropHelper(window).Handle;
+        var hostField=typeof(MainWindow).GetField("agentHost",FixtureStatic)!;
+        var lastRequest=typeof(MainWindow).GetField("agentFocusFinishedAt",FixtureStatic)!;
+        TabPageState? loaded=null;
+        surface.PageChanged+=p=>loaded=p;
+        Check(hostField.GetValue(null) is not null,"a synthetic browser owns the local pipe");
+        window.Activate();
+        var open=typeof(MainWindow).GetMethod("OpenExternalAddress",FixtureInstance)!;
+        open.Invoke(window,[server.Origin+"/find-in-page"]);
+        await Until(()=>window.IsActive&&loaded is { IsLoading:false, Error:null, Title:"Find fixture ready" },
+            "synthetic page is loaded in the foreground");
+        string space=loaded!.SpaceId, tab=loaded.TabId;
+        Console.WriteLine("Leave the fixture in the foreground; it only addresses its own native confirmation dialog.");
+
+        var wrong=await RequestFixtureFind(space,Guid.NewGuid().ToString());
+        Check((string?)wrong["code"]=="FIND_UNAVAILABLE" && !bar.IsVisible,
+            "a different tab cannot prompt or open Find");
+        await Prompt(async dialog=>{
+            nint defaultButton=SendMessage(dialog,0x400,0,0); // DM_GETDEFID
+            Check((defaultButton.ToInt64() & 0xffff)==7,"native confirmation defaults to No");
+            await Task.CompletedTask;
+            Answer(dialog,7);
+        });
+        Check(!bar.IsVisible && input.Text=="","No leaves the native Find UI unchanged");
+
+        lastRequest.SetValue(null,null); // only skip real 30s waits in this isolated test.
+        await Prompt(async dialog=>{
+            surface.Navigate(server.Origin+"/next");
+            await Until(()=>loaded is { IsLoading:false, Error:null, Title:"Fullscreen fixture next tab" },
+                "fixture changed documents before the affirmative answer");
+            Answer(dialog,6);
+        });
+        Check(!bar.IsVisible && input.Text=="","Yes cannot apply an old query to a changed document");
+
+        lastRequest.SetValue(null,null);
+        surface.Navigate(server.Origin+"/find-in-page");
+        await Until(()=>window.IsActive && loaded is { IsLoading:false, Error:null, Title:"Find fixture ready" },
+            "return to searchable fixture document");
+        await Prompt(dialog=>{ Answer(dialog,6);return Task.CompletedTask; });
+        await Until(()=>bar.IsVisible && input.Text==FixtureQuery && status.Text=="1 / 2",
+            "Yes opens the native Find bar and only the local browser shows matches");
+        surface.Navigate(server.Origin+"/next");
+        await Until(()=>!bar.IsVisible && input.Text=="","leaving the approved document removes its query");
+
+        async Task Prompt(Func<nint,Task> exercise)
+        {
+            var response=await RequestFixtureFind(space,tab);
+            Check((string?)response["status"]=="confirmation_requested" &&
+                !response.ToJsonString().Contains(FixtureQuery,StringComparison.Ordinal),
+                "pipe acknowledges confirmation without returning query or matches");
+            nint dialog=0;
+            try {
+                await Until(()=>(dialog=OwnPrompt(owner))!=0,"native Agent confirm dialog is owned by the test window");
+                await exercise(dialog);
+            } catch {
+                if(OwnPrompt(owner) is var pending && pending!=0) Answer(pending,7);
+                throw;
+            }
+            await Until(()=>OwnPrompt(owner)==0&&window.IsActive,"confirmation finishes without stealing foreground");
+        }
+
+        void Answer(nint dialog, int choice)
+        {
+            if (OwnPrompt(owner)!=dialog || FixtureGetDlgItem(dialog,choice)==0 ||
+                !FixturePostMessage(dialog,0x111,choice,0)) // WM_COMMAND in this exact dialog only
+                throw new InvalidOperationException("Synthetic confirmation dialog changed or could not receive its button command.");
+        }
+    }
+
+    static async Task<JsonObject> RequestFixtureFind(string space,string tab)
+    {
+        using var pipe=new NamedPipeClientStream(".",FixturePipeName(),PipeDirection.InOut,
+            PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly,TokenImpersonationLevel.Identification);
+        using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await pipe.ConnectAsync(timeout.Token);
+        var request=new JsonObject { ["method"]="tab.request_find", ["space"]=space, ["tab"]=tab, ["query"]=FixtureQuery };
+        byte[] body=Encoding.UTF8.GetBytes(request.ToJsonString());
+        await pipe.WriteAsync(BitConverter.GetBytes(body.Length),timeout.Token);
+        await pipe.WriteAsync(body,timeout.Token);
+        await pipe.FlushAsync(timeout.Token);
+        byte[] header=new byte[4];
+        await pipe.ReadExactlyAsync(header,timeout.Token);
+        int length=BitConverter.ToInt32(header);
+        if(length<=0||length>4096)throw new InvalidDataException("Unexpected response length from the synthetic Agent pipe.");
+        byte[] reply=new byte[length];
+        await pipe.ReadExactlyAsync(reply,timeout.Token);
+        return JsonNode.Parse(reply)!.AsObject();
+    }
+
+    static string FixturePipeName()
+    {
+        using var identity=WindowsIdentity.GetCurrent();
+        var type=typeof(MainWindow).Assembly.GetType("Lino.Windows.Agent.AgentContract",throwOnError:true)!;
+        return (string)type.GetMethod("PipeName",FixtureStatic)!.Invoke(null,[identity.User])!;
+    }
+
+    static bool FixturePipeExists() =>
+        FixtureWaitNamedPipe(@"\\.\pipe\"+FixturePipeName(),1) || Marshal.GetLastWin32Error()!=2; // only ERROR_FILE_NOT_FOUND is safe
+
+    static nint OwnPrompt(nint owner)
+    {
+        nint dialog=FixtureGetWindow(owner,6); // GW_ENABLEDPOPUP
+        if(dialog==0||dialog==owner||FixtureGetWindow(dialog,4)!=owner) return 0; // GW_OWNER
+        FixtureGetWindowThreadProcessId(dialog,out uint pid);
+        if(pid!=Environment.ProcessId) return 0;
+        var title=new StringBuilder(100);
+        FixtureGetWindowText(dialog,title,title.Capacity);
+        return title.ToString() is "Lino · Confirm find in page" or "Lino · 确认页内查找" ? dialog : 0;
+    }
+
+    [DllImport("kernel32.dll",EntryPoint="WaitNamedPipeW",CharSet=CharSet.Unicode,SetLastError=true)]
+    static extern bool FixtureWaitNamedPipe(string name,uint timeout);
+    [DllImport("user32.dll",EntryPoint="GetWindow")] static extern nint FixtureGetWindow(nint window,uint op);
+    [DllImport("user32.dll",EntryPoint="GetWindowTextW",CharSet=CharSet.Unicode)] static extern int FixtureGetWindowText(nint window,StringBuilder text,int size);
+    [DllImport("user32.dll",EntryPoint="GetWindowThreadProcessId")] static extern uint FixtureGetWindowThreadProcessId(nint window,out uint pid);
+    [DllImport("user32.dll",EntryPoint="GetDlgItem")] static extern nint FixtureGetDlgItem(nint dialog,int id);
+    [DllImport("user32.dll",EntryPoint="PostMessageW")] static extern bool FixturePostMessage(nint window,uint message,nint w,nint l);
+}

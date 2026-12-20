@@ -1,0 +1,10 @@
+# Collapsed sidebar parity
+
+Upstream reads sidebar position and persistent visibility independently of the address toolbar. A collapsed sidebar can be revealed by the corresponding 10 pt pointer edge. It floats over the page, uses 6 pt insets and the same tab, Space, downloads, and media controls as the dock, and accepts a drag at its inner edge. Width is 260–480 pt, clamped to 35% of the window whenever that still fits the 260 pt minimum. Downloads can temporarily open the same floating sidebar without pinning it. See `SidebarManager.swift`, `FloatingSidebarOverlay.swift`, `FloatingSidebar.swift`, and `BrowserShellViewController.swift` at the pinned upstream revision.
+
+The Windows port keeps one rail tree. It mounts in the browser split when pinned, and in a separate WPF Popup HWND when revealed. There is no transparent hit-test overlay across WebView2. The active-window pointer reveal has a brief dwell and leave grace; dragging the webpage into the edge does not arm the popup. Use **Ctrl+Shift+S** or the accessible caption preview button when no web toolbar is visible, **Escape** to dismiss, and **Ctrl+S** to pin or unpin. Showing downloads in a collapsed layout does not mutate the pinned preference. The reveal slide is disabled by Windows reduced-motion/high-contrast settings; on dismissal the popup immediately stops accepting input.
+
+The preview uses the actual opaque Lino shell palette rather than simulated macOS blur. It is suppressed in Windows fullscreen so it does not overlay immersive video. See [floating address bar](FLOATING-ADDRESS-BAR.md) for the corresponding top-edge reveal when the toolbar is hidden and the sidebar is configured on the right.
+
+- **Offline:** 13 tests cover source geometry and activation/dismissal timing.
+- **Windows only:** the chrome fixture opens via UIA, checks a separate popup presentation source and unchanged viewport, dismisses through the keyboard, checks mirrored position, and pins the exact same pane back into its dock. Compilation does not validate actual mouse/hover/DPI or pixel appearance.

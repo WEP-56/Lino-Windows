@@ -1,0 +1,79 @@
+using System.Collections.Concurrent;
+using System.IO;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+
+namespace Lino.Engine.WindowsSmoke;
+
+/// <summary>A synthetic loopback HTTP responder that records proxy-style absolute
+/// request targets. This fixture never resolves, relays or connects to any destination.</summary>
+sealed class ProxyFixture : IDisposable
+{
+    public const string Origin = "http://lino-proxy-smoke.test";
+    public const string FailureOrigin = "http://lino-proxy-smoke.invalid";
+    readonly TcpListener listener = new(IPAddress.Loopback, 0);
+    readonly CancellationTokenSource stop = new();
+    readonly ConcurrentQueue<string> requests = new();
+    readonly string title;
+    public string Endpoint { get; }
+
+    public ProxyFixture(string title)
+    {
+        this.title = title;
+        listener.Start();
+        Endpoint = $"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}";
+        _ = AcceptAsync(stop.Token);
+    }
+
+    public bool Received(string absoluteUri) => requests.Contains(absoluteUri,StringComparer.Ordinal);
+
+    async Task AcceptAsync(CancellationToken token)
+    {
+        try
+        {
+            while (!token.IsCancellationRequested)
+            {
+                var client = await listener.AcceptTcpClientAsync(token);
+                _ = RespondAsync(client,token);
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (SocketException) when (token.IsCancellationRequested) { }
+    }
+
+    async Task RespondAsync(TcpClient client,CancellationToken token)
+    {
+        using (client)
+        using (var readLimit = CancellationTokenSource.CreateLinkedTokenSource(token))
+        {
+            readLimit.CancelAfter(TimeSpan.FromSeconds(3));
+            try
+            {
+                using var stream = client.GetStream();
+                using var reader = new StreamReader(stream,Encoding.ASCII,detectEncodingFromByteOrderMarks:false,leaveOpen:true);
+                var line = await reader.ReadLineAsync(readLimit.Token);
+                var parts = line?.Split(' ',3);
+                for (int i = 0; i < 100 && (await reader.ReadLineAsync(readLimit.Token)) is { Length: >0 }; i++) { }
+                var accepted = parts is [ "GET", var target, _ ] &&
+                    Uri.TryCreate(target,UriKind.Absolute,out var uri) &&
+                    uri.GetLeftPart(UriPartial.Authority) == Origin && uri.AbsolutePath == "/route";
+                if (accepted) requests.Enqueue(parts![1]);
+                var status = accepted ? "200 OK" : "404 Not Found";
+                var body = accepted ? Encoding.ASCII.GetBytes("<!doctype html><title>"+title+"</title>") : [];
+                var header = Encoding.ASCII.GetBytes($"HTTP/1.1 {status}\r\nContent-Type: text/html\r\nCache-Control: no-store\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n");
+                await stream.WriteAsync(header,readLimit.Token);
+                await stream.WriteAsync(body,readLimit.Token);
+            }
+            catch (OperationCanceledException) { }
+            catch (IOException) { }
+        }
+    }
+
+    public void Dispose()
+    {
+        stop.Cancel();
+        listener.Stop();
+        stop.Dispose();
+    }
+}

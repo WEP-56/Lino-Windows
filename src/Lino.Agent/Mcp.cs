@@ -1,0 +1,131 @@
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Lino.Windows.Agent;
+
+namespace Lino.Agent;
+internal static class Mcp
+{
+    internal const int MaxLineChars = 64 * 1024;
+    private const string LatestVersion = "2025-11-25";
+
+    internal static Task<int> Run(Func<JsonObject, Task<JsonObject>> call) => Run(Console.In, Console.Out, call);
+
+    internal static async Task<int> Run(TextReader reader, TextWriter writer, Func<JsonObject, Task<JsonObject>> call)
+    {
+        char[] chunk = new char[4096];
+        var line = new StringBuilder();
+        bool overflow = false;
+        int count;
+        while ((count = await reader.ReadAsync(chunk.AsMemory())) != 0) {
+            for (int start = 0; start < count;) {
+                int end = Array.IndexOf(chunk, '\n', start, count - start);
+                int length = (end < 0 ? count : end) - start;
+                if (length > MaxLineChars - line.Length) overflow = true;
+                if (!overflow) line.Append(chunk, start, length);
+                if (end < 0) break;
+                await Dispatch();
+                start = end + 1;
+            }
+        }
+        if (overflow || line.Length > 0) await Dispatch();
+        return 0;
+
+        async Task Dispatch()
+        {
+            JsonObject? output = null;
+            if (overflow) output = Error(null, -32600, "Request too large.");
+            else {
+                var text = line.ToString();
+                try {
+                    if (!string.IsNullOrWhiteSpace(text))
+                        output = await Handle(JsonNode.Parse(text, documentOptions: AgentContract.StrictJson), call);
+                } catch (JsonException) { output = Error(null, -32700, "Parse error."); }
+            }
+            line.Clear();
+            overflow = false;
+            if (output != null) { await writer.WriteLineAsync(output.ToJsonString()); await writer.FlushAsync(); }
+        }
+    }
+    static string? Str(JsonNode? n) => n is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
+    internal static async Task<JsonObject?> Handle(JsonNode? message, Func<JsonObject, Task<JsonObject>> call)
+    {
+        if (message is not JsonObject req || Str(req["jsonrpc"]) != "2.0" || Str(req["method"]) is not string method)
+            return Error(null, -32600, "Invalid Request.");
+        if (!req.TryGetPropertyValue("id", out var id)) return null;
+        if (id?.GetValueKind() is not (JsonValueKind.String or JsonValueKind.Number)) return Error(null, -32600, "Invalid ID.");
+        JsonObject Result(object result) => new() { ["jsonrpc"] = "2.0", ["id"] = id.DeepClone(), ["result"] = JsonSerializer.SerializeToNode(result) };
+        switch (method) {
+            case "initialize":
+                if (req["params"] is not JsonObject init || Str(init["protocolVersion"]) is not string wanted)
+                    return Error(id, -32602, "Missing protocolVersion.");
+                var negotiated = wanted is "2024-11-05" or "2025-03-26" or "2025-06-18" or LatestVersion ? wanted : LatestVersion;
+                return Result(new { protocolVersion = negotiated, capabilities = new { tools = new { listChanged = false } },
+                    serverInfo = new { name = "lino-browser", version = "0.1.0" } });
+            case "ping": return Result(new JsonObject());
+            case "tools/list": return Result(new { tools = new object[] {
+                Tool("lino_space","List Spaces in the opted-in local browser.",false),
+                Tool("lino_tab","List tab titles and site origins in a Space; defaults to the selected Space.",true), FocusTool(false), FocusTool(true) } });
+            case "tools/call":
+                if (req["params"] is not JsonObject p || Str(p["name"]) is not string tool ||
+                    tool is not ("lino_space" or "lino_tab" or "lino_request_tab_focus" or "lino_request_find_in_page")) return Error(id, -32602, "Unknown tool.");
+                if (p.ContainsKey("arguments") && p["arguments"] is not JsonObject) return Error(id, -32602, "Invalid arguments.");
+                var args = p["arguments"] as JsonObject ?? new();
+                if (tool is "lino_request_tab_focus" or "lino_request_find_in_page") {
+                    bool find = tool == "lino_request_find_in_page";
+                    if (args.Count != (find ? 3 : 2) || !AgentContract.ReadId(args["space"], out _) ||
+                        !AgentContract.ReadId(args["tab"], out _))
+                        return Error(id, -32602, "Provide full Space and tab IDs from the tab list.");
+                    var proposal = new JsonObject { ["method"] = find ? "tab.request_find" : "tab.request_focus",
+                        ["space"] = args["space"]!.DeepClone(), ["tab"] = args["tab"]!.DeepClone() };
+                    if (find) {
+                        if (!AgentContract.ReadFindQuery(args["query"], out var query))
+                            return Error(id, -32602, "Provide a short visible single-line find query.");
+                        proposal["query"] = query;
+                    }
+                    return ToolResult(await call(proposal));
+                }
+                if (args.Any(k => k.Key != "action" && !(k.Key == "space" && tool == "lino_tab")) ||
+                    (args.ContainsKey("action") && Str(args["action"]) != "list") ||
+                    (args.ContainsKey("space") && string.IsNullOrWhiteSpace(Str(args["space"]))))
+                    return Error(id, -32602, "Only read-only list actions are supported.");
+                var request = new JsonObject { ["method"] = tool == "lino_space" ? "space.list" : "tab.list" };
+                if (args["space"] != null) request["space"] = args["space"]!.DeepClone();
+                return ToolResult(await call(request));
+            default: return Error(id,-32601,"Method not found.");
+        }
+
+        JsonObject ToolResult(JsonObject reply)
+        {
+            bool ok = (bool?)reply["ok"] == true;
+            return Result(new { isError = !ok, content = new[] { new { type = "text",
+                text = ok ? (string?)reply["text"] : $"[{reply["code"]}] {reply["message"]}" } } });
+        }
+    }
+
+    static object FocusTool(bool find)
+    {
+        var idType = new { type = "string", format = "uuid", description = "Full ID from the tab list" };
+        var props = new Dictionary<string,object> { ["space"] = idType, ["tab"] = idType };
+        if (find) props["query"] = new { type = "string", maxLength = AgentContract.MaxFindQuery };
+        var action = find ? "Ask the person to find this text in the current loaded non-private tab. No page text or matches are returned."
+                          : "Ask the person to switch to an already open tab in the active non-private Space.";
+        return new {
+            name = find ? "lino_request_find_in_page" : "lino_request_tab_focus",
+            description = action + " Requires a separate browser opt-in and per-request confirmation. One request only; do not retry automatically. "
+                + "A successful result only means confirmation was requested.",
+            inputSchema = new { type = "object", properties = props, required = props.Keys.ToArray(), additionalProperties = false },
+            annotations = new { readOnlyHint = false, destructiveHint = false, openWorldHint = false }
+        };
+    }
+
+    static object Tool(string name, string description, bool filter)
+    {
+        var props = new JsonObject { ["action"] = new JsonObject { ["type"] = "string", ["enum"] = new JsonArray("list") } };
+        if (filter) props["space"] = new JsonObject { ["type"] = "string" };
+        return new { name, description, inputSchema = new { type = "object", properties = props, additionalProperties = false },
+            annotations = new { readOnlyHint = true, openWorldHint = false } };
+    }
+    static JsonObject Error(JsonNode? id, int code, string message) => new() {
+        ["jsonrpc"] = "2.0", ["id"] = id?.DeepClone(), ["error"] = new JsonObject { ["code"] = code, ["message"] = message } };
+}
