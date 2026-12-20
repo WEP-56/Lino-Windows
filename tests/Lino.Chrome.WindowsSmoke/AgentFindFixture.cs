@@ -132,6 +132,18 @@ static partial class Program
         surface.Navigate(server.Origin+"/next");
         await Until(()=>!bar.IsVisible && input.Text=="","leaving the approved document removes its query");
 
+        await Until(()=>loaded is { IsLoading:false, Error:null, Title:"Fullscreen fixture next tab" },
+            "the next document is ready for the revocation check");
+        lastRequest.SetValue(null,null);
+        await Prompt(dialog=>{
+            settings.AgentEnabled=false;
+            typeof(MainWindow).GetMethod("SaveLibraryPreferences",FixtureInstance)!.Invoke(window,[true]);
+            Check(hostField.GetValue(null) is null,"disabling local access stops the production host immediately");
+            Answer(dialog,6);
+            return Task.CompletedTask;
+        });
+        Check(!bar.IsVisible && input.Text=="","Yes cannot apply a previously requested action after switching local access off");
+
         async Task Prompt(Func<nint,Task> exercise)
         {
             var response=await RequestFixtureFind(space,tab);

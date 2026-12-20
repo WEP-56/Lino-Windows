@@ -100,7 +100,6 @@ internal static partial class LibraryWindows
             var toggle=new CheckBox { IsChecked=settings.AgentEnabled };
             AutomationProperties.SetName(toggle,L("Allow read-only local access","允许本机只读访问"));
             SwitchStyle(toggle);
-            p.Children.Add(SettingsCard(explanation,toggle,"Lock"));
             var focusExplanation=new StackPanel();
             focusExplanation.Children.Add(Label(L("Allow tab switch requests","允许请求切换标签页"),13,true));
             focusExplanation.Children.Add(Label(L("Always ask before switching to an already open tab in the current Space.",
@@ -121,10 +120,9 @@ internal static partial class LibraryWindows
             void RefreshBridgeStatus()
             {
                 bridgeStatus.Text=!settings.AgentEnabled
-                    ? L("Off. Local clients cannot connect.","已关闭。本机客户端无法连接。")
+                    ? L("Listener off. Local tools cannot connect.","监听已关闭。本机工具无法连接。")
                     : owner.IsLocalAgentListening
-                        ? L("Listening for clients under your Windows account. This does not indicate a paired client.",
-                            "正在监听同一 Windows 账户下的本机请求，不代表已有客户端配对。")
+                        ? L("Listening for local requests from your Windows account.","正在监听同一 Windows 账户下的本机请求。")
                         : L("The local listener is unavailable. Turn access off and back on to retry.",
                             "本机监听不可用。请关闭本机访问后再打开以重试。");
                 System.Windows.Automation.Peers.UIElementAutomationPeer.FromElement(bridgeStatus)
@@ -138,10 +136,14 @@ internal static partial class LibraryWindows
             };
             find.Click+=(_,_)=>{settings.AgentFindEnabled=find.IsChecked==true;Save();};
             focus.Click+=(_,_)=>{settings.AgentTabFocusEnabled=focus.IsChecked==true;Save();};
+            RefreshBridgeStatus();
+            bridgeStatus.Margin=new Thickness(0,4,0,0);
+            explanation.Children.Add(bridgeStatus);
+            p.Children.Add(SettingsCard(explanation,toggle,"Lock"));
+            Hint(p,L("Turning off local access stops the listener. Any settings you pasted into your MCP client stay there.",
+                "关闭本机访问会停止监听。已粘贴到 MCP 客户端的配置不会被移除。"));
             p.Children.Add(SettingsCard(focusExplanation,focus,"Sidebar"));
             p.Children.Add(SettingsCard(findExplanation,find,"Search"));
-            RefreshBridgeStatus();
-            p.Children.Add(bridgeStatus);
             Heading(p,L("Agent workspace","Agent 工作空间"));
             var currentChoice=new AgentWorkspaceChoice(null,L("Current normal Space","当前普通空间"));
             var workspaceChoices=new List<AgentWorkspaceChoice>{currentChoice};
