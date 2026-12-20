@@ -82,6 +82,10 @@ jobs:
       - name: Prepare an interactive desktop and Evergreen WebView2
         shell: pwsh
         run: ./scripts/ensure-webview2-ci.ps1
+      - name: Build the shipping MCP client for foreground approval
+        if: matrix.option == '--agent-find'
+        shell: pwsh
+        run: dotnet build -c Release -r win-x64 src/Lino.Agent/Lino.Agent.csproj
       - name: Run with a disposable browser profile
         shell: pwsh
         env:
@@ -89,6 +93,11 @@ jobs:
           TEST_OPTION: ${{ matrix.option }}
         run: |
           $project = "tests/$env:TEST_PROJECT"
+          if ($env:TEST_OPTION -eq '--agent-find') {
+            $agent = (Resolve-Path 'src/Lino.Agent/bin/Release/net10.0/win-x64/lino-agent.exe').Path
+            dotnet run -c Release --project $project -- $env:TEST_OPTION $agent
+            exit $LASTEXITCODE
+          }
           if ([string]::IsNullOrEmpty($env:TEST_OPTION)) {
             dotnet run -c Release --project $project
           } else {

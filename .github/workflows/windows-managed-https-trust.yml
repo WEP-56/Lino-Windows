@@ -1,0 +1,35 @@
+name: Windows managed HTTPS system trust gate
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  managed-https-trust:
+    if: github.ref == 'refs/heads/main' && github.repository == 'WEP-56/Lino-Windows'
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - name: Refuse non-hosted runners
+        if: runner.environment != 'github-hosted'
+        shell: pwsh
+        run: throw 'This test requires an ephemeral GitHub-hosted Windows VM.'
+      - uses: actions/checkout@v6
+        if: runner.environment == 'github-hosted'
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        if: runner.environment == 'github-hosted'
+        with:
+          global-json-file: global.json
+      - name: Prepare interactive WebView2
+        if: runner.environment == 'github-hosted'
+        shell: pwsh
+        run: ./scripts/ensure-webview2-ci.ps1
+      - name: Verify actual pinned managed HTTPS window with temporary hosted-only trust
+        if: runner.environment == 'github-hosted'
+        env:
+          LINO_HOSTED_HTTPS_TRUST: ${{ runner.environment }}
+        shell: pwsh
+        run: ./scripts/check-sing-box-windows.ps1 -DisposableRunner -HostedHttpsTrust

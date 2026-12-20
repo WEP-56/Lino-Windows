@@ -21,13 +21,13 @@ static partial class Program
     [STAThread]
     static int Main(string[] args)
     {
-        if (args is not ([] or ["--content-fullscreen"] or ["--find-in-page"] or ["--agent-find"] or [PasswordPolicySwitch]))
+        if (args is not ([] or ["--content-fullscreen"] or ["--find-in-page"] or ["--agent-find"] or ["--agent-find",_] or [PasswordPolicySwitch]))
         {
-            Console.Error.WriteLine("Expected no arguments, --content-fullscreen, --find-in-page, --agent-find, or --password-policy.");
+            Console.Error.WriteLine("Expected no arguments, --content-fullscreen, --find-in-page, --agent-find [path to lino-agent.exe], or --password-policy.");
             return 2;
         }
 
-        bool agentFind=args is ["--agent-find"];
+        bool agentFind=args.FirstOrDefault()=="--agent-find";
 
         if (!AppContext.TryGetSwitch("Switch.System.Windows.Appearance.DisableFluentThemeWindowBackdrop",out var disabled) || !disabled)
             throw new InvalidOperationException("The test host must use the production Fluent backdrop switch.");
@@ -68,7 +68,7 @@ static partial class Program
                 window.Closed += (_,_) => closed = true;
                 window.Show();
                 if (args.Length==0) await Run(window).WaitAsync(TimeSpan.FromSeconds(30));
-                else if(agentFind)await RunAgentFind(window).WaitAsync(TimeSpan.FromSeconds(60));
+                else if(agentFind)await RunAgentFind(window,args.ElementAtOrDefault(1)).WaitAsync(TimeSpan.FromSeconds(95));
                 else if(args[0]=="--find-in-page")await RunFind(window).WaitAsync(TimeSpan.FromSeconds(35));
                 else await RunContentFullscreen(window).WaitAsync(TimeSpan.FromMinutes(5));
             }

@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Net;
 namespace Lino.Core.Privacy;
 
 public sealed record SavedHttpProxyHop(Guid Id,string Endpoint);
@@ -33,7 +34,23 @@ public static class SavedHttpProxyChains
         var a=Find(chain.First,catalog);
         var b=Find(chain.Second,catalog);
         if(a is null || b is null) return false;
+        var firstAuthority=Authority(chain.First.Endpoint);
+        var secondAuthority=Authority(chain.Second.Endpoint);
+        if(firstAuthority is null || secondAuthority is null || firstAuthority==secondAuthority) return false;
         first=a; second=b; return true;
+    }
+
+    private static (string Host,int Port)? Authority(string endpoint)
+    {
+        var uri=new Uri(endpoint,UriKind.Absolute);
+        string host=uri.IdnHost.Trim('[',']');
+        if(IPAddress.TryParse(host,out var ip))
+        {
+            if(ip.IsIPv4MappedToIPv6) ip=ip.MapToIPv4();
+            if(ip.Equals(IPAddress.Any) || ip.Equals(IPAddress.IPv6Any)) return null;
+            host=ip.ToString();
+        }
+        return (host,uri.Port);
     }
 
     private static SavedProxyProfile? Find(SavedHttpProxyHop hop,IReadOnlyList<SavedProxyProfile> catalog)

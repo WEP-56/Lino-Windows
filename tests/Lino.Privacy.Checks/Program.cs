@@ -284,6 +284,71 @@ RejectNamed(()=>SavedProxyCatalogFile.Read(new MemoryStream(new byte[SavedProxyC
     "Versioned catalog rejects files exceeding the byte limit");
 RejectNamed(()=>SavedProxyCatalogFile.Write([alpha with {Endpoint=credentialLine}]),
     "Versioned export never serializes a saved proxy with credentials");
+var pairEntry=SavedProxyProfiles.Create("Portable entry","http://entry-pair.invalid:8010",[]);
+var pairExit=SavedProxyProfiles.Create("Portable exit","http://exit-pair.invalid:8020",[pairEntry]);
+var pair=SavedHttpProxyChains.Create("Named portable pair",pairEntry,pairExit,[pairEntry,pairExit],[]);
+var pairData=SavedProxyCatalogFile.Write([pairEntry,pairExit],includeNames:true,pairs:[pair]);
+var pairJson=System.Text.Encoding.UTF8.GetString(pairData);
+Check(true,pairJson.Contains("\"version\": 2",StringComparison.Ordinal) &&
+    !pairJson.Contains(pair.Id.ToString(),StringComparison.OrdinalIgnoreCase) &&
+    !pairJson.Contains(pairEntry.Id.ToString(),StringComparison.OrdinalIgnoreCase) &&
+    !pairJson.Contains(pairExit.Id.ToString(),StringComparison.OrdinalIgnoreCase) &&
+    !pairJson.Contains("\"space",StringComparison.OrdinalIgnoreCase) &&
+    !pairJson.Contains("\"credentials",StringComparison.OrdinalIgnoreCase),
+    "Optional v2 pairs export protocol data and label only, not local IDs, credentials or Space bindings");
+var locallySavedExit=pairExit with {Id=Guid.NewGuid(),Name="Existing local exit"};
+using(var portable=new MemoryStream(pairData))
+{
+    var import=SavedProxyCatalogFile.Read(portable,[locallySavedExit]);
+    var newEntry=import.Profiles.Single();
+    Check(true,import.Unsupported==0 && import.Duplicates==1 && import.SkippedPairs==0 &&
+        import.Pairs.Single() is {} imported && imported.Id!=pair.Id && imported.Name==pair.Name &&
+        imported.First.Id==newEntry.Id && newEntry.Id!=pairEntry.Id && imported.First.Endpoint==pairEntry.Endpoint &&
+        imported.Second.Id==locallySavedExit.Id && imported.Second.Endpoint==pairExit.Endpoint,
+        "Portable preset keeps its order and maps each endpoint to a newly imported or exact existing local node");
+}
+var localEntry=pairEntry with {Id=Guid.NewGuid()};
+using(var portable=new MemoryStream(pairData))
+{
+    var import=SavedProxyCatalogFile.Read(portable,[localEntry,locallySavedExit]);
+    Check(true,import.Profiles.Count==0 && import.Pairs.Count==1 && import.SkippedPairs==0,
+        "V2 can import only a named pair when both nodes already exist locally");
+}
+using(var portable=new MemoryStream(pairData))
+{
+    var import=SavedProxyCatalogFile.Read(portable,[localEntry,locallySavedExit,locallySavedExit with {Id=Guid.NewGuid()}]);
+    Check(true,import.Profiles.Count==0 && import.Pairs.Count==0 && import.SkippedPairs==1,
+        "Ambiguous existing endpoint does not receive an imported pair");
+}
+var renameCollision=SavedHttpProxyChains.Create(pair.Name,localEntry,locallySavedExit,[localEntry,locallySavedExit],[]);
+using(var portable=new MemoryStream(pairData))
+{
+    var import=SavedProxyCatalogFile.Read(portable,[localEntry,locallySavedExit],[renameCollision]);
+    Check(true,import.Pairs.Count==0 && import.SkippedPairs==1,
+        "An existing named pair is not overwritten by a portable preset");
+}
+var malformedPairs="""
+    {"format":"lino.saved-proxies","version":2,"proxies":[
+      {"endpoint":"http://entry.test:8010"},{"endpoint":"http://ENTRY.test:8010"},
+      {"endpoint":"http://exit.test:8020"},{"endpoint":"socks5://socks.test:1080"},
+      {"endpoint":"http://good.test:8030"}],"pairs":[
+      {"name":"Duplicate source","first":"http://entry.test:8010","second":"http://exit.test:8020"},
+      {"name":"Wrong protocol","first":"socks5://socks.test:1080","second":"http://exit.test:8020"},
+      {"name":"Missing from source","first":"http://absent.test:8000","second":"http://exit.test:8020"},
+      {"name":"Leaky extra field","first":"http://good.test:8030","second":"http://exit.test:8020","password":"fixture"},
+      {"name":"Credential-bearing ref","first":"http://user:fixture@good.test:8030","second":"http://exit.test:8020"},
+      {"name":"Valid","first":"http://good.test:8030","second":"http://exit.test:8020"}
+    ]}
+    """;
+using(var portable=new MemoryStream(System.Text.Encoding.UTF8.GetBytes(malformedPairs)))
+{
+    var import=SavedProxyCatalogFile.Read(portable,[new(Guid.NewGuid(),"Outside source","http://absent.test:8000")]);
+    Check(true,import.Pairs.Single().Name=="Valid" && import.SkippedPairs==5 && import.Profiles.Count==4,
+        "V2 skips invalid pairs without retargeting or discarding supported nodes");
+}
+RejectNamed(()=>SavedProxyCatalogFile.Write([pairEntry,pairExit with {Endpoint="http://changed.invalid:8020"}],pairs:[pair]),
+    "Export fails instead of silently substituting an edited saved pair endpoint");
+
 var anonymous=SavedProxyProfiles.ExportText(exportRecords);
 Check(true,!anonymous.Contains('#')&&!anonymous.Contains("北京",StringComparison.Ordinal) &&
     SavedProxyProfiles.ParseImport(anonymous,[]).Select(p=>p.Endpoint).SequenceEqual(exportRecords.Select(p=>p.Endpoint)),

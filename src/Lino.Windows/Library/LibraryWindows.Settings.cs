@@ -358,7 +358,7 @@ internal static partial class LibraryWindows
                 "集中管理代理配置；每个空间仍单独选择代理路由。"));
             var manage=Button(L("Manage saved proxies…","管理已保存的代理…"),()=>
                 Lino.Windows.Privacy.ProxyProfilePicker.EditCatalog(w,()=>settings.SavedProxies,
-                    ()=>owner.SpaceSettingsTargets,owner.SaveNamedProxies));
+                    ()=>owner.SpaceSettingsTargets,()=>settings.SavedHttpChains ?? [],owner.SaveNamedProxyCatalog));
             manage.HorizontalAlignment=HorizontalAlignment.Left;
             p.Children.Add(SettingsCard(manage));
             var chains=Button(L("Manage saved HTTP pairs…","管理已保存的 HTTP 代理组合…"),()=>

@@ -18,6 +18,8 @@ static class Program
     [STAThread]
     static int Main(string[] args)
     {
+        if(args is [ManagedTemporarySpaceWindowSmoke.HostedHttpsTrustSwitch,var httpsArchive])
+            return ManagedTemporarySpaceWindowSmoke.RunHostedHttpsTrust(httpsArchive);
         if(args is [CanonicalManagedProfileSmoke.Switch]) return CanonicalManagedProfileSmoke.Run();
         if(args is [ExclusiveWebViewUdfSmoke.ChildSwitch,var udfRoot])
             return ExclusiveWebViewUdfSmoke.RunChild(udfRoot);

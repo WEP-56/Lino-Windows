@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
 using System.Reflection;
@@ -37,7 +38,7 @@ static partial class Program
         }
     }
 
-    static async Task RunAgentFind(MainWindow window)
+    static async Task RunAgentFind(MainWindow window,string? mcpExecutable)
     {
         using var server=new ContentFullscreenFixture();
         var surface=Find<TabSurface>(window,"Surface");
@@ -86,6 +87,28 @@ static partial class Program
         var defaultList=await ListSpaces();
         Check(defaultList["spaces"]!.AsArray().Count==1 && (string?)defaultList["bound_space_id"]==space,
             "production pipe lists only the current workspace by default");
+        if(mcpExecutable is not null)
+        {
+            await CheckProductionMcp(mcpExecutable, mutedSpace.Id.ToString(), server.Origin, async ()=>{
+                nint dialog=0;
+                try
+                {
+                    await Until(()=>(dialog=OwnPrompt(owner))!=0,"packaged MCP requested approval in the fixture window");
+                    Check((SendMessage(dialog,0x400,0,0).ToInt64() & 0xffff)==7,"MCP approval defaults to No");
+                    Answer(dialog,6);
+                }
+                catch
+                {
+                    if(OwnPrompt(owner) is var pending && pending!=0) Answer(pending,7);
+                    throw;
+                }
+                await Until(()=>OwnPrompt(owner)==0&&window.IsActive,"packaged MCP approval closes");
+            }, ()=>{
+                typeof(MainWindow).GetField("agentConnectionFinishedAt",FixtureStatic)!.SetValue(null,null);
+            });
+            Check((string?)(await ListSpaces())["bound_space_id"]==space,
+                "MCP disconnect preserved an independently approved connection");
+        }
         var connections=typeof(MainWindow).GetProperty("AgentConnections",FixtureInstance)!;
         var firstConnection=((System.Collections.IEnumerable)connections.GetValue(window)!).Cast<object>().Single();
         int firstId=(int)firstConnection.GetType().GetProperty("Id")!.GetValue(firstConnection)!;
@@ -214,6 +237,57 @@ static partial class Program
         }
     }
 
+    static async Task CheckProductionMcp(string executable,string otherSpace,string origin,
+        Func<Task> approve,Action readyForPairing)
+    {
+        using var client=Process.Start(new ProcessStartInfo(Path.GetFullPath(executable),"mcp")
+        {
+            UseShellExecute=false, RedirectStandardInput=true, RedirectStandardOutput=true, CreateNoWindow=true
+        }) ?? throw new InvalidOperationException("Could not launch the built Lino MCP client.");
+        using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        var token=timeout.Token;
+        int id=0;
+        try
+        {
+            var init=await Exchange("initialize",new JsonObject { ["protocolVersion"]="2025-06-18" });
+            Check(init["protocolVersion"] is not null,"packaged MCP initializes over stdio");
+            await Expect("lino_space",true,"[SESSION_REQUIRED]");
+            readyForPairing(); // Skip this fixture's prior connection cooldown only.
+            await Expect("lino_connect",false,"Nothing was granted yet.");
+            await approve();
+            await Expect("lino_tab",false,origin);
+            await Expect("lino_tab",true,"[SPACE_NOT_FOUND]",new JsonObject { ["action"]="list",["space"]=otherSpace });
+            await Expect("lino_disconnect",false,"Local connection revoked.");
+            await Expect("lino_space",true,"[SESSION_REQUIRED]");
+            client.StandardInput.Close();
+            await client.WaitForExitAsync(token);
+            Check(client.ExitCode==0,"packaged MCP shuts down cleanly");
+        }
+        finally
+        {
+            if(!client.HasExited) client.Kill();
+        }
+
+        async Task<JsonNode> Exchange(string method,JsonObject parameters)
+        {
+            var request=new JsonObject { ["jsonrpc"]="2.0",["id"]=++id,["method"]=method,["params"]=parameters };
+            await client.StandardInput.WriteLineAsync(request.ToJsonString().AsMemory(),token);
+            await client.StandardInput.FlushAsync(token);
+            var line=await client.StandardOutput.ReadLineAsync(token);
+            var reply=line is null ? null : JsonNode.Parse(line);
+            if((int?)reply?["id"]!=id || reply?["result"] is not { } result)
+                throw new InvalidOperationException($"Packaged MCP returned no matching result for {method}.");
+            return result;
+        }
+
+        async Task Expect(string tool,bool isError,string marker,JsonObject? args=null)
+        {
+            var result=await Exchange("tools/call",new JsonObject { ["name"]=tool,["arguments"]=args ?? new JsonObject() });
+            Check((bool?)result["isError"]==isError &&
+                ((string?)result["content"]?[0]?["text"])?.Contains(marker,StringComparison.Ordinal)==true,
+                $"packaged MCP {tool} reports {marker}");
+        }
+    }
     static Task<JsonObject> RequestFixtureFind(string space,string tab,Guid claim) =>
         RequestFixtureAgent(new JsonObject { ["method"]="tab.request_find", ["space"]=space, ["tab"]=tab, ["query"]=FixtureQuery },claim);
 

@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([Parameter(Mandatory)][switch]$DisposableRunner)
+param([Parameter(Mandatory)][switch]$DisposableRunner,[switch]$HostedHttpsTrust)
 
 $ErrorActionPreference = 'Stop'
 if (-not $DisposableRunner -or -not $IsWindows -or -not [Environment]::UserInteractive) {
@@ -7,6 +7,13 @@ if (-not $DisposableRunner -or -not $IsWindows -or -not [Environment]::UserInter
 }
 if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne [System.Runtime.InteropServices.Architecture]::X64) {
     throw 'The fixture asset is Windows x64 only.'
+}
+
+if ($HostedHttpsTrust -and ($env:GITHUB_ACTIONS -cne 'true' -or
+    $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:LINO_HOSTED_HTTPS_TRUST -cne 'github-hosted' -or
+    $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or $env:GITHUB_REF -cne 'refs/heads/main' -or
+    $env:GITHUB_WORKFLOW_REF -cne 'WEP-56/Lino-Windows/.github/workflows/windows-managed-https-trust.yml@refs/heads/main')) {
+    throw 'The HTTPS trust fixture requires its dedicated manually dispatched GitHub-hosted main workflow.'
 }
 
 $archiveHash = '61b1041bf371c8c275fca15987419110a1a4f4fae3221d89b40c6b4b84cb9924'
@@ -20,7 +27,8 @@ try {
         throw 'The official sing-box test archive SHA-256 did not match.'
     }
     $fixture = Join-Path $root 'tests/Lino.Engine.WindowsSmoke'
-    & dotnet run -c Release --project $fixture -- --disposable-sing-box-fixture $archive
+    $mode = if ($HostedHttpsTrust) { '--hosted-managed-https-trust' } else { '--disposable-sing-box-fixture' }
+    & dotnet run -c Release --project $fixture -- $mode $archive
     if ($LASTEXITCODE -ne 0) {
         throw "Native sing-box fixture failed ($LASTEXITCODE)."
     }
