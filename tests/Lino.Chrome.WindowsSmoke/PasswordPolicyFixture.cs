@@ -61,20 +61,36 @@ static partial class Program
 
             async Task<CoreWebView2Profile> Visit(MainWindow window,string phase)
             {
+                var ready=typeof(MainWindow).GetField("ready",instance)!;
+                await Until(()=>(bool)ready.GetValue(window)!,"password policy browser ready: " + phase);
                 var surface = Find<TabSurface>(window,"Surface");
-                var address=fixture.Origin+"/find-in-page?"+phase;
+                // A distinct loopback URL for each renderer; the existing fixture's
+                // fallback page provides a deterministic title without needing form data.
+                var address=fixture.Origin+"/password-policy?"+phase;
+                const string expectedTitle="Fullscreen fixture next tab";
+                TabPageState? latest=null;
                 var completion=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 void Observe(TabPageState state)
                 {
-                    if (state.Url!=address || state.IsLoading) return;
-                    if (state.Error is not null) completion.TrySetException(new InvalidOperationException("Disposable loopback navigation failed."));
-                    else if(state.Title=="Find fixture ready") completion.TrySetResult();
+                    if (state.Url!=address) return;
+                    latest=state;
+                    if (state.IsLoading) return;
+                    if (state.Error is not null)
+                        completion.TrySetException(new InvalidOperationException("Password policy loopback navigation failed: " + phase));
+                    else if(state.Title==expectedTitle) completion.TrySetResult();
                 }
                 surface.PageChanged+=Observe;
                 try
                 {
                     typeof(MainWindow).GetMethod("OpenExternalAddress",instance)!.Invoke(window,[address]);
-                    await completion.Task.WaitAsync(TimeSpan.FromSeconds(25));
+                    try { await completion.Task.WaitAsync(TimeSpan.FromSeconds(25)); }
+                    catch (TimeoutException ex)
+                    {
+                        throw new InvalidOperationException(
+                            $"Password policy navigation timed out at {phase}. " +
+                            $"Saw URL: {latest is not null}; loading: {latest?.IsLoading}; " +
+                            $"title observed: {!string.IsNullOrEmpty(latest?.Title)}; expected title: {latest?.Title==expectedTitle}.",ex);
+                    }
                     return ((Grid)surface.Content).Children.OfType<WebView2>()
                         .Single(view=>view.CoreWebView2?.Source==address).CoreWebView2.Profile;
                 }
