@@ -80,6 +80,10 @@ internal sealed class PinnedSingBoxChild : IAsyncDisposable
         }
     }
 
+    // Denied-frontend quarantine: stop the Job without disposing the process
+    // identity/leases still owned by the retained frontend scope.
+    internal void StopJob()=>_job?.Dispose();
+
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed,1)!=0) return;

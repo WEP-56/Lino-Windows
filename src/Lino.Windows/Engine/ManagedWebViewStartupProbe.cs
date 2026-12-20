@@ -35,6 +35,7 @@ internal sealed class ManagedWebViewStartupProbe : IDisposable
     }
 
     internal bool Allows(int pid)=>grant.Allows(pid);
+    internal bool CanNavigate()=>grant.CanNavigate();
     internal bool BrowserStillAnchored()=>grant.BrowserStillAnchored();
     internal void Revoke()=>grant.Revoke();
 

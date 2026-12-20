@@ -3,8 +3,6 @@ using System.IO;
 using System.Net.Sockets;
 using System.Windows;
 using Lino.Windows.Engine;
-using Lino.Windows.Privacy;
-using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.Wpf;
 
 namespace Lino.Engine.WindowsSmoke;
@@ -13,47 +11,45 @@ namespace Lino.Engine.WindowsSmoke;
 // child is configured to the owned marker server, not to the Internet.
 internal static class WebViewPinnedUtilitySmoke
 {
-    internal static async Task RunAsync(Process child,int backendPort,TcpListener upstream,
-        string profileRoot,CancellationToken parent)
+    internal static async Task RunAsync(string archivePath,Lino.Core.Privacy.SavedProxyProfile profile,
+        TcpListener upstream,CancellationToken parent)
     {
         using var budget=CancellationTokenSource.CreateLinkedTokenSource(parent);
         budget.CancelAfter(TimeSpan.FromSeconds(30));
         var token=budget.Token;
         using var stopServer=CancellationTokenSource.CreateLinkedTokenSource(token);
-        string folder=Path.Combine(profileRoot,Guid.NewGuid().ToString("N"));
+        string folder=ManagedTemporaryProxySession.FreshTemporaryFolder();
         string marker=Guid.NewGuid().ToString("N");
         string path="/pinned-utility-"+marker;
         string authority="http://"+WebViewFrontendGateSmoke.HostName;
         var window=new Window {Width=360,Height=240,ShowInTaskbar=false,ShowActivated=false};
+        var anchor=new WebView2 {Width=1,Height=1,HorizontalAlignment=HorizontalAlignment.Left,
+            VerticalAlignment=VerticalAlignment.Top,IsHitTestVisible=false};
         var view=new WebView2();
+        var host=new System.Windows.Controls.Grid();
+        host.Children.Add(anchor);
+        host.Children.Add(view);
+        window.Content=host;
         var foreignSeen=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         object gate=new();
         Process? foreign=null;
-        ManagedWebViewStartupProbe? startup=null;
-        CoreWebView2? core=null;
+        ManagedTemporaryProxySession? session=null;
         int upstreamCount=0, housekeeping=0, markerWindow=0, markerCount=0;
         var responseSent=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        var relay=new OwnedLoopbackRelay(child,backendPort,pid=>{
-            lock(gate) return startup?.Allows(pid)==true;
-        }, async (pid,recheck,inspection)=>{
-            await window.Dispatcher.InvokeAsync(()=>{
-                lock(gate)
-                {
-                    if(inspection.IsCancellationRequested || startup?.BrowserStillAnchored()!=true) return;
-                    if(foreign is not null && !foreign.HasExited && foreign.Id==pid)
-                    {
-                        bool Absent()=>!core!.Environment.GetProcessInfos().Any(p=>p.ProcessId==pid);
-                        if(Absent() && recheck()==pid && Absent() && !foreign.HasExited)
-                            foreignSeen.TrySetResult();
-                        return;
-                    }
-                    startup.ObserveDeniedPeer(pid,recheck,inspection);
-                }
-            },System.Windows.Threading.DispatcherPriority.Normal,inspection).Task.ConfigureAwait(false);
-        });
-        var lifetime=new ManagedWebViewRetirement(window.Dispatcher,relay);
-        lifetime.OwnController(view);
+        void ObserveForeign(int pid,Func<int?> recheck,CancellationToken inspection)
+        {
+            lock(gate)
+            {
+                if(inspection.IsCancellationRequested || foreign is null || foreign.HasExited || foreign.Id!=pid)
+                    return;
+                var env=anchor.CoreWebView2!.Environment;
+                bool Absent()=>!env.GetProcessInfos().Any(p=>p.ProcessId==pid);
+                if(Absent() && recheck()==pid && Absent() && !foreign.HasExited)
+                    foreignSeen.TrySetResult();
+            }
+        }
+
         var server=ServeMarkerAsync(upstream,path,marker,
             ()=>{
                 Interlocked.Increment(ref upstreamCount);
@@ -67,29 +63,15 @@ internal static class WebViewPinnedUtilitySmoke
         Exception? firstFailure=null;
         try
         {
-            WebViewIsolation.RequireCompatibleConfiguration(fixedProxy:true);
-            var options=new CoreWebView2EnvironmentOptions {ExclusiveUserDataFolderAccess=true,
-                AdditionalBrowserArguments=$"--proxy-server=http://127.0.0.1:{relay.Port}"};
-            var env=await lifetime.BeginNative<CoreWebView2Environment>(
-                ()=>CoreWebView2Environment.CreateAsync(null,folder,options)).WaitAsync(token);
-            RequireFolder(env,folder);
-            var controller=env.CreateCoreWebView2ControllerOptions();
-            controller.IsInPrivateModeEnabled=true;
-            window.Content=view;
             window.Show();
-            await lifetime.BeginNative(()=>view.EnsureCoreWebView2Async(env,controller)).WaitAsync(token);
-            core=view.CoreWebView2 ?? throw new InvalidOperationException("Missing isolated frontend controller.");
-            lifetime.WatchExactBrowser(core,folder,core.BrowserProcessId);
-            RequireFolder(core.Environment,folder);
-            if(!core.Profile.IsInPrivateModeEnabled) throw new InvalidOperationException("Expected isolated InPrivate fixture.");
-            lock(gate) startup=new ManagedWebViewStartupProbe(view,folder,core.BrowserProcessId,lifetime.StopAdmission);
-            await startup.RunAndArmAsync(token,AssertNoUpstream);
+            session=await ManagedTemporaryProxySession.StartAsync(anchor,folder,archivePath,profile,token,
+                AssertNoUpstream,ObserveForeign);
 
             // A real unrelated process is denied even while the exact Utility is armed.
             Process probe;
             lock(gate)
             {
-                probe=StartForeign(relay.Port);
+                probe=StartForeign(session.HeldPortForFixture);
                 foreign=probe;
             }
             using(probe)
@@ -117,6 +99,7 @@ internal static class WebViewPinnedUtilitySmoke
 
             AssertNoUpstream();
             Volatile.Write(ref markerWindow,1);
+            var core=await session.AttachAsync(view,token);
             var markerNavigation=WebViewFrontendGateSmoke.NavigateAsync(core,authority+path,marker,token);
             if(await Task.WhenAny(markerNavigation,server)==server) await server;
             if(!await markerNavigation)
@@ -124,9 +107,9 @@ internal static class WebViewPinnedUtilitySmoke
             await responseSent.Task.WaitAsync(token);
             if(Volatile.Read(ref markerCount)!=1)
                 throw new InvalidOperationException("The exact armed Utility did not receive exactly one owned marker.");
-            startup.Revoke();
-            if(!lifetime.IsStopping) throw new InvalidOperationException("Revocation did not stop native admission.");
-            RequireHeldFront(relay.Port);
+            session.StopAdmission();
+            if(session.CanNavigate()) throw new InvalidOperationException("Revocation did not stop native admission.");
+            RequireHeldFront(session.HeldPortForFixture);
             Volatile.Write(ref markerWindow,0);
             expiredBaseline=Volatile.Read(ref upstreamCount);
             if(await WebViewFrontendGateSmoke.NavigateAsync(core,authority+"/expired-"+Guid.NewGuid().ToString("N"),"expired",token) ||
@@ -136,11 +119,9 @@ internal static class WebViewPinnedUtilitySmoke
         catch(Exception ex) {firstFailure=ex;throw;}
         finally
         {
-            lifetime.StopAdmission();
             try
             {
-                if(!await lifetime.RetireAsync())
-                    throw new InvalidOperationException("Browser retirement was not proven; relay front quarantined.");
+                if(session is not null) await session.DisposeAsync();
             }
             catch(Exception) when(firstFailure is not null)
             {
@@ -149,7 +130,7 @@ internal static class WebViewPinnedUtilitySmoke
             finally
             {
                 stopServer.Cancel();
-                try {startup?.Dispose();} finally {window.Close();}
+                window.Close();
                 try {await WebViewFrontendGateSmoke.DrainServerAsync(server,stopServer.Token);}
                 catch(Exception) when(firstFailure is not null)
                 {Console.Error.WriteLine("The marker server also failed; see the original test error.");}
@@ -238,10 +219,4 @@ internal static class WebViewPinnedUtilitySmoke
         return Process.Start(info) ?? throw new InvalidOperationException("Could not start the foreign fixture.");
     }
 
-    private static void RequireFolder(CoreWebView2Environment environment,string folder)
-    {
-        if(!string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(environment.UserDataFolder)),
-            Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder)),StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("The WebView2 runtime selected a different profile.");
-    }
 }

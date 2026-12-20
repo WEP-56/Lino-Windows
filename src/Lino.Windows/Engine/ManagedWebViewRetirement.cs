@@ -51,6 +51,20 @@ internal sealed class ManagedWebViewRetirement
         }
     }
 
+    internal bool ReleaseController(WebView2 controller)
+    {
+        dispatcher.VerifyAccess();
+        if(!controllers.Remove(controller)) return false;
+        try {controller.Dispose();}
+        catch
+        {
+            controllers.Add(controller);
+            StopAdmission();
+            throw;
+        }
+        return true;
+    }
+
     // The factory must return the raw CreateAsync/EnsureCoreWebView2Async task,
     // not a canceled WaitAsync wrapper. Admission is checked before invoking it.
     internal Task<T> BeginNative<T>(Func<Task<T>> begin)=> (Task<T>)BeginRaw(()=>begin());
@@ -150,6 +164,7 @@ internal sealed class ManagedWebViewRetirement
             if(!certain)
             {
                 Quarantine.Add(this);
+                child?.StopJob(); // No backend survives uncertain browser shutdown.
                 try {DisposeControllers();}
                 catch(Exception) { } // The strong quarantine remains.
             }

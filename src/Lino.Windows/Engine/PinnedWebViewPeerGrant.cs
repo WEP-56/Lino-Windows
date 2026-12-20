@@ -88,10 +88,24 @@ internal sealed class PinnedWebViewPeerGrant : IDisposable
     // Relay worker: no WebView2/dispatcher calls and no PID-based reopen.
     internal bool Allows(int pid)
     {
-        lock(gate)
-            return armed && !revoked && pid==utilityId &&
-                utility is not null && !utility.HasExited && !browser.HasExited;
+        lock(gate) return pid==utilityId && IsLiveGrant();
     }
+
+    internal bool CanNavigate()
+    {
+        dispatcher.VerifyAccess();
+        bool eligible;
+        try
+        {
+            lock(gate)
+                eligible=IsLiveGrant() && BrowserStillAnchored() && ContainsUtility(utilityId);
+        }
+        catch(Exception) {eligible=false;}
+        if(!eligible) Revoke();
+        return eligible;
+    }
+
+    private bool IsLiveGrant()=>armed && !revoked && utility is not null && !utility.HasExited && !browser.HasExited;
 
     internal void Revoke()
     {
