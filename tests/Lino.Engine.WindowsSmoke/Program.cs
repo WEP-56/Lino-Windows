@@ -69,16 +69,24 @@ static class Program
     }
 
     private static async Task CheckMediaPermissions(TabSurface surface,CoreWebView2Profile profileA,
-        CoreWebView2Profile profileB,string origin)
+        CoreWebView2Profile profileB)
     {
-        const string otherOrigin="https://other-permission-fixture.invalid"; // Stored only; never navigated.
+        // These secure origins are stored only; neither is navigated.
+        const string origin="https://permission-fixture.invalid";
+        const string otherOrigin="https://other-permission-fixture.invalid";
         await profileA.SetPermissionStateAsync(CoreWebView2PermissionKind.Camera,origin,CoreWebView2PermissionState.Deny);
         await profileA.SetPermissionStateAsync(CoreWebView2PermissionKind.Microphone,origin,CoreWebView2PermissionState.Deny);
         await profileA.SetPermissionStateAsync(CoreWebView2PermissionKind.Camera,otherOrigin,CoreWebView2PermissionState.Deny);
         await profileA.SetPermissionStateAsync(CoreWebView2PermissionKind.Geolocation,origin,CoreWebView2PermissionState.Deny);
         await profileB.SetPermissionStateAsync(CoreWebView2PermissionKind.Camera,origin,CoreWebView2PermissionState.Deny);
         var rows=await surface.ReadSpaceMediaPermissionsAsync("space-A");
-        var camera=rows.Single(p=>p.Origin==origin && p.Kind==CoreWebView2PermissionKind.Camera);
+        var matches=rows.Where(p=>p.Kind==CoreWebView2PermissionKind.Camera &&
+            Uri.TryCreate(p.Origin,UriKind.Absolute,out var returned) &&
+            returned.GetLeftPart(UriPartial.Authority)==origin).ToArray();
+        if (matches.Length!=1)
+            throw new Exception($"Expected exactly one synthetic camera permission; got {matches.Length}. Rows: " +
+                string.Join(", ",rows.Select(r=>$"{r.Kind}:{r.State}:{r.Origin}")));
+        var camera=matches[0];
         if (rows.Count!=3 || camera.State!=CoreWebView2PermissionState.Deny ||
             await surface.ResetSpaceMediaPermissionAsync("space-A",camera with { State=CoreWebView2PermissionState.Allow }) ||
             !await surface.ResetSpaceMediaPermissionAsync("space-A",camera) ||
@@ -214,7 +222,7 @@ static class Program
             await s.ShowAsync("space-B","b",f.Url+"probe");
             await Wait("second temporary profile loaded",()=>At("b","empty:none"));
             var permissionViewerB=Guest(s,except:permissionViewerA);
-            await CheckMediaPermissions(s,permissionViewerA.CoreWebView2.Profile,permissionViewerB.CoreWebView2.Profile,new Uri(f.Url).GetLeftPart(UriPartial.Authority));
+            await CheckMediaPermissions(s,permissionViewerA.CoreWebView2.Profile,permissionViewerB.CoreWebView2.Profile);
             await CheckCookieDomainClear(s,permissionViewerA.CoreWebView2.Profile,permissionViewerB.CoreWebView2.Profile);
             return;
         }
@@ -441,8 +449,13 @@ static class Program
 
             if (!surface.IsGuestShortcutSource(active)||!surface.IsGuestShortcutSource(inactive)||surface.IsGuestShortcutSource(root))
                 throw new Exception("Host/guest source classification is wrong.");
-            Raise(active,Key.F6,Keyboard.PreviewKeyDownEvent);
-            if (hostCalls!=0 || calls.Count!=1 || calls[0]!=("b",Key.F6))
+            // Manually raised WPF preview events do not generate the bubbling event.
+            var guest = Raise(active,Key.F6,Keyboard.PreviewKeyDownEvent);
+            if (guest.Handled || hostCalls!=0 || calls.Count!=0)
+                throw new Exception("The host claimed a command coming from the active guest.");
+            guest.RoutedEvent=Keyboard.KeyDownEvent;
+            active.RaiseEvent(guest);
+            if (!guest.Handled || hostCalls!=0 || calls.Count!=1 || calls[0]!=("b",Key.F6))
                 throw new Exception("The guest tunneling/bubbling pair didn't claim the command only once for its own tab.");
             if (!Raise(root,Key.F6,Keyboard.PreviewKeyDownEvent).Handled || hostCalls!=1 || calls.Count!=1)
                 throw new Exception("A host keyboard event was rerouted into web content.");

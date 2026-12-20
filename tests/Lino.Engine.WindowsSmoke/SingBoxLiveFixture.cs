@@ -119,7 +119,22 @@ internal static class SingBoxLiveFixture
             }
             Console.WriteLine("PASS pinned fixture process and listener shut down");
         }
-        finally { directory.Delete(recursive:true); }
+        finally { await DeleteFixtureAsync(directory); }
+    }
+
+    private static async Task DeleteFixtureAsync(DirectoryInfo directory)
+    {
+        // Windows may briefly retain an executable mapping after process exit.
+        // Retry only this owned temporary directory; persistent failures still fail CI.
+        for (int attempt=0;;attempt++)
+        {
+            try { directory.Delete(recursive:true); return; }
+            catch (DirectoryNotFoundException) { return; }
+            catch (Exception ex) when (attempt<19 && ex is (IOException or UnauthorizedAccessException))
+            {
+                await Task.Delay(250);
+            }
+        }
     }
 
     private static async Task Probe(TabSurface surface,string id,string address,Func<TabPageState,bool> finished)

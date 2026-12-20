@@ -71,11 +71,16 @@ internal static class Program
     {
         if (!OperatingSystem.IsWindows()) return AgentContract.Error("HOST_UNAVAILABLE","The local browser bridge requires Windows.");
         using var id = WindowsIdentity.GetCurrent();
-        using var pipe = new NamedPipeClientStream(".", AgentContract.PipeName(id.User!), PipeDirection.InOut,
-            PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly, TokenImpersonationLevel.Identification);
+        if (id.User is not { } user) return AgentContract.Error("HOST_UNAVAILABLE", "No Windows user SID.");
+        using var pipe = new NamedPipeClientStream(".", AgentContract.PipeName(user), PipeDirection.InOut,
+            PipeOptions.Asynchronous, TokenImpersonationLevel.Identification);
         using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(4));
         try {
             await pipe.ConnectAsync(1200, cancel.Token);
+            // .NET 10 CurrentUserOnly compares the token's default Owner SID, which
+            // can be a group when elevated. Verify this handle against the actual user.
+            if (!user.Equals(pipe.GetAccessControl().GetOwner(typeof(SecurityIdentifier))))
+                throw new UnauthorizedAccessException("Unexpected local browser pipe owner.");
             await AgentContract.WriteAsync(pipe, request, AgentContract.RequestLimit, cancel.Token);
             return await AgentContract.ReadAsync(pipe, AgentContract.ReplyLimit, cancel.Token);
         } catch (Exception e) when (e is IOException or TimeoutException or OperationCanceledException or UnauthorizedAccessException or InvalidDataException or JsonException) {

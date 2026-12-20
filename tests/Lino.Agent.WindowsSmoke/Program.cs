@@ -30,7 +30,7 @@ internal static class Program
             try {
                 using var identity = WindowsIdentity.GetCurrent();
                 using (var pipe = new NamedPipeClientStream(".", AgentContract.PipeName(identity.User!), PipeDirection.InOut,
-                    PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly, TokenImpersonationLevel.Identification)) {
+                    PipeOptions.Asynchronous, TokenImpersonationLevel.Identification)) {
                     using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(4));
                     await pipe.ConnectAsync(timeout.Token);
                     var acl = pipe.GetAccessControl();

@@ -48,13 +48,26 @@ static partial class Program
         var hostField=typeof(MainWindow).GetField("agentHost",FixtureStatic)!;
         var lastRequest=typeof(MainWindow).GetField("agentFocusFinishedAt",FixtureStatic)!;
         TabPageState? loaded=null;
-        surface.PageChanged+=p=>loaded=p;
+        surface.PageChanged+=p=>
+        {
+            if (p.Url.StartsWith(server.Origin+"/",StringComparison.Ordinal)) loaded=p;
+        };
         Check(hostField.GetValue(null) is not null,"a synthetic browser owns the local pipe");
         window.Activate();
         var open=typeof(MainWindow).GetMethod("OpenExternalAddress",FixtureInstance)!;
         open.Invoke(window,[server.Origin+"/find-in-page"]);
-        await Until(()=>window.IsActive&&loaded is { IsLoading:false, Error:null, Title:"Find fixture ready" },
-            "synthetic page is loaded in the foreground");
+        try
+        {
+            await Until(()=>loaded is { IsLoading:false, Error:null, Title:"Find fixture ready" },
+                "synthetic page loaded", attempts:450);
+        }
+        catch (InvalidOperationException ex)
+        {
+            throw new InvalidOperationException(
+                $"Synthetic page did not load. Title={loaded?.Title}; Loading={loaded?.IsLoading}; Error={loaded?.Error}", ex);
+        }
+        window.Activate();
+        await Until(()=>window.IsActive,"synthetic browser owns foreground");
         string space=loaded!.SpaceId, tab=loaded.TabId;
         Console.WriteLine("Leave the fixture in the foreground; it only addresses its own native confirmation dialog.");
 
@@ -149,10 +162,14 @@ static partial class Program
 
     static async Task<JsonObject> RequestFixtureAgent(JsonObject request)
     {
+        using var identity=WindowsIdentity.GetCurrent();
+        var user=identity.User ?? throw new InvalidOperationException("No Windows user SID.");
         using var pipe=new NamedPipeClientStream(".",FixturePipeName(),PipeDirection.InOut,
-            PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly,TokenImpersonationLevel.Identification);
+            PipeOptions.Asynchronous,TokenImpersonationLevel.Identification);
         using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(5));
         await pipe.ConnectAsync(timeout.Token);
+        if (!user.Equals(pipe.GetAccessControl().GetOwner(typeof(SecurityIdentifier))))
+            throw new UnauthorizedAccessException("Unexpected synthetic Agent pipe owner.");
         byte[] body=Encoding.UTF8.GetBytes(request.ToJsonString());
         await pipe.WriteAsync(BitConverter.GetBytes(body.Length),timeout.Token);
         await pipe.WriteAsync(body,timeout.Token);

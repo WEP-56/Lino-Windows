@@ -601,9 +601,9 @@ static partial class Program
         { RoutedEvent = Keyboard.PreviewKeyDownEvent });
     }
 
-    static async Task Until(Func<bool> done, string label)
+    static async Task Until(Func<bool> done, string label, int attempts = 75)
     {
-        for (int i = 0; i < 75 && !done(); i++) await Task.Delay(40);
+        for (int i = 0; i < attempts && !done(); i++) await Task.Delay(40);
         Check(done(), label);
         // Allow DWM and client layout to settle following a synchronous state transition.
         await Task.Delay(160);
