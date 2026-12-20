@@ -98,19 +98,38 @@ internal static partial class ManagedConfigRouteSmoke
         Console.WriteLine("PASS HTTP two-hop chain carried the exact marker; first-hop rejection returned no marker and never touched hop two");
     }
 
-    internal static async Task RunWebViewFrontendAsync(string verifiedExe,string profileRoot)
+    internal static async Task RunWebViewFrontendAsync(string archivePath,string profileRoot)
     {
+        using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(55));
+        var token=deadline.Token;
         using var upstream=new TcpListener(IPAddress.Loopback,0) { ExclusiveAddressUse=true };
         upstream.Start();
         int upstreamPort=((IPEndPoint)upstream.LocalEndpoint).Port;
         int ingressPort;
         using(var ingress=ReservePort()) ingressPort=((IPEndPoint)ingress.LocalEndPoint!).Port;
-        byte[] config=ManagedSingBoxConfig.Build(
-            new SavedProxyProfile(Guid.NewGuid(),"Owned WebView frontend upstream",$"http://127.0.0.1:{upstreamPort}"),ingressPort);
-        await WithPinnedAsync(verifiedExe,config,ingressPort,async (child,_,token)=>
+        var profile=new SavedProxyProfile(Guid.NewGuid(),"Owned WebView frontend upstream",$"http://127.0.0.1:{upstreamPort}");
+        await using var child=await PinnedSingBoxChild.StartAsync(archivePath,profile,ingressPort,token);
+
+        // Do not initialize a browser against an unowned or not-yet-ready port.
+        // Only startup connection refusal retries; any ownership failure aborts.
+        for(;;)
         {
-            await WebViewPinnedUtilitySmoke.RunAsync(child,ingressPort,upstream,profileRoot,token);
-        },TimeSpan.FromSeconds(55));
+            token.ThrowIfCancellationRequested();
+            try
+            {
+                using var ready=await OwnedLoopbackConnection.ConnectAsync(child.Process,ingressPort,token);
+                ready.LingerState=new LingerOption(true,0);
+                break;
+            }
+            catch(SocketException error) when (error.SocketErrorCode==SocketError.ConnectionRefused)
+            {
+                await Task.Delay(40,token);
+            }
+        }
+
+        // This owns deny and WebView retirement. Release the Job and verified
+        // file leases only after the same-listener check has fully unwound.
+        await WebViewPinnedUtilitySmoke.RunAsync(child.Process,ingressPort,upstream,profileRoot,token);
     }
 
     private static async Task WithPinnedAsync(string verifiedExe,byte[] config,int ingressPort,

@@ -150,7 +150,7 @@ internal static class SingBoxLiveFixture
             await ManagedConfigRouteSmoke.RunAsync(exe);
             await ManagedConfigRouteSmoke.RunTwoHopAsync(exe);
             await ManagedConfigRouteSmoke.RunSocks5Async(exe);
-            await ManagedConfigRouteSmoke.RunWebViewFrontendAsync(exe,surface.ProfileRoot);
+            await ManagedConfigRouteSmoke.RunWebViewFrontendAsync(archivePath,surface.ProfileRoot);
             await ManagedConfigRouteSmoke.RunPinnedLaunchAsync(archivePath);
         }
         finally { await DeleteFixtureAsync(directory); }
