@@ -73,6 +73,16 @@ internal static partial class CanonicalManagedProfileSmoke
                     MainWindow.L("Reserve a saved two-hop proxy (experimental)","预留已保存的双跳代理（实验性）")));
                 var choice=submenu.Items.OfType<MenuItem>().Single(item=>Equals(item.Header,chain.Name));
                 nint hwnd=new WindowInteropHelper(window).Handle;
+                var before=ReadState();
+                Console.WriteLine($"Reserve menu before click: {before}");
+                if(!before.WindowVisible || before.LiveMarker || before.DurableMarker || before.ExitPending)
+                    throw new InvalidOperationException($"Reserve menu did not begin in a clean held-intent state: {before}.");
+                if (before.EntryPending) await DrainProvenPreClickEmptyEntryAsync(first,token);
+                var readyState=ReadState();
+                Console.WriteLine($"Reserve menu immediately before click: {readyState}");
+                if(!readyState.WindowVisible || readyState.LiveMarker || readyState.DurableMarker ||
+                    readyState.EntryPending || readyState.ExitPending)
+                    throw new InvalidOperationException($"Reserve menu had unexpected state before any confirmation: {readyState}.");
                 var invoke=window.Dispatcher.InvokeAsync(()=>choice.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent)));
                 try
                 {
@@ -95,10 +105,12 @@ internal static partial class CanonicalManagedProfileSmoke
                     if(invoke.Status==DispatcherOperationStatus.Pending) invoke.Abort();
                 }
                 await invoke.Task.WaitAsync(token);
-                if(!window.IsVisible || profile.IsManagedSpaceReserved(id) ||
-                    ManagedSpaceIntent.ReservesOrdinaryRenderer(profile.Store.LoadSession().Spaces.Single().Preferences) ||
-                    first.Pending() || second.Pending())
-                    throw new InvalidOperationException("No changed the durable reservation, closed the browser, or caused proxy traffic.");
+                var after=ReadState();
+                Console.WriteLine($"Reserve menu after No: {after}");
+                if(!after.WindowVisible || after.LiveMarker || after.DurableMarker)
+                    throw new InvalidOperationException($"No changed live or durable intent, or closed the window: {after}.");
+                if(after.EntryPending || after.ExitPending)
+                    throw new InvalidOperationException($"Unexpected proxy connection pending after No, with both listeners clear before click: {after}.");
                 Console.WriteLine("PASS real named two-hop reserve menu shows ordered hops, defaults No, and declining writes no marker");
             }
             finally { if(popup is not null) popup.IsOpen=false; }
@@ -107,6 +119,29 @@ internal static partial class CanonicalManagedProfileSmoke
         {
             try { window.Close(); }
             finally { Application.Current.Resources.MergedDictionaries.Remove(chrome); }
+        }
+
+        ReserveMenuState ReadState()=>new(window.IsVisible,profile.IsManagedSpaceReserved(id),
+            ManagedSpaceIntent.ReservesOrdinaryRenderer(profile.Store.LoadSession().Spaces.Single().Preferences),
+            first.Pending(),second.Pending());
+
+        static async Task DrainProvenPreClickEmptyEntryAsync(TcpListener entry,CancellationToken caller)
+        {
+            using var budget=CancellationTokenSource.CreateLinkedTokenSource(caller);
+            budget.CancelAfter(TimeSpan.FromSeconds(2));
+            for(int count=0; entry.Pending(); count++)
+            {
+                if(count>=8) throw new InvalidOperationException("Too many connections queued on the ordinary entry before the menu click.");
+                using var peer=await entry.AcceptTcpClientAsync(budget.Token);
+                try
+                {
+                    if(await peer.GetStream().ReadAsync(new byte[1].AsMemory(),budget.Token)!=0)
+                        throw new InvalidOperationException("The ordinary entry received nonempty traffic before the menu click.");
+                }
+                catch(OperationCanceledException ex) when(!caller.IsCancellationRequested)
+                {throw new InvalidOperationException("Could not prove pre-click queued entry connection closed with zero bytes.",ex);}
+                Console.WriteLine("Reserve menu pre-click baseline: ordinary entry peer closed with verified zero bytes.");
+            }
         }
 
         static async Task UntilAsync(Func<bool> ready,CancellationToken caller)
@@ -123,6 +158,8 @@ internal static partial class CanonicalManagedProfileSmoke
                 foreach(var child in VisualTree(VisualTreeHelper.GetChild(rootNode,i))) yield return child;
         }
     }
+
+    private sealed record ReserveMenuState(bool WindowVisible,bool LiveMarker,bool DurableMarker,bool EntryPending,bool ExitPending);
 
     private static nint OwnReserveDialog(nint owner)
     {

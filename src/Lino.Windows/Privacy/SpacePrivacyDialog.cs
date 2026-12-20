@@ -68,7 +68,7 @@ internal static class SpacePrivacyDialog
         AutomationProperties.SetName(language,L("Website language","网站语言"));
         body.Children.Add(language);
         bool allowsTimeDisplay = !ManagedSpaceIntent.ReservesOrdinaryRenderer(prefs);
-        var timeOptions = new[] { (Tag: "", Label: L("Follow system","跟随系统")) }.Concat(BrowserTimeDisplay.Choices).ToArray();
+        var timeOptions = new[] { (Tag: "", Label: L("Follow system","跟随系统")) }.Concat(BrowserTimeDisplay.Choices.Select(option=>(Tag:option.Tag,Label:L(option.Label,option.ChineseLabel)))).ToArray();
         var savedTimeDisplay = prefs.GetValueOrDefault(BrowserTimeDisplay.Preference);
         var timeLabel = L("Website time display","网页时间显示");
         var timeDisplay = new ComboBox { ItemsSource=timeOptions.Select(option=>option.Label).ToArray(),

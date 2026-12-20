@@ -1,7 +1,8 @@
 <!doctype html>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; media-src 'self'; script-src 'unsafe-inline'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; media-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
 <title>Lino synthetic native PiP fixture</title>
+<style>body { margin: 0; } video { display: block; width: 320px; height: 180px; } </style>
 <video id="clip" src="pip-probe.webm" autoplay muted loop playsinline width="320"></video>
 <button id="probe" type="button">Open native Picture in Picture</button>
 <script>

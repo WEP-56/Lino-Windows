@@ -16,8 +16,10 @@ internal static class Program
     private const string Page = $"https://{Host}/probe.html";
 
     [STAThread]
-    private static int Main()
+    private static int Main(string[] args)
     {
+        if (args is not ([] or ["--video-context-menu"])) return 2;
+        bool contextMenu = args is ["--video-context-menu"];
         if (Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT") != "github-hosted" ||
             Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true" || !Environment.UserInteractive)
             return Unsupported("requires the dedicated disposable hosted Windows desktop");
@@ -32,7 +34,7 @@ internal static class Program
         window.Loaded += async (_, _) =>
         {
             int code = 1;
-            try { await Check(window, view, temp.FullName).WaitAsync(TimeSpan.FromSeconds(52)); code = 0; }
+            try { await Check(window, view, temp.FullName, contextMenu).WaitAsync(TimeSpan.FromSeconds(52)); code = 0; }
             catch (FixtureUnsupported error) { code = Unsupported(error.Message); }
             catch (Exception error) { Console.Error.WriteLine(error); }
             finally { view.Dispose(); window.Close(); app.Shutdown(code); }
@@ -46,7 +48,7 @@ internal static class Program
         }
     }
 
-    private static async Task Check(Window owner, WebView2 view, string temp)
+    private static async Task Check(Window owner, WebView2 view, string temp, bool contextMenu)
     {
         var site = Directory.CreateDirectory(Path.Combine(temp, "site"));
         Extract("PipPage", Path.Combine(site.FullName, "probe.html"));
@@ -78,6 +80,7 @@ internal static class Program
                 case "clicked": clicked.TrySetResult(true); break;
             }
         };
+        var menu = contextMenu ? VideoContextMenuProbe.Observe(core, Page, $"https://{Host}/pip-probe.webm") : null;
         core.Navigate(Page);
         if (!await loaded.Task.WaitAsync(TimeSpan.FromSeconds(15))) throw new InvalidOperationException("Synthetic video page did not load.");
         var hwnd = new WindowInteropHelper(owner).Handle;
@@ -88,6 +91,11 @@ internal static class Program
         if (!await Observe(focused.Task, 6) || !OwnedDesktop.IsForeground(hwnd))
             throw new FixtureUnsupported("could not focus the button in the exact owned foreground window");
         Console.WriteLine("PiP phase: owned test button focused");
+        if (menu is not null)
+        {
+            await VideoContextMenuProbe.Check(view, hwnd, menu);
+            return;
+        }
         if (!await Observe(clean.Task, 11))
             throw new FixtureUnsupported("fixture activation did not naturally expire before input");
         if (!OwnedDesktop.IsForeground(hwnd) || core.Source != Page)

@@ -20,10 +20,26 @@ internal static partial class Program
         var b = new SpaceState { Name = "Synthetic New York", Preferences = new() { [BrowserTimeDisplay.Preference] = NewYork } };
         var normal = new SpaceState { Name = "Synthetic default" };
         var invalid = new SpaceState { Name = "Synthetic invalid", Preferences = new() { [BrowserTimeDisplay.Preference] = InvalidZone } };
+        Sample[] otherExpected =
+        [
+            new("Asia/Shanghai", -480, -480),
+            new("Asia/Singapore", -480, -480),
+            new("UTC", 0, 0),
+            new("Europe/London", 0, -60),
+            new("America/Los_Angeles", 480, 420)
+        ];
+        var otherSpaces = otherExpected.Select(expect => new SpaceState
+        {
+            Name = "Synthetic " + expect.Zone,
+            Preferences = new() { [BrowserTimeDisplay.Preference] = expect.Zone }
+        }).ToArray();
+        Require(BrowserTimeDisplay.Choices.Select(option => option.Tag).ToHashSet(StringComparer.Ordinal)
+            .SetEquals(otherExpected.Select(expect => expect.Zone).Concat([Tokyo, NewYork])),
+            "Every offered product zone must have explicit expected offsets in the native fixture.");
         using (var write = new BrowserStore(db))
         {
             var seed = write.LoadSession();
-            seed.Spaces = [a, b, normal, invalid];
+            seed.Spaces = [a, b, normal, invalid, ..otherSpaces];
             seed.SelectedSpaceId = a.Id;
             write.SaveSession(seed);
         }
@@ -56,6 +72,13 @@ internal static partial class Program
             var tokyo = await OpenAsync(a);
             Require(tokyo == new Sample(Tokyo, -540, -540), "Production Tokyo Space first-script values differed.");
             Require(await OpenAsync(b) == new Sample(NewYork, 300, 240), "Production New York Space first-script values differed.");
+            foreach (var (space, expected) in otherSpaces.Zip(otherExpected))
+            {
+                Require(prefs[space.Id.ToString()].GetValueOrDefault(BrowserTimeDisplay.Preference) == expected.Zone,
+                    "Synthetic time-display preference did not survive reopen.");
+                Require(await OpenAsync(space) == expected, $"Production first-script winter/summer values differed for {expected.Zone}.");
+                Console.WriteLine($"PASS ordinary first-script winter/summer offsets: {expected.Zone}.");
+            }
             Require(await surface.ShowAsync(invalid.Id.ToString(), invalidTab, Url(blocked)).WaitAsync(token) &&
                 invalidError?.Contains("selected website time zone", StringComparison.Ordinal) == true,
                 "Production did not report invalid startup time display before navigation.");

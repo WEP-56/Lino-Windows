@@ -36,7 +36,7 @@ internal static partial class Program
         window.Content = panel;
         window.Loaded += async (_, _) =>
         {
-            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(70));
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(110));
             int result = 1;
             try
             {
