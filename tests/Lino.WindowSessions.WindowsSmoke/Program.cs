@@ -123,7 +123,23 @@ internal static class Program
                 Check(Cursor(x).SpaceId==aId&&Cursor(y).SpaceId==copy.Id,"duplicate Space selects only the initiating window");
                 Check(RouteNeedsRestart(x,bId) && !RouteNeedsRestart(y,copy.Id),
                     "a previously used Space stays marked while a new empty copy may change routes");
+                // Exercise the production registration from a real HWND with
+                // controlled tasks rather than racing WebView2's startup time.
+                var closedSurface=(TabSurface)x.FindName("Surface");
+                var liveSurface=(TabSurface)y.FindName("Surface");
+                var observer=typeof(TabSurface).GetProperty("NativeSpaceWorkStarted",Internal)!;
+                var hasPending=profileType.GetMethod("HasPendingNativeSpaceWork",Internal)!;
+                bool Pending(Guid id)=>(bool)hasPending.Invoke(profile,[id])!;
+                var firstWork=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var secondWork=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                ((Action<string,Task>)observer.GetValue(closedSurface)!)(copy.Id.ToString(),firstWork.Task);
+                ((Action<string,Task>)observer.GetValue(liveSurface)!)(copy.Id.ToString(),secondWork.Task);
+                Check(Pending(copy.Id)&&!Pending(tempId),"both normal HWNDs register native setup by the same Space ID");
                 a.Close();a=null;
+                secondWork.SetResult();
+                Check(Pending(copy.Id),"closing one HWND does not forget its still-pending native task");
+                firstWork.SetCanceled();
+                Check(!Pending(copy.Id),"native cancellation clears the final pending task without touching other Space state");
                 Check(y.IsVisible,"closing the first normal HWND leaves the second window alive");
                 y.Close();b=null;
                 profile.Dispose();profile=null;

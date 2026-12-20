@@ -66,6 +66,7 @@ public sealed partial class TabSurface : ContentControl, IDisposable
         ((IKeyboardInputSink)page.View).TabInto(new TraversalRequest(FocusNavigationDirection.First));
     public Func<string,Task<string?>>? CreatePopupTabAsync { get; set; }
     public Func<string,string?>? ProxyForSpace { get; set; }
+    internal Action<string,Task>? NativeSpaceWorkStarted { get; set; }
     public Func<string,string?>? LanguageForSpace { get; set; }
     public Func<string,string,string,bool>? BlockRequest { get; set; }
     public Func<string,string,string,ResourceKind,bool>? TypedBlockRequest { get; set; }
@@ -217,6 +218,7 @@ public sealed partial class TabSurface : ContentControl, IDisposable
 
     private void TrackNativeWork(string spaceId, Task task)
     {
+        NativeSpaceWorkStarted?.Invoke(spaceId,task);
         if (task.IsCompleted) return;
         if (!pendingNativeWork.TryGetValue(spaceId, out var work))
             pendingNativeWork.Add(spaceId, work = []);

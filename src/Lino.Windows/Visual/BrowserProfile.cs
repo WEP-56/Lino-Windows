@@ -12,6 +12,7 @@ internal sealed class BrowserProfile : IDisposable
     // Monotonic for this profile's lifetime, shared by all normal windows on
     // the dispatcher. Failed or closed attempts cannot make a Space unused.
     private readonly HashSet<Guid> requestedSpaceEnvironments = [];
+    private readonly Dictionary<Guid,HashSet<Task>> nativeSpaceWork = [];
     private bool disposed,stale;
     internal BrowserStore Store { get; }
     internal BrowserSettings Settings { get; }
@@ -35,6 +36,35 @@ internal sealed class BrowserProfile : IDisposable
 
     internal void MarkSpaceEnvironmentRequested(Guid spaceId) => requestedSpaceEnvironments.Add(spaceId);
     internal bool HasRequestedSpaceEnvironment(Guid spaceId) => requestedSpaceEnvironments.Contains(spaceId);
+
+    // A closing HWND is removed from the window list before all its native
+    // setup necessarily finishes. Keep the raw tasks here until they settle.
+    internal void TrackNativeSpaceWork(Guid spaceId, Task task)
+    {
+        save.Dispatcher.VerifyAccess();
+        if (task.IsCompleted) return;
+        if (!nativeSpaceWork.TryGetValue(spaceId,out var work))
+            nativeSpaceWork.Add(spaceId,work=[]);
+        if (!work.Add(task)) return;
+        _ = ForgetWhenCompleteAsync();
+
+        async Task ForgetWhenCompleteAsync()
+        {
+            try { await task; }
+            catch (Exception) { /* The caller owns the original task's error path. */ }
+            finally
+            {
+                work.Remove(task);
+                if (work.Count==0) nativeSpaceWork.Remove(spaceId);
+            }
+        }
+    }
+
+    internal bool HasPendingNativeSpaceWork(Guid spaceId)
+    {
+        save.Dispatcher.VerifyAccess();
+        return nativeSpaceWork.TryGetValue(spaceId,out var work) && work.Any(task=>!task.IsCompleted);
+    }
 
     internal void Persist()
     {

@@ -87,6 +87,11 @@ public partial class MainWindow : Window
         Surface.GeneralAutofillForSpace = raw => Guid.TryParse(raw,out var id) && session.Spaces.FirstOrDefault(s=>s.Id==id) is { } target &&
             (!bool.TryParse(target.Preferences.GetValueOrDefault("privacy.generalAutofill"),out var enabled) || enabled);
         Surface.ProxyForSpace = ResolveSpaceProxy;
+        if (!privateMode)
+            Surface.NativeSpaceWorkStarted = (raw,task) =>
+            {
+                if (Guid.TryParse(raw,out var id)) profile.TrackNativeSpaceWork(id,task);
+            };
         Surface.LanguageForSpace = raw => Guid.TryParse(raw,out var id) && session.Spaces.FirstOrDefault(s=>s.Id==id) is { } space
             ? BrowserLanguage.Resolve(space.Preferences) : null;
         Surface.TrackingLevel = raw => Guid.TryParse(raw,out var id) && session.Spaces.FirstOrDefault(s=>s.Id==id) is { } target
