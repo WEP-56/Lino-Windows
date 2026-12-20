@@ -329,6 +329,24 @@ static class Program
         if (await GetCache("a2","A-cache-after-cookie-clear")!=refreshedA)
             throw new Exception("Cookie-only clear also flushed the target HTTP cache.");
         Console.WriteLine("PASS clearing one Space cache and cookies independently");
+
+        // Restore A's cookie/DOM fixture so a storage-only clear can prove
+        // what it removes and what it leaves intact in an inactive Space.
+        s.Navigate(f.Url+"seed?A-before-storage-clear");
+        await Wait("restore A fixture",()=>At("a2","seed",f.Url+"seed?A-before-storage-clear"));
+        s.Navigate(f.Url+"probe?A-before-storage-clear");
+        await Wait("A has both storage and cookie before storage-only clear",()=>At("a2","A:present",f.Url+"probe?A-before-storage-clear"));
+        await s.ShowAsync("space-B","b",null);
+        await s.ClearSpaceDataAsync("space-A",CoreWebView2BrowsingDataKinds.AllDomStorage);
+        s.Navigate(f.Url+"probe?B-after-A-storage-clear");
+        await Wait("inactive storage clear leaves the active Space's storage and cookie",()=>At("b","A:present",f.Url+"probe?B-after-A-storage-clear"));
+        await s.ShowAsync("space-A","a2",null);
+        s.Navigate(f.Url+"probe?A-storage-only");
+        await Wait("storage-only clear removes A's localStorage but keeps its cookie",()=>At("a2","empty:present",f.Url+"probe?A-storage-only"));
+        if (await GetCache("a2","A-cache-after-storage-clear")!=refreshedA)
+            throw new Exception("Website-storage clearing also flushed A's network cache.");
+        Console.WriteLine("PASS selected Space website storage can be cleared without touching cookies, network cache, or another Space");
+
         await s.ClearSiteDataAsync();
         s.Navigate(f.Url+"probe?after-clear");
         await Wait("native per-Space site-data clearing",()=>At("a2","empty:none"));

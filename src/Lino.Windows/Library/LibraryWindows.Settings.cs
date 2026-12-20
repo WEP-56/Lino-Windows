@@ -277,6 +277,9 @@ internal static partial class LibraryWindows
                     L($"Clear cookies in {target.Name}? Sites may sign you out.",$"清除 {target.Name} 的 Cookie？该空间的网站可能会退出登录。"));
                 AddClearProfileButton(detail,w,owner,target,L("Clear cache…","清除缓存…"),CoreWebView2BrowsingDataKinds.DiskCache,
                     L($"Clear the network cache in {target.Name}?", $"清除 {target.Name} 的网络缓存？"));
+                AddClearProfileButton(detail,w,owner,target,L("Clear website storage…","清除网站存储…"),CoreWebView2BrowsingDataKinds.AllDomStorage,
+                    L($"Clear websites' local data in {target.Name}, including offline data? Cookies and the network cache are kept, but some sites may still sign you out.",
+                      $"清除 {target.Name} 中网站在本机保存的数据（包括离线数据）？Cookie 和网络缓存会保留，但部分网站仍可能退出登录。"));
                 AddClearHostCookies(detail,w,owner,target);
                 AddResetMediaPermissionButton(detail,w,owner,target);
                 view.ScrollToHome();
