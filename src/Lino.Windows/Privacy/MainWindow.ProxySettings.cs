@@ -133,7 +133,7 @@ public partial class MainWindow
 
     private bool CanReserveManagedSpace(SpaceState space)
     {
-        if (!CanChangeManagedSpaceIntent(space) || HasManagedPersistentLatch || Active is not { } tab ||
+        if (!CanChangeManagedSpaceIntent(space) || !settings.RestoreSession || HasManagedPersistentLatch || Active is not { } tab ||
             rendererSpaces.GetValueOrDefault(tab.Id)!=space.Id ||
             !Surface.HasReadyDocument(space.Id.ToString(),tab.Id.ToString(),LocalDetails(tab).Url))
             return false;

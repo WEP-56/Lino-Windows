@@ -5,6 +5,8 @@ using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Threading;
 using Lino.Core;
 using Lino.Core.Privacy;
 using Lino.Windows;
@@ -62,12 +64,16 @@ internal static class CanonicalManagedProfileSmoke
         {
             var settings=seed.LoadSettings();
             settings.OnboardingComplete=true;
+            settings.RestoreSession=true;
             settings.SavedProxies.Add(selected);
             seed.SaveSettings(settings);
             var session=seed.LoadSession();
             var space=session.Spaces.Single();
             id=space.Id;
             space.Name="Canonical held fixture Space";
+            var tab=new TabState { Url="about:blank", Title="Prior fixture tab" };
+            space.Tabs.Add(tab);
+            space.SelectedTabId=tab.Id;
             space.Preferences[SavedProxyProfiles.Preference]=selected.Id.ToString("D");
             seed.SaveSession(session);
             seed.ReserveManagedSpaceOnRestart(session,settings,id,selected);
@@ -106,6 +112,7 @@ internal static class CanonicalManagedProfileSmoke
         if (!profile.IsManagedSpaceReserved(id) || !profile.IsSpaceRendererBlocked(id) ||
             profile.HasRequestedSpaceEnvironment(id) || app.Windows.OfType<MainWindow>().Any())
             throw new InvalidOperationException("The canonical App profile did not load held state, or product startup leaked.");
+        await CheckHeldPanelAsync(app,profile,id,proxy,expectedEnabled:false);
         var (target,route)=ManagedWebViewProfileTarget.ReservePersistent(id);
         try
         {
@@ -142,6 +149,43 @@ internal static class CanonicalManagedProfileSmoke
             Console.WriteLine("PASS same-ID durable proxy edit denies canonical startup with no renderer or route traffic");
         }
         finally { target.ReleasePersistentLease(); } // No managed browser was opened.
+    }
+
+    private static async Task CheckHeldPanelAsync(App app,BrowserProfile profile,Guid id,TcpListener proxy,bool expectedEnabled)
+    {
+        var chrome=new ResourceDictionary
+        {
+            Source=new Uri("pack://application:,,,/LinoBrowser;component/Visual/Chrome.xaml")
+        };
+        app.Resources.MergedDictionaries.Add(chrome);
+        MainWindow? held=null;
+        try
+        {
+            held=new MainWindow(profile);
+            held.Show();
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            var error=(FrameworkElement)held.FindName("ErrorBox");
+            var panel=(FrameworkElement)held.FindName("HeldManagedStartPanel");
+            var recovery=(FrameworkElement)held.FindName("ManagedSpaceRecovery");
+            var choose=(Button)held.FindName("PickHeldManagedArchive");
+            var start=(Button)held.FindName("StartHeldManagedButton");
+            var ordinaryRoute=(ComboBox)held.FindName("ManagedSpaceRecoveryRoute");
+            if (!error.IsVisible || panel.IsVisible!=expectedEnabled || recovery.IsVisible!=expectedEnabled ||
+                choose.IsVisible!=expectedEnabled || start.IsVisible!=expectedEnabled ||
+                (expectedEnabled && (!choose.IsEnabled || start.IsEnabled || start.IsDefault ||
+                                    ordinaryRoute.SelectedIndex!=-1)))
+                throw new InvalidOperationException("The real held panel did not match the staged Start/recovery gate.");
+            var surface=(TabSurface)held.FindName("Surface");
+            if (surface.IsVisible || surface.HasPendingNativeWork(id.ToString()) ||
+                profile.HasRequestedSpaceEnvironment(id) || proxy.Pending())
+                throw new InvalidOperationException("Showing the held screen unexpectedly woke the native renderer or proxy.");
+            Console.WriteLine($"PASS canonical held window shows no renderer or proxy traffic; Start/recovery offered={expectedEnabled}");
+        }
+        finally
+        {
+            try { held?.Close(); }
+            finally { app.Resources.MergedDictionaries.Remove(chrome); }
+        }
     }
 
     private static string ClaimEmptyCanonicalRoot()
