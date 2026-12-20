@@ -14,7 +14,10 @@ internal static class ExclusiveWebViewUdfSmoke
     internal const string Switch="--exclusive-webview-udf";
     internal const string ChildSwitch="--exclusive-webview-udf-child";
     private const string RootPrefix="Lino-Exclusive-WebView-Udf-";
-    private const string Verified="PASS child opened its control UDF and the occupied UDF rejected its controller";
+    private const string Verified="PASS differential exclusive UDF check";
+    private const string Occupied="OCCUPIED";
+    private const string RetiredSignal="OWNER_RETIRED";
+    private const int Unexpected=unchecked((int)0x8000FFFF);
     // HRESULT_FROM_WIN32(ERROR_INVALID_STATE), documented for exclusive UDF contention.
     private const int ExclusiveControllerDenied=unchecked((int)0x8007139F);
 
@@ -32,11 +35,13 @@ internal static class ExclusiveWebViewUdfSmoke
             {
                 await owner.OpenAsync(ProfilePath(root,"owner"),expectDenied:false,token);
                 var browser=owner.BrowserPid;
-                await RunOtherProcessAsync(root,token);
-                if (owner.BrowserPid!=browser || owner.Retired)
-                    throw new InvalidOperationException("The original browser did not remain live throughout the child probe.");
+                await RunOtherProcessAsync(root,async ()=>{
+                    if (owner.BrowserPid!=browser || owner.Retired)
+                        throw new InvalidOperationException("The original browser did not remain live throughout the child probe.");
+                    await owner.DisposeAsync();
+                },token);
             }
-            success=true; // Both positive browsers have retired normally.
+            success=true; // All positive browsers have retired normally.
             Console.WriteLine(Verified);
         }
         finally
@@ -51,26 +56,41 @@ internal static class ExclusiveWebViewUdfSmoke
         }
     }
 
-    private static async Task RunOtherProcessAsync(string root,CancellationToken token)
+    private static async Task RunOtherProcessAsync(string root,Func<Task> retireOwner,CancellationToken token)
     {
         string executable=Environment.ProcessPath ?? throw new InvalidOperationException("No fixture executable.");
         var start=new ProcessStartInfo(executable) {
-            UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true
+            UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true
         };
         if (Path.GetFileNameWithoutExtension(executable).Equals("dotnet",StringComparison.OrdinalIgnoreCase))
             start.ArgumentList.Add(typeof(ExclusiveWebViewUdfSmoke).Assembly.Location);
         start.ArgumentList.Add(ChildSwitch);
         start.ArgumentList.Add(root);
         using var child=Process.Start(start) ?? throw new InvalidOperationException("Could not start the exclusive-UDF child.");
-        var output=child.StandardOutput.ReadToEndAsync(token);
+        if (child.Id==Environment.ProcessId)
+            throw new InvalidOperationException("The contender must be a different OS process.");
         var errors=child.StandardError.ReadToEndAsync(token);
         try
         {
+            // Keep the exact contender alive across normal retirement of the owner.
+            string? denial=await child.StandardOutput.ReadLineAsync(token);
+            if (denial!=$"{Occupied} {child.Id} 0x{ExclusiveControllerDenied:X8}" &&
+                denial!=$"{Occupied} {child.Id} 0x{Unexpected:X8}")
+            {
+                await child.WaitForExitAsync(token);
+                throw new InvalidOperationException($"Unexpected occupied-UDF report ({child.ExitCode}): {denial} {await errors}");
+            }
+            await retireOwner();
+            await child.StandardInput.WriteLineAsync(RetiredSignal.AsMemory(),token);
+            await child.StandardInput.FlushAsync(token);
+
+            var output=child.StandardOutput.ReadToEndAsync(token);
             await child.WaitForExitAsync(token);
             string text=await output;
             string error=await errors;
-            if (child.ExitCode!=0 || !text.Split('\n').Any(line=>line.TrimEnd('\r')==Verified))
+            if (child.ExitCode!=0 || text.Trim()!=$"{Verified} {child.Id}")
                 throw new InvalidOperationException($"Exclusive-UDF child did not prove the check ({child.ExitCode}): {error}");
+            Console.WriteLine(denial);
         }
         finally
         {
@@ -94,9 +114,18 @@ internal static class ExclusiveWebViewUdfSmoke
                 var token=deadline.Token;
                 await using (var control=new FixtureView())
                     await control.OpenAsync(ProfilePath(root,"control"),expectDenied:false,token);
+                string sameFolder=ProfilePath(root,"owner");
+                int denial;
                 await using (var competing=new FixtureView())
-                    await competing.OpenAsync(ProfilePath(root,"owner"),expectDenied:true,token);
-                Console.WriteLine(Verified);
+                    denial=await competing.OpenAsync(sameFolder,expectDenied:true,token);
+                Console.WriteLine($"{Occupied} {Environment.ProcessId} 0x{denial:X8}");
+                Console.Out.Flush();
+                using var input=new StreamReader(Console.OpenStandardInput());
+                if (await input.ReadLineAsync(token)!=RetiredSignal)
+                    throw new InvalidOperationException("The parent did not confirm normal owner retirement.");
+                await using (var retry=new FixtureView())
+                    await retry.OpenAsync(sameFolder,expectDenied:false,token);
+                Console.WriteLine($"{Verified} {Environment.ProcessId}");
                 app.Shutdown(0);
             }
             catch (Exception ex) { Console.Error.WriteLine(ex); app.Shutdown(1); }
@@ -130,12 +159,13 @@ internal static class ExclusiveWebViewUdfSmoke
         private readonly WebView2 view=new();
         private readonly Window window=new() { Width=360,Height=240,ShowInTaskbar=false,ShowActivated=false };
         private BrowserProcessExitWatch? exit;
+        private bool disposed;
 
         internal bool Retired => exit?.HasExited==true;
         internal uint BrowserPid => view.CoreWebView2?.BrowserProcessId ??
             throw new InvalidOperationException("The fixture has no browser controller.");
 
-        internal async Task OpenAsync(string folder,bool expectDenied,CancellationToken token)
+        internal async Task<int> OpenAsync(string folder,bool expectDenied,CancellationToken token)
         {
             // Use the route-strict check to reject appended browser arguments
             // and UDF overrides. This fixture does not configure a network route.
@@ -149,17 +179,24 @@ internal static class ExclusiveWebViewUdfSmoke
             window.Content=view;
             window.Show();
             try { await view.EnsureCoreWebView2Async(environment,options).WaitAsync(token); }
-            catch (Exception ex) when (expectDenied && ex.HResult==ExclusiveControllerDenied) {return;}
+            // E_UNEXPECTED is fixture evidence only with both positive controls.
+            catch (Exception ex) when (expectDenied && (ex.HResult is ExclusiveControllerDenied or Unexpected))
+            {
+                return ex.HResult;
+            }
 
             var core=view.CoreWebView2 ?? throw new InvalidOperationException("Controller completed without a CoreWebView2.");
             exit=new BrowserProcessExitWatch(core.Environment,core.BrowserProcessId);
             if (expectDenied) throw new InvalidOperationException("A separate process acquired the occupied exclusive UDF.");
             if(!core.Profile.IsInPrivateModeEnabled || !SameFolder(core.Environment.UserDataFolder,folder))
                 throw new InvalidOperationException("The controller did not open its exact isolated InPrivate profile.");
+            return 0;
         }
 
         public async ValueTask DisposeAsync()
         {
+            if(disposed) return;
+            disposed=true;
             try
             {
                 try {view.Dispose();} finally {window.Close();}
