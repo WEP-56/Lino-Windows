@@ -13,6 +13,7 @@ public partial class MainWindow
 {
     private readonly Dictionary<string,(BrowserMediaState State,long Rank)> mediaCards = [];
     private readonly HashSet<string> dismissedMedia = [];
+    private readonly HashSet<string> hiddenMediaPreviews = [];
     private Window? floatingMedia;
     private string? pinnedMediaSource;
     private DispatcherTimer? previewTimer;
@@ -46,7 +47,10 @@ public partial class MainWindow
             }
             RefreshMedia();
         };
-        Surface.MediaTabClosed += id=>dismissedMedia.Remove(id);
+        Surface.MediaTabClosed += id=>{
+            dismissedMedia.Remove(id);
+            hiddenMediaPreviews.Remove(id);
+        };
         Surface.MediaTabSelected += id=>{ if(dismissedMedia.Remove(id))RefreshMedia(); };
         previewTimer = new DispatcherTimer(TimeSpan.FromSeconds(1),DispatcherPriority.Background,RefreshMediaPreview,Dispatcher);
         previewTimer.Stop();
@@ -135,6 +139,20 @@ public partial class MainWindow
                 LinoMotion.RevealOpacity(slider,.65,LinoMotion.Control);
             }
         });
+        bool previewAllowed=state.HasVideo && !hiddenMediaPreviews.Contains(id);
+        if(state.HasVideo)
+        {
+            var previewOption=new MenuItem {
+                Header=previewAllowed?L("Hide video preview","隐藏视频预览"):L("Show video preview","显示视频预览")
+            };
+            AutomationProperties.SetAutomationId(previewOption,"MediaVideoPreview");
+            previewOption.Click+=(_,_)=>{
+                if(!IsCurrentMenu())return;
+                if(!hiddenMediaPreviews.Add(id))hiddenMediaPreviews.Remove(id);
+                RefreshMedia();
+            };
+            menu.Items.Add(previewOption);
+        }
         var muteOption=new MenuItem {
             Header=state.TabMuted?L("Tab is muted","标签页已静音"):state.Muted?
                 L("Unmute media","取消媒体静音"):L("Mute media","静音媒体"),
@@ -192,7 +210,7 @@ public partial class MainWindow
         header.Children.Add(type);
         panel.Children.Add(header);
 
-        if(floating && state.HasVideo)
+        if(floating && previewAllowed)
         {
             var image=new Image { Source=oldFrame, Stretch=Stretch.Uniform, MaxHeight=190,
                 Visibility=oldFrame==null?Visibility.Collapsed:Visibility.Visible };
@@ -216,7 +234,7 @@ public partial class MainWindow
         };
         UpdateMediaThumbnailFallback(id);
         thumbContent.Children.Add(mediaThumbnailFallback);
-        if(!floating && state.HasVideo)
+        if(!floating && previewAllowed)
         {
             var image=new Image { Source=oldFrame, Stretch=Stretch.UniformToFill,
                 Visibility=oldFrame==null?Visibility.Collapsed:Visibility.Visible };

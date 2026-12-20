@@ -102,6 +102,29 @@ internal static class MediaPinSmokeFixture
             if(Thumbnail().Content is not Image { Source:not null })
                 throw new Exception("The floating player must reuse the selected tab's cached favicon.");
             Console.WriteLine("PASS docked/floating cached media favicon, same-tab updates, and navigation-reset fallback");
+            var mediaPreviewField=typeof(MainWindow).GetField("mediaPreview",Instance)!;
+            MenuItem PreviewOption(DependencyObject host) =>
+                FindControl<Button>(host,"MediaOptions")!.ContextMenu!.Items.OfType<MenuItem>()
+                    .Single(item=>AutomationProperties.GetAutomationId(item)=="MediaVideoPreview");
+            popup.UpdateLayout();
+            PreviewOption(popup).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            popup.UpdateLayout();
+            if(mediaPreviewField.GetValue(owner)!=null || !popup.IsVisible ||
+               FindControl<Button>(popup,"MediaToggle") is not { IsEnabled:true } ||
+               !cards[sourceId].State.Playing)
+                throw new Exception("Hiding only the preview must stop the preview and keep the player and playback.");
+            popup.Close();
+            owner.UpdateLayout();
+            if(mediaPreviewField.GetValue(owner)!=null)
+                throw new Exception("The same tab's preview preference must survive redocking.");
+            PreviewOption(card).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            owner.UpdateLayout();
+            if(mediaPreviewField.GetValue(owner) is not Image)
+                throw new Exception("Showing the preview must restore it in the dock.");
+            Call("OpenFloatingMedia");
+            popup=(Window)popupField.GetValue(owner)!;
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            Console.WriteLine("PASS per-tab video preview toggles without pausing or closing the media player");
             if(popup.Topmost || IsNativeTopmost(popup))throw new Exception("Floating media starts pinned.");
             var toggle=FindPin(popup) ?? throw new Exception("Missing floating mini-player pin.");
             toggle.IsChecked=true;
