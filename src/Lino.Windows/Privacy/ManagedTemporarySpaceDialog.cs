@@ -67,6 +67,7 @@ internal static class ManagedTemporarySpaceDialog
         }
         CheckBox? useChain=null;
         ComboBox? secondPicker=null;
+        TextBlock? exitLabel=null;
         SavedProxyProfile[] secondChoices=[];
         if(SessionHttpChainEnabled)
         {
@@ -77,7 +78,11 @@ internal static class ManagedTemporarySpaceDialog
             };
             secondPicker=new ComboBox {MinHeight=32,Visibility=Visibility.Collapsed};
             AutomationProperties.SetName(secondPicker,L("Second saved HTTP proxy","第二个已保存的 HTTP 代理"));
+            exitLabel=ToolWindow.Label(L("Exit (second proxy)","出口（第二跳代理）"),13,true);
+            exitLabel.Margin=new Thickness(0,8,0,0);
+            exitLabel.Visibility=Visibility.Collapsed;
             body.Children.Add(useChain);
+            body.Children.Add(exitLabel);
             body.Children.Add(secondPicker);
         }
         if (choices.Count == 0)
@@ -133,8 +138,8 @@ internal static class ManagedTemporarySpaceDialog
         proceed.IsEnabled = false;
         void Refresh()
         {
-            if(secondPicker is not null)
-                secondPicker.Visibility=useChain?.IsChecked==true?Visibility.Visible:Visibility.Collapsed;
+            if(secondPicker is not null && exitLabel is not null)
+                secondPicker.Visibility=exitLabel.Visibility=useChain?.IsChecked==true?Visibility.Visible:Visibility.Collapsed;
             proceed.IsEnabled=proxy.SelectedIndex>=0 && archivePath is not null &&
                 (useChain?.IsChecked!=true || secondPicker!.SelectedIndex>=0);
         }
@@ -151,6 +156,7 @@ internal static class ManagedTemporarySpaceDialog
                 useChain.IsChecked=false;
                 secondChoices=proxy.SelectedIndex>=0?choices.Where(candidate=>CanPair(choices[proxy.SelectedIndex],candidate)).ToArray():[];
                 secondPicker.ItemsSource=secondChoices.Select(profile=>$"{profile.Name} ({profile.Endpoint})").ToArray();
+                secondPicker.SelectedIndex=-1;
                 useChain.IsEnabled=secondChoices.Length>0;
             }
             Refresh();
@@ -158,7 +164,7 @@ internal static class ManagedTemporarySpaceDialog
         if(useChain is not null && secondPicker is not null)
         {
             useChain.Checked+=(_,_)=>{if(requireAuthentication is not null) requireAuthentication.IsChecked=false;Refresh();};
-            useChain.Unchecked+=(_,_)=>Refresh();
+            useChain.Unchecked+=(_,_)=>{secondPicker.SelectedIndex=-1;Refresh();};
             secondPicker.SelectionChanged+=(_,_)=>Refresh();
             if(requireAuthentication is not null)
                 requireAuthentication.Checked+=(_,_)=>useChain.IsChecked=false;

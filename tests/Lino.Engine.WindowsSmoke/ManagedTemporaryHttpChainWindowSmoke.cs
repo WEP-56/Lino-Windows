@@ -3,10 +3,12 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using System.Windows;
+using System.Windows.Controls;
 using Lino.Core.Privacy;
 using Lino.Windows;
 using Lino.Windows.Engine;
 using Lino.Windows.Privacy;
+using Microsoft.Web.WebView2.Wpf;
 
 namespace Lino.Engine.WindowsSmoke;
 
@@ -17,6 +19,8 @@ internal static partial class ManagedTemporarySpaceWindowSmoke
     {
         foreach(bool reject in new[]{false,true})
         {
+            string scenario=reject?"entry-refusal":"marker";
+            Console.WriteLine($"HTTP chain {scenario}: selecting fresh managed window");
             using var first=new TcpListener(IPAddress.Loopback,0){ExclusiveAddressUse=true};
             using var second=new TcpListener(IPAddress.Loopback,0){ExclusiveAddressUse=true};
             first.Start();
@@ -69,14 +73,26 @@ internal static partial class ManagedTemporarySpaceWindowSmoke
                 string body=$"<html><title>{marker}</title><link rel=\"icon\" href=\"data:,\"></html>";
                 string response=$"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n";
                 var exitAddress=(IPEndPoint)second.LocalEndpoint;
-                var firstService=ServeChainEntryAsync(first,exitAddress,authority,path,address,response,body,reject,stop.Token);
-                service=reject?firstService:Task.WhenAll(firstService,
-                    ServeChainExitAsync(second,authority,path,address,response,body,stop.Token));
-
                 var ended=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var wireReady=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var firstService=ServeChainEntryAsync(first,exitAddress,authority,path,address,response,body,
+                    reject,wireReady,ended.Task,stop.Token);
+                service=reject?firstService:Task.WhenAll(firstService,
+                    ServeChainExitAsync(second,authority,path,address,response,body,wireReady.Task,stop.Token));
+
                 var surface=(TabSurface)window.FindName("Surface");
+                TabPageState? last=null;
+                uint browserPid=0;
+                Console.WriteLine($"HTTP chain {scenario}: managed front {port} ready, opening real tab");
                 void OnPage(TabPageState page)
                 {
+                    last=page;
+                    if(browserPid==0)
+                    {
+                        browserPid=((Grid)surface.Content).Children.OfType<WebView2>()
+                            .FirstOrDefault(view=>view.CoreWebView2 is not null)?.CoreWebView2?.BrowserProcessId??0;
+                        if(browserPid!=0) Console.WriteLine($"HTTP chain {scenario}: tab WebView browser PID {browserPid}");
+                    }
                     if(page.IsLoading) return;
                     if(page.Title==marker && !reject && page.Url==address) ended.TrySetResult();
                     else if(page.Error is {Length:>0} && reject) ended.TrySetResult();
@@ -87,11 +103,20 @@ internal static partial class ManagedTemporarySpaceWindowSmoke
                 try
                 {
                     typeof(MainWindow).GetMethod("OpenUrl",Hidden)!.Invoke(window,[address,null]);
-                    var completed=await Task.WhenAny(ended.Task,service).WaitAsync(token);
-                    await completed; // Report an early wire/browser failure without waiting for the other side.
-                    await Task.WhenAll(ended.Task,service).WaitAsync(TimeSpan.FromSeconds(15),token);
+                    var proof=Task.WhenAll(ended.Task,wireReady.Task);
+                    var completed=await Task.WhenAny(proof,service).WaitAsync(TimeSpan.FromSeconds(30),token);
+                    await completed; // Surface an early service fault instead of waiting for navigation timeout.
+                    await proof.WaitAsync(TimeSpan.FromSeconds(2),token);
                     if(reject && ((UIElement)window.FindName("ErrorBox")).Visibility!=Visibility.Visible)
                         throw new InvalidOperationException("A rejected chain did not visibly fail.");
+                    Console.WriteLine($"HTTP chain {scenario}: wire and browser confirmed; PID {browserPid}; retiring window");
+                }
+                catch(Exception error)
+                {
+                    Console.WriteLine($"HTTP chain {scenario}: PID={browserPid}; wire={wireReady.Task.Status}; "+
+                        $"browser={ended.Task.Status}; first={firstService.Status}; service={service.Status}; "+
+                        $"page-loading={last?.IsLoading}; page-error={last?.Error??"(none)"}; marker={last?.Title==marker}");
+                    throw new InvalidOperationException($"The {scenario} chain did not reach its expected browser/wire outcome.",error);
                 }
                 finally {surface.PageChanged-=OnPage;}
 
@@ -104,6 +129,7 @@ internal static partial class ManagedTemporarySpaceWindowSmoke
                    !settings.SavedProxies.SequenceEqual(catalog) || !ownerSpace.Tabs.Select(t=>t.Id).SequenceEqual(tabs) ||
                    !ownerSpace.Preferences.SequenceEqual(preferences) || ownerProfile.Store.GetHistory(ownerSpace.Id).Count!=0)
                     throw new InvalidOperationException("The managed chain changed the normal window, catalog, route or history.");
+                Console.WriteLine($"HTTP chain {scenario}: front closed after exact browser retirement");
             }
             finally
             {
@@ -136,7 +162,8 @@ internal static partial class ManagedTemporarySpaceWindowSmoke
     }
 
     private static async Task ServeChainEntryAsync(TcpListener first,IPEndPoint second,string authority,
-        string path,string address,string response,string body,bool reject,CancellationToken token)
+        string path,string address,string response,string body,bool reject,TaskCompletionSource wireReady,
+        Task browserEnded,CancellationToken token)
     {
         for(int attempt=0;attempt<24;attempt++)
         {
@@ -151,7 +178,8 @@ internal static partial class ManagedTemporarySpaceWindowSmoke
             if(reject)
             {
                 await WriteChainAsync(incoming,"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",wire);
-                return;
+                if(wireReady.TrySetResult()) Console.WriteLine("HTTP chain entry-refusal: first exact CONNECT rejected");
+                continue; // Chromium may retry while unwinding. Every retry is rejected, never dial B.
             }
             await WriteChainAsync(incoming,ChainAccepted,wire);
             try {connect=await WebViewFrontendGateSmoke.ReadHeaderAsync(incoming,wire);}
@@ -159,6 +187,7 @@ internal static partial class ManagedTemporarySpaceWindowSmoke
             catch(OperationCanceledException) when(!token.IsCancellationRequested) {continue;}
             // A non-marker Chromium request cannot create a connection to B.
             if(!ChainRequest(connect,"CONNECT "+authority)) continue;
+            Console.WriteLine("HTTP chain marker: first hop saw exact marker CONNECT for owned exit");
             using var peerB=new TcpClient(AddressFamily.InterNetwork);
             await peerB.ConnectAsync(second.Address,second.Port,wire);
             using var outgoing=peerB.GetStream();
@@ -179,13 +208,17 @@ internal static partial class ManagedTemporarySpaceWindowSmoke
                 throw new InvalidOperationException("The exit marker changed in the first hop.");
             await WriteChainAsync(incoming,response,wire);
             await incoming.WriteAsync(payload.AsMemory(),wire);
+            if(wireReady.TrySetResult()) Console.WriteLine("HTTP chain marker: first hop forwarded exact exit response");
+            // Keep both opted-in fixture sockets alive until downstream proves
+            // delivery; immediate close can defeat the managed relay half-close.
+            await browserEnded.WaitAsync(token);
             return;
         }
         throw new InvalidOperationException("The first hop exceeded its bounded request allowance.");
     }
 
     private static async Task ServeChainExitAsync(TcpListener second,string authority,string path,string address,
-        string response,string body,CancellationToken token)
+        string response,string body,Task markerForwarded,CancellationToken token)
     {
         using var peer=await second.AcceptTcpClientAsync(token);
         using var stream=peer.GetStream();
@@ -196,6 +229,8 @@ internal static partial class ManagedTemporarySpaceWindowSmoke
         if(!ChainRequest(get,"GET "+path) && !ChainRequest(get,"GET "+address))
             throw new InvalidOperationException("The exit received an unexpected tunneled request.");
         await WriteChainAsync(stream,response+body,token);
+        Console.WriteLine("HTTP chain marker: exit sent exact marker response");
+        await markerForwarded.WaitAsync(token);
     }
 
     private const string ChainAccepted="HTTP/1.1 200 Connection Established\r\n\r\n";
