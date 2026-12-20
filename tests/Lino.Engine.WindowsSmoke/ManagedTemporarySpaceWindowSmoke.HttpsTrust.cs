@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Net.Security;
@@ -27,6 +28,7 @@ internal static partial class ManagedTemporarySpaceWindowSmoke
         try
         {
             RequireHostedHttpsTrustRunner();
+            Console.WriteLine("Hosted HTTPS phase: guarded test process entered; starting WPF dispatcher.");
             var app=new Application {ShutdownMode=ShutdownMode.OnExplicitShutdown};
             app.Startup+=async (_,_)=>{
                 int result=0;
@@ -59,6 +61,7 @@ internal static partial class ManagedTemporarySpaceWindowSmoke
     {
         using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(105));
         var token=deadline.Token;
+        Console.WriteLine("Hosted HTTPS phase: generate synthetic certificates and create a memory-only owner.");
         var generated=ManagedConfigRouteSmoke.CreateFixtureHttpsCertificates();
         using var root=generated.Root;
         using var leaf=generated.Leaf;
@@ -75,40 +78,91 @@ internal static partial class ManagedTemporarySpaceWindowSmoke
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
             RequireHostedHttpsTrustRunner();
             if(root.HasPrivateKey) throw new InvalidOperationException("Only the generated public CA may be installed.");
-            using var store=new X509Store(StoreName.Root,StoreLocation.CurrentUser);
-            store.Open(OpenFlags.ReadWrite|OpenFlags.OpenExistingOnly);
-            if(FindOwnedRoot(store,root).Length!=0)
-                throw new InvalidOperationException("Synthetic CA already exists; no trust changes were made.");
+            byte[] publicDer=root.RawData;
+            var temporary=Directory.CreateTempSubdirectory("Lino-HostedHttpsPublicCa-");
+            string publicFile=Path.Combine(temporary.FullName,"synthetic-public-ca.cer");
             try
             {
-                store.Add(root);
-                if(FindOwnedRoot(store,root).Length!=1)
-                    throw new InvalidOperationException("Could not verify the exact synthetic CA in the hosted account.");
-                await VerifyHostedHttpsWindowAsync(owner,profile,archive,serverCertificate,expectedTrusted:true,token);
+                await File.WriteAllBytesAsync(publicFile,publicDer,token);
+                Console.WriteLine("Hosted HTTPS phase: verify this exact synthetic CA was absent from CurrentUser Root.");
+                if(await CountOwnedRootsAsync(root.Thumbprint,publicDer)!=0)
+                    throw new InvalidOperationException("Synthetic CA already exists; no trust changes were made.");
+                try
+                {
+                    Console.WriteLine("Hosted HTTPS phase: add exact public CA with bounded CurrentUser certutil.");
+                    await RunHostedCertutilAsync("-addstore",publicFile);
+                    if(await CountOwnedRootsAsync(root.Thumbprint,publicDer)!=1)
+                        throw new InvalidOperationException("Could not verify the exact synthetic CA in the hosted account.");
+                    Console.WriteLine("Hosted HTTPS phase: start real managed window with default trust.");
+                    await VerifyHostedHttpsWindowAsync(owner,profile,archive,serverCertificate,expectedTrusted:true,token);
+                }
+                finally
+                {
+                    Console.WriteLine("Hosted HTTPS phase: remove the exact temporary CA and verify absence.");
+                    if(await CountOwnedRootsAsync(root.Thumbprint,publicDer)!=0)
+                        await RunHostedCertutilAsync("-delstore",root.Thumbprint);
+                    if(await CountOwnedRootsAsync(root.Thumbprint,publicDer)!=0)
+                        throw new InvalidOperationException("The hosted smoke could not remove its exact temporary CA.");
+                }
             }
             finally
             {
-                foreach(var exact in FindOwnedRoot(store,root))using(exact)store.Remove(exact);
-                if(FindOwnedRoot(store,root).Length!=0)
-                    throw new InvalidOperationException("The hosted smoke could not remove its exact temporary CA.");
+                File.Delete(publicFile);
+                Directory.Delete(temporary.FullName);
             }
             // A new helper/session must not retain trust after the public root is removed.
+            Console.WriteLine("Hosted HTTPS phase: fresh managed window must reject removed CA.");
             await VerifyHostedHttpsWindowAsync(owner,profile,archive,serverCertificate,expectedTrusted:false,token);
             Console.WriteLine("PASS verified actual pinned HTTPS upstream with default Windows trust, exact temporary CA removal, and rejection by a fresh managed window after removal");
         }
         finally {owner.Close();}
     }
 
-    private static X509Certificate2[] FindOwnedRoot(X509Store store,X509Certificate2 root)
+    private static Task<int> CountOwnedRootsAsync(string thumbprint,byte[] publicDer) =>
+        Task.Run(()=>{
+            RequireHostedHttpsTrustRunner();
+            using var store=new X509Store(StoreName.Root,StoreLocation.CurrentUser);
+            store.Open(OpenFlags.ReadOnly|OpenFlags.OpenExistingOnly);
+            var matches=store.Certificates.Find(X509FindType.FindByThumbprint,thumbprint,validOnly:false);
+            try
+            {
+                if(matches.Cast<X509Certificate2>().Any(certificate=>!certificate.RawData.AsSpan().SequenceEqual(publicDer)))
+                    throw new InvalidOperationException("A conflicting hosted trust entry was present; refusing to mutate it.");
+                return matches.Count;
+            }
+            finally {foreach(var certificate in matches)certificate.Dispose();}
+        }).WaitAsync(TimeSpan.FromSeconds(8));
+
+    private static async Task RunHostedCertutilAsync(string operation,string exactArgument)
     {
-        var matches=store.Certificates.Find(X509FindType.FindByThumbprint,root.Thumbprint,validOnly:false);
-        var owned=new List<X509Certificate2>();
-        foreach(var certificate in matches)
+        RequireHostedHttpsTrustRunner();
+        if(operation is not ("-addstore" or "-delstore"))throw new ArgumentException("Unsupported test store operation.");
+        // Separately owned stock Windows utility. Never queue store mutations
+        // on a thread that can outlive the timeout and race exact cleanup.
+        var start=new ProcessStartInfo(Path.Combine(Environment.SystemDirectory,"certutil.exe"))
         {
-            if(certificate.RawData.AsSpan().SequenceEqual(root.RawData))owned.Add(certificate);
-            else certificate.Dispose();
+            UseShellExecute=false,CreateNoWindow=true
+        };
+        start.ArgumentList.Add("-user");
+        if(operation=="-addstore")start.ArgumentList.Add("-f");
+        start.ArgumentList.Add(operation);
+        start.ArgumentList.Add("Root");
+        start.ArgumentList.Add(exactArgument);
+        using var child=Process.Start(start)??throw new InvalidOperationException("Could not start hosted certutil.");
+        using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        try { await child.WaitForExitAsync(limit.Token); }
+        catch(OperationCanceledException) when(limit.IsCancellationRequested)
+        {
+            if(!child.HasExited)
+            {
+                try {child.Kill();}
+                catch(InvalidOperationException) when(child.HasExited){}
+            }
+            await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(4));
+            throw new TimeoutException($"Hosted CurrentUser Root {operation} did not complete without interaction.");
         }
-        return owned.ToArray();
+        if(child.ExitCode!=0)
+            throw new InvalidOperationException($"Hosted CurrentUser Root {operation} returned exit code {child.ExitCode}.");
     }
 
     private static async Task VerifyHostedHttpsWindowAsync(MainWindow owner,BrowserProfile profile,string archive,
@@ -137,6 +191,7 @@ internal static partial class ManagedTemporarySpaceWindowSmoke
         Task? server=null;
         try
         {
+            Console.WriteLine("Hosted HTTPS phase: launch pinned helper and attach managed Temporary Space.");
             managed=await owner.OpenManagedTemporarySpaceAsync(new(route,archive,credentials),token)
                 ?? throw new InvalidOperationException("The actual managed HTTPS Temporary Space did not open.");
             managed.Closed+=(_,_)=>closed=true;
@@ -157,6 +212,7 @@ internal static partial class ManagedTemporarySpaceWindowSmoke
             surface.PageChanged+=Observe;
             try
             {
+                Console.WriteLine("Hosted HTTPS phase: first synthetic tab, TLS/authentication and marker assertion.");
                 typeof(MainWindow).GetMethod("OpenUrl",Hidden)!.Invoke(managed,[destination.AbsoluteUri,null]);
                 await (await Task.WhenAny(server,page.Task).WaitAsync(token));
                 await Task.WhenAll(server,page.Task).WaitAsync(token);
