@@ -54,11 +54,18 @@ internal static class ManagedConfigRouteSmoke
                     throw new InvalidOperationException("Pinned sing-box rejected the managed config: "+await errors.WaitAsync(token));
                 try
                 {
-                    using var socket=await OwnedLoopbackConnection.ConnectAsync(child,ingressPort,token);
+                    using (var ready=await OwnedLoopbackConnection.ConnectAsync(child,ingressPort,token))
+                        ready.LingerState=new LingerOption(true,0);
+                    await using var relay=new OwnedLoopbackRelay(child,ingressPort,pid=>pid==Environment.ProcessId);
+                    using var socket=new Socket(AddressFamily.InterNetwork,SocketType.Stream,ProtocolType.Tcp);
+                    await socket.ConnectAsync(new IPEndPoint(IPAddress.Loopback,relay.Port),token);
                     using var clientStream=new NetworkStream(socket,ownsSocket:false);
                     await Task.WhenAll(
                         ProbeAsync(clientStream,authority,token),
                         ServeFixedUpstreamAsync(upstream,authority,token));
+                    job.Dispose();
+                    await child.WaitForExitAsync().WaitAsync(token);
+                    await VerifyDenyRetainsPortAsync(relay.Port,token);
                     break;
                 }
                 catch(SocketException e) when (e.SocketErrorCode==SocketError.ConnectionRefused)
@@ -84,6 +91,27 @@ internal static class ManagedConfigRouteSmoke
                 throw;
             }
         }
+    }
+
+    private static async Task VerifyDenyRetainsPortAsync(int port,CancellationToken token)
+    {
+        var frontend=new IPEndPoint(IPAddress.Loopback,port);
+        using (var conflicting=new Socket(AddressFamily.InterNetwork,SocketType.Stream,ProtocolType.Tcp)
+            { ExclusiveAddressUse=true })
+        {
+            try
+            {
+                conflicting.Bind(frontend);
+                throw new InvalidOperationException("Denying forwarding released the old browser's port.");
+            }
+            catch(SocketException ex) when (ex.SocketErrorCode is SocketError.AddressAlreadyInUse or SocketError.AccessDenied) { }
+        }
+
+        using var blocked=new Socket(AddressFamily.InterNetwork,SocketType.Stream,ProtocolType.Tcp);
+        await blocked.ConnectAsync(frontend,token);
+        int bytes=await blocked.ReceiveAsync(new byte[1].AsMemory(),SocketFlags.None,token);
+        if(bytes!=0) throw new InvalidOperationException("The denied frontend returned data.");
+        Console.WriteLine("PASS child exit closes new relay clients without releasing the reserved browser port");
     }
 
     private static Socket ReservePort()

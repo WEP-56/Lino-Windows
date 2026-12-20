@@ -114,6 +114,8 @@ internal static class ProxyProfileTransitionSmoke
             {
                 await surface.ShowAsync(space,tab,url).WaitAsync(token);
                 await outcome.Task.WaitAsync(token);
+                if (surface.HasPendingNativeWork(space))
+                    throw new InvalidOperationException("Fully loaded fixture page still reports pending native work.");
             }
             finally { surface.PageChanged -= OnPage; }
         }

@@ -25,6 +25,7 @@ public sealed partial class TabSurface : ContentControl, IDisposable
     readonly Grid host = new();
     readonly Dictionary<string, Page> pages = new(StringComparer.Ordinal);
     readonly Dictionary<string, Task<CoreWebView2Environment>> environments = new(StringComparer.Ordinal);
+    readonly Dictionary<string, List<Task>> pendingNativeWork = new(StringComparer.Ordinal);
     Page? selected;
     bool disposed;
 
@@ -131,7 +132,9 @@ public sealed partial class TabSurface : ContentControl, IDisposable
             if (page.Closed) return;
             var options = env.CreateCoreWebView2ControllerOptions();
             options.IsInPrivateModeEnabled = page.PrivateMode;
-            await page.View.EnsureCoreWebView2Async(env, options).WaitAsync(page.Lifetime.Token);
+            var ensure = page.View.EnsureCoreWebView2Async(env, options);
+            TrackNativeWork(page.SpaceId, ensure);
+            await ensure.WaitAsync(page.Lifetime.Token);
             if (page.Closed) return;
             var core = page.View.CoreWebView2;
             // Controller options express the requested profile, not a proof of
@@ -189,15 +192,47 @@ public sealed partial class TabSurface : ContentControl, IDisposable
         try { return await create; }
         catch { if (environments.GetValueOrDefault(spaceId) == create) environments.Remove(spaceId); throw; }
 
-        static async Task<CoreWebView2Environment> CreateIsolated(string folder, CoreWebView2EnvironmentOptions options)
+        async Task<CoreWebView2Environment> CreateIsolated(string folder, CoreWebView2EnvironmentOptions options)
         {
-            var environment = await CoreWebView2Environment.CreateAsync(null, folder, options);
+            var createNative = CoreWebView2Environment.CreateAsync(null, folder, options);
+            TrackNativeWork(spaceId, createNative);
+            var environment = await createNative;
             if (!string.Equals(NormalizedPath(environment.UserDataFolder), NormalizedPath(folder), StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("WebView2 opened a different profile path. Lino cannot start an isolated tab.");
             return environment;
         }
 
         static string NormalizedPath(string path) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+    }
+
+    // Page-close cancellation only stops our managed wait. Native completion is
+    // independent, so these entries outlive the page and the environment cache.
+    internal bool HasPendingNativeWork(string spaceId)
+    {
+        VerifyAccess();
+        return (pendingNativeWork.TryGetValue(spaceId, out var work) && work.Any(task => !task.IsCompleted)) ||
+            (environments.TryGetValue(spaceId, out var creation) && !creation.IsCompleted) ||
+            pages.Values.Any(page => page.SpaceId == spaceId && page.Initialization is { IsCompleted:false });
+    }
+
+    private void TrackNativeWork(string spaceId, Task task)
+    {
+        if (task.IsCompleted) return;
+        if (!pendingNativeWork.TryGetValue(spaceId, out var work))
+            pendingNativeWork.Add(spaceId, work = []);
+        work.Add(task);
+        _ = ForgetWhenCompleteAsync();
+
+        async Task ForgetWhenCompleteAsync()
+        {
+            try { await task; }
+            catch (Exception) { /* The original task remains responsible for reporting its failure. */ }
+            finally
+            {
+                work.Remove(task);
+                if (work.Count == 0) pendingNativeWork.Remove(spaceId);
+            }
+        }
     }
 
     void ApplyTrackingLevel(Page page, CoreWebView2 core)
