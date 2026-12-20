@@ -212,7 +212,7 @@ public partial class MainWindow
 
         if(floating && previewAllowed)
         {
-            var image=new Image { Source=oldFrame, Stretch=Stretch.Uniform, MaxHeight=190,
+            var image=new Image { Source=oldFrame, Stretch=Stretch.Uniform, MaxHeight=400,
                 Visibility=oldFrame==null?Visibility.Collapsed:Visibility.Visible };
             image.SizeChanged+=(_,_)=>image.Clip=new RectangleGeometry(new Rect(0,0,image.ActualWidth,image.ActualHeight),6,6);
             mediaPreview=image;

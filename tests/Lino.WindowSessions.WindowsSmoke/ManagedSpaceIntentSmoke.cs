@@ -81,7 +81,7 @@ internal static class ManagedSpaceIntentSmoke
             var staged=typeof(MainWindow).GetMethod("StartHeldManagedSpaceAsync",Internal)!;
             Check(!await (Task<bool>)staged.Invoke(window,[reservedId,Path.Combine(existingFixtureRoot,"not-a-real-archive.zip"),CancellationToken.None])! &&
                 !Requested(reservedId) && grid.Children.Count==0 && proxy.RequestCount==0,
-                "staged persistent bridge stays false on a real held window before any archive or WebView use");
+                "production persistent entry rejects the noncanonical fixture window before any archive or WebView use");
             external.Invoke(window,[externalAddress]);
             Check(await (Task<string?>)popup.Invoke(window,[reservedId.ToString()])! is null &&
                 !await surface.ShowAsync(reservedId.ToString(),reservedState.Tabs[0].Id.ToString(),null) &&

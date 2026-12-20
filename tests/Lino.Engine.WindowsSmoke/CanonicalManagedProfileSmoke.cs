@@ -112,7 +112,7 @@ internal static class CanonicalManagedProfileSmoke
         if (!profile.IsManagedSpaceReserved(id) || !profile.IsSpaceRendererBlocked(id) ||
             profile.HasRequestedSpaceEnvironment(id) || app.Windows.OfType<MainWindow>().Any())
             throw new InvalidOperationException("The canonical App profile did not load held state, or product startup leaked.");
-        await CheckHeldPanelAsync(app,profile,id,proxy,expectedEnabled:false);
+        await CheckHeldPanelAsync(app,profile,id,proxy,expectedEnabled:true);
         var (target,route)=ManagedWebViewProfileTarget.ReservePersistent(id);
         try
         {
@@ -174,7 +174,7 @@ internal static class CanonicalManagedProfileSmoke
                 choose.IsVisible!=expectedEnabled || start.IsVisible!=expectedEnabled ||
                 (expectedEnabled && (!choose.IsEnabled || start.IsEnabled || start.IsDefault ||
                                     ordinaryRoute.SelectedIndex!=-1)))
-                throw new InvalidOperationException("The real held panel did not match the staged Start/recovery gate.");
+                throw new InvalidOperationException("The real held panel did not match the explicit Start/recovery gate.");
             var surface=(TabSurface)held.FindName("Surface");
             if (surface.IsVisible || surface.HasPendingNativeWork(id.ToString()) ||
                 profile.HasRequestedSpaceEnvironment(id) || proxy.Pending())

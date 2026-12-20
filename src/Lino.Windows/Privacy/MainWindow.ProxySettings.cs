@@ -119,9 +119,8 @@ public partial class MainWindow
             focusProxy:true,applyFixedRoute:TryApplyFixedSpaceRouteAsync)) ProfileChanged();
     }
 
-    // Do not expose restart reservation or recovery until the normal managed
-    // engine can safely resume the existing Space after restart.
-    private static readonly bool ManagedNormalSpaceMenuEnabled=false;
+    // Experimental reserve and recovery require an explicit restart.
+    private static readonly bool ManagedNormalSpaceMenuEnabled=true;
     private bool managedIntentConfirmationOpen;
 
     private bool CanChangeManagedSpaceIntent(SpaceState space) =>
@@ -228,7 +227,7 @@ public partial class MainWindow
 
     private void RefreshHeldManagedStart()
     {
-        bool show=ManagedNormalSpaceMenuEnabled && ManagedPersistentBrowserEnabled;
+        bool show=ManagedNormalSpaceMenuEnabled && ManagedPersistentBrowserEnabled && !managedPersistentRetirementUncertain;
         HeldManagedStartPanel.Visibility=show?Visibility.Visible:Visibility.Collapsed;
         if (!show) return;
         var route=HeldManagedStartRoute(Space);

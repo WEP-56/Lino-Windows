@@ -8,8 +8,8 @@ namespace Lino.Windows;
 
 public partial class MainWindow
 {
-    // No menu or public activation calls this staged entry.
-    private static readonly bool ManagedPersistentBrowserEnabled=false;
+    // Explicit opt-in for the held, canonical normal Space only.
+    private static readonly bool ManagedPersistentBrowserEnabled=true;
     private Guid? managedPersistentSpaceId;
     private bool managedPersistentControlsReady;
     private bool EffectiveSidebar => managedPersistentControlsReady || settings.ShowSidebar;

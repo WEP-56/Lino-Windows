@@ -99,6 +99,20 @@ internal static class MediaPinSmokeFixture
             var previewImage=(Image?)typeof(MainWindow).GetField("mediaPreview",Instance)!.GetValue(owner);
             if(previewImage is not { MaxHeight:>=150, Stretch:Stretch.Uniform })
                 throw new Exception("The detached player must retain its larger uncropped video preview.");
+            // Exercise the actual floating window layout with a synthetic,
+            // permitted preview. A fixed 190-DIP cap made resizing cosmetic.
+            previewImage.Source=BitmapSource.Create(16,9,96,96,PixelFormats.Bgra32,null,
+                new byte[16*9*4],16*4);
+            previewImage.Visibility=Visibility.Visible;
+            popup.UpdateLayout();
+            double compactHeight=previewImage.ActualHeight;
+            popup.Width=620;
+            popup.UpdateLayout();
+            double expandedHeight=previewImage.ActualHeight;
+            if(compactHeight<=0 || expandedHeight<280 || expandedHeight<=compactHeight ||
+                Math.Abs(previewImage.ActualWidth/expandedHeight-16d/9d)>.03)
+                throw new Exception($"Resizing must enlarge the uncropped preview: {compactHeight:F1} -> {expandedHeight:F1}.");
+            popup.Width=300;
             if(Thumbnail().Content is not Image { Source:not null })
                 throw new Exception("The floating player must reuse the selected tab's cached favicon.");
             Console.WriteLine("PASS docked/floating cached media favicon, same-tab updates, and navigation-reset fallback");
