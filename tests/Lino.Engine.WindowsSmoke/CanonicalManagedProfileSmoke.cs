@@ -1,0 +1,167 @@
+using System.ComponentModel;
+using System.IO;
+using System.Net;
+using System.Net.Sockets;
+using System.Runtime.InteropServices;
+using System.Windows;
+using Lino.Core;
+using Lino.Core.Privacy;
+using Lino.Windows;
+using Lino.Windows.Engine;
+using Microsoft.Web.WebView2.Core;
+
+namespace Lino.Engine.WindowsSmoke;
+
+// Test assembly only. Never starts product App.OnStartup or a managed helper.
+internal static class CanonicalManagedProfileSmoke
+{
+    internal const string Switch="--canonical-managed-profile";
+
+    internal static int Run()
+    {
+        try
+        {
+            if (!OperatingSystem.IsWindows() || !Environment.UserInteractive ||
+                Environment.GetEnvironmentVariable("GITHUB_ACTIONS")!="true" ||
+                Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT")!="github-hosted" ||
+                Environment.GetEnvironmentVariable("LINO_CANONICAL_PROOF_RUNNER")!="github-hosted")
+                throw new InvalidOperationException("Canonical smoke requires its disposable GitHub-hosted Windows job.");
+            if (string.IsNullOrWhiteSpace(CoreWebView2Environment.GetAvailableBrowserVersionString()))
+                throw new InvalidOperationException("The hosted runner must already have Evergreen WebView2.");
+            var app=new FixtureApp(ClaimEmptyCanonicalRoot()) { ShutdownMode=ShutdownMode.OnExplicitShutdown };
+            return app.Run();
+        }
+        catch (Exception error) { Console.Error.WriteLine(error);return 1; }
+    }
+
+    private sealed class FixtureApp(string root) : App
+    {
+        // WPF queues this override when the dispatcher runs. Do not call base:
+        // it would initialize the product activation pipe and normal window.
+        protected override async void OnStartup(StartupEventArgs args)
+        {
+            int result=0;
+            try { await VerifyAsync(this,root); }
+            catch (Exception error) { Console.Error.WriteLine(error);result=1; }
+            finally { Shutdown(result); }
+        }
+    }
+
+    private static async Task VerifyAsync(App app,string root)
+    {
+        using var budget=new CancellationTokenSource(TimeSpan.FromSeconds(40));
+        var token=budget.Token;
+        using var origin=new Fixture();
+        using var proxy=new TcpListener(IPAddress.Loopback,0){ExclusiveAddressUse=true};
+        proxy.Start(); // This owned listener must receive no connections.
+        var selected=new SavedProxyProfile(Guid.NewGuid(),"Canonical synthetic HTTP upstream",$"http://{proxy.LocalEndpoint}");
+        Guid id;
+        string database=Path.Combine(root,"browser.db");
+        using (var seed=new BrowserStore(database))
+        {
+            var settings=seed.LoadSettings();
+            settings.OnboardingComplete=true;
+            settings.SavedProxies.Add(selected);
+            seed.SaveSettings(settings);
+            var session=seed.LoadSession();
+            var space=session.Spaces.Single();
+            id=space.Id;
+            space.Name="Canonical held fixture Space";
+            space.Preferences[SavedProxyProfiles.Preference]=selected.Id.ToString("D");
+            seed.SaveSession(session);
+            seed.ReserveManagedSpaceOnRestart(session,settings,id,selected);
+        }
+
+        string udf=Path.Combine(root,"WebView2",id.ToString("N"));
+        string browserFolder,profileName;
+        using (var ordinaryDefaults=new TabSurface())
+        {
+            if (!SamePath(ordinaryDefaults.ProfileRoot,Path.GetDirectoryName(udf)!))
+                throw new InvalidOperationException("Ordinary TabSurface root and expected canonical Space root differ.");
+        }
+        await using (var before=new ExclusivePersistentSpaceSmoke.View())
+        {
+            await before.OpenAsync(udf,origin.Url+"probe?canonical-owned-fixture",token);
+            browserFolder=before.Core.Environment.UserDataFolder;
+            profileName=before.Core.Profile.ProfileName;
+            if (before.Core.Profile.IsInPrivateModeEnabled || profileName!="Default" || !SamePath(browserFolder,udf))
+                throw new InvalidOperationException("The normal exclusive fixture did not open the canonical Default profile.");
+        } // Exact ordinary browser retirement before taking the ownership lease.
+
+        var profile=app.Profile; // The unmodified production App.Profile provider.
+        if (!profile.IsManagedSpaceReserved(id) || !profile.IsSpaceRendererBlocked(id) ||
+            profile.HasRequestedSpaceEnvironment(id) || app.Windows.OfType<MainWindow>().Any())
+            throw new InvalidOperationException("The canonical App profile did not load held state, or product startup leaked.");
+        var (target,route)=ManagedWebViewProfileTarget.ReservePersistent(id);
+        try
+        {
+            if (route!=selected || !SamePath(target.Folder,browserFolder) ||
+                target.RequiredProfileName!=profileName || target.InPrivate || target.DeleteOnRetirement ||
+                !target.OwnsReservedPersistentSpace(id) || !target.IsReservationCurrent())
+                throw new InvalidOperationException("Production did not reserve the exact canonical normal profile and saved binding.");
+            bool duplicateDenied=false;
+            try
+            {
+                var (duplicate,_)=ManagedWebViewProfileTarget.ReservePersistent(id);
+                duplicate.ReleasePersistentLease();
+            }
+            catch (InvalidOperationException error) when(error.Message.Contains("already has a managed browser",StringComparison.Ordinal))
+            { duplicateDenied=true; }
+            if (!duplicateDenied || !target.IsReservationCurrent())
+                throw new InvalidOperationException("A competing lease was not denied without disturbing its owner.");
+            Console.WriteLine("PASS real App.Profile reserves canonical normal Default browser folder; duplicate ownership denied");
+
+            using var other=new BrowserStore(database);
+            using var replacement=new TcpListener(IPAddress.Loopback,0){ExclusiveAddressUse=true};
+            replacement.Start();
+            var current=other.LoadSettings();
+            current.SavedProxies[0]=selected with { Endpoint=$"http://{replacement.LocalEndpoint}" };
+            other.SaveSettings(current);
+            if (target.IsReservationCurrent() || !profile.IsSpaceRendererBlocked(id) || proxy.Pending() ||
+                replacement.Pending() || profile.HasRequestedSpaceEnvironment(id))
+                throw new InvalidOperationException("A same-ID edit did not stay held without ordinary renderer or proxy activity.");
+            Console.WriteLine("PASS same-ID durable proxy edit denies canonical startup with no renderer or route traffic");
+        }
+        finally { target.ReleasePersistentLease(); } // No managed browser was opened.
+    }
+
+    private static string ClaimEmptyCanonicalRoot()
+    {
+        string known=Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (!Path.IsPathFullyQualified(known)) throw new InvalidOperationException("LocalAppData must be absolute.");
+        string local=Path.TrimEndingDirectorySeparator(Path.GetFullPath(known));
+        if (Path.GetPathRoot(local) is not { Length:3 } drive || drive[1]!=':' ||
+            new DriveInfo(drive).DriveType!=DriveType.Fixed)
+            throw new InvalidOperationException("A fixed local canonical profile ancestor is required.");
+        for (DirectoryInfo? directory=new(local);directory is not null;directory=directory.Parent)
+        {
+            var attributes=File.GetAttributes(directory.FullName);
+            if ((attributes&FileAttributes.Directory)==0 || (attributes&FileAttributes.ReparsePoint)!=0)
+                throw new InvalidOperationException("A canonical profile ancestor is missing or redirected.");
+        }
+        string root=Path.Combine(local,"LinoBrowser");
+        try
+        {
+            _=File.GetAttributes(root);
+            throw new InvalidOperationException("The canonical profile already exists; this fixture will not touch it.");
+        }
+        catch (FileNotFoundException) { }
+        catch (DirectoryNotFoundException) { }
+
+        // Exclusively create the same-volume sibling; rename without
+        // replacement. Even a destination race cannot overwrite prior state.
+        string staging=Path.Combine(local,"Lino-canonical-owned-"+Guid.NewGuid().ToString("N"));
+        if (!CreateDirectory(staging,IntPtr.Zero))
+            throw new Win32Exception(Marshal.GetLastWin32Error(),"Could not exclusively create the hosted fixture sibling.");
+        Directory.Move(staging,root);
+        return root; // Leave cleanup to the freshly hosted VM's disposal.
+    }
+
+    private static bool SamePath(string left,string right) =>
+        string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(left)),
+            Path.TrimEndingDirectorySeparator(Path.GetFullPath(right)),StringComparison.OrdinalIgnoreCase);
+
+    [DllImport("kernel32.dll",EntryPoint="CreateDirectoryW",CharSet=CharSet.Unicode,ExactSpelling=true,SetLastError=true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CreateDirectory(string path,IntPtr securityAttributes);
+}

@@ -1,0 +1,32 @@
+name: Windows canonical managed profile gate
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  canonical-profile:
+    name: Canonical managed profile ownership
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - name: Refuse non-hosted runners
+        if: runner.environment != 'github-hosted'
+        shell: pwsh
+        run: throw 'Canonical profile proof requires a fresh GitHub-hosted VM.'
+      - name: Exercise the real App profile in the disposable Windows account
+        if: runner.environment == 'github-hosted'
+        shell: pwsh
+        env:
+          LINO_CANONICAL_PROOF_RUNNER: ${{ runner.environment }}
+        run: dotnet run -c Release --project tests/Lino.Engine.WindowsSmoke -- --canonical-managed-profile
