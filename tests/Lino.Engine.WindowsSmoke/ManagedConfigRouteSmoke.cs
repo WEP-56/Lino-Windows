@@ -98,10 +98,25 @@ internal static class ManagedConfigRouteSmoke
         Console.WriteLine("PASS HTTP two-hop chain carried the exact marker; first-hop rejection returned no marker and never touched hop two");
     }
 
-    private static async Task WithPinnedAsync(string verifiedExe,byte[] config,int ingressPort,
-        Func<Process,OwnedProcessJob,CancellationToken,Task> run)
+    internal static async Task RunWebViewFrontendAsync(string verifiedExe,string profileRoot)
     {
-        using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var upstream=new TcpListener(IPAddress.Loopback,0) { ExclusiveAddressUse=true };
+        upstream.Start();
+        int upstreamPort=((IPEndPoint)upstream.LocalEndpoint).Port;
+        int ingressPort;
+        using(var ingress=ReservePort()) ingressPort=((IPEndPoint)ingress.LocalEndPoint!).Port;
+        byte[] config=ManagedSingBoxConfig.Build(
+            new SavedProxyProfile(Guid.NewGuid(),"Owned WebView frontend upstream",$"http://127.0.0.1:{upstreamPort}"),ingressPort);
+        await WithPinnedAsync(verifiedExe,config,ingressPort,async (child,_,token)=>
+        {
+            await WebViewFrontendGateSmoke.RunAsync(child,ingressPort,upstream,profileRoot,token);
+        },TimeSpan.FromSeconds(55));
+    }
+
+    private static async Task WithPinnedAsync(string verifiedExe,byte[] config,int ingressPort,
+        Func<Process,OwnedProcessJob,CancellationToken,Task> run,TimeSpan? allowance=null)
+    {
+        using var deadline=new CancellationTokenSource(allowance ?? TimeSpan.FromSeconds(15));
         var token=deadline.Token;
         using var job=OwnedProcessJob.Create();
         var start=new ProcessStartInfo(verifiedExe) {
