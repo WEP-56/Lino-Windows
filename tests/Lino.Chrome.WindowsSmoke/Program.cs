@@ -304,7 +304,7 @@ static partial class Program
         Check(viewport.RenderSize.Width<viewportSize.Width-100,"docking, unlike preview, resizes the content");
         settings.SidebarRight=false;settings.ShowSidebar=false;
         typeof(MainWindow).GetMethod("ApplyPreferences",internals)!.Invoke(window,null);
-        typeof(MainWindow).GetMethod("Render",internals)!.Invoke(window,null);
+        typeof(MainWindow).GetMethod("Render",internals | BindingFlags.DeclaredOnly, null, Type.EmptyTypes, null)!.Invoke(window,null);
     }
 
     static async Task VerifyFloatingAddress(MainWindow w,HwndSource source)
