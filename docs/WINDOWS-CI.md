@@ -1,15 +1,18 @@
 # Windows validation scope
 
-Run **Windows proxy and Agent validation** on the `main` branch or a PR.
-The two jobs do not generate an installer, upload artifacts, or publish a release.
+Run **Windows proxy and Agent validation** on `main` or a PR.
+No job publishes an installer, bundle, portable artifact, or GitHub Release.
 
-| Area | What the first workflow exercises | What a green result does not establish |
+| Area | What the CI workflow exercises | What a green result does not establish |
 | --- | --- | --- |
-| Space / proxies | Browser settings contracts and the shipping WebView2 tab surface using independent loopback fixture routes, including a failed route. | Authenticated proxies, sing-box lifecycle, subscriptions, or equivalence with the complete macOS route catalog. |
-| Agent | Windows same-user named-pipe ACL, typed CLI and live MCP stdio metadata exchange, and foreground approval in a real browser shell on synthetic pages. | A permanent authorization grant, arbitrary automation, or parity with macOS client/session and workspace UI. |
-| Privacy / media | Existing defensive configuration tests. Native desktop controls can be exercised separately using `scripts/test-windows-native.ps1`. | DRM/browser permission behavior or the look and feel of physical Windows 11 devices. |
+| Space | Production WebView2 cookie and storage sharing within one Space, isolation between Spaces, temporary-window teardown, and fail-closed renderer assignment. | macOS's same-window temporary mode, hardware-identity emulation, or crash-time forensic erasure. |
+| Proxy | Typed configuration and per-Space saved routes over local fixtures. A separate disposable Windows job verifies an official, checksum-pinned sing-box binary with controlled loopback traffic. | Bundled or managed sing-box lifecycle, subscription sync, or all auth/protocol combinations. The app's local sing-box import is not itself a process launcher. |
+| Agent | Same-user named-pipe ACL, typed CLI, live MCP stdio, selected normal Space scope, and foreground confirmation in the browser shell. | macOS-style client pairing, a permanent authorization grant or arbitrary browser automation. |
+| Privacy | Selected Space/site camera and mic permission inspection and reset; exact-host cookie deletion with other sites and Spaces preserved. | Arbitrary scriptlets, cross-platform password store equivalence, or extra permissions the app does not expose. |
+| Media | Real engine playback on loopback, background media appearance, existing controls, and source mute independent of volume. | GPU/DRM/site compatibility, system Picture-in-Picture, previous/next for arbitrary sites, or physical Windows 11 visuals. |
 
-A missing desktop or failed WebView2 startup is a failing native job, not a pass.
-These jobs use disposable material; do not point them at a user's existing profile,
-remote targets, or proxy credentials. The standalone proxy-authentication probe is
-not included: it checks its own test WebView2, not shipping route authentication.
+A missing desktop or failed Evergreen WebView2 startup is a failing native job,
+not a pass. The runners use generated fixtures and disposable profiles; do not
+point them at an existing user profile, remote target, or real proxy credentials.
+The standalone proxy-authentication probe is not included: it exercises its own
+test WebView2, not shipping route authentication.
