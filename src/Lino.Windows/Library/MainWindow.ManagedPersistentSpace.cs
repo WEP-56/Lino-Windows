@@ -10,8 +10,8 @@ public partial class MainWindow
 {
     // Explicit opt-in for the held, canonical normal Space only.
     private static readonly bool ManagedPersistentBrowserEnabled=true;
-    // Independently gated until the real MainWindow V3 path passes hosted CI.
-    private static readonly bool ManagedPersistentHttpChainEnabled=false;
+    // Explicit opt-in for a frozen, named HTTP pair; independent of the single-route gate.
+    private static readonly bool ManagedPersistentHttpChainEnabled=true;
     private Guid? managedPersistentSpaceId;
     private bool managedPersistentControlsReady;
     private bool EffectiveSidebar => managedPersistentControlsReady || settings.ShowSidebar;

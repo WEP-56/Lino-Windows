@@ -99,6 +99,9 @@ internal static partial class CanonicalManagedProfileSmoke
            profile.HasRequestedSpaceEnvironment(id) || profile.Store.ReadManagedStartupRoutePlan(profile.Session,profile.Settings,id)!=null ||
            profile.Store.ReadManagedStartupRoutePlan(profile.Session,profile.Settings,id,allowChain:true)!=new ManagedStartupRoute(entry,exit))
             throw new InvalidOperationException("The real App.Profile did not hold the V3 route and deny default V2 admission.");
+        bool productEnabled=typeof(MainWindow).GetField("ManagedPersistentHttpChainEnabled",BindingFlags.Static|BindingFlags.NonPublic)
+            ?.GetValue(null) is bool enabled ? enabled : throw new InvalidOperationException("Missing explicit product V3 gate.");
+        if(!productEnabled)throw new InvalidOperationException("Expected the verified experimental V3 product gate to be enabled.");
         // The ordinary UI displays the held reservation without waking a renderer.
         var resources=new ResourceDictionary{Source=new Uri("pack://application:,,,/LinoBrowser;component/Visual/Chrome.xaml")};
         app.Resources.MergedDictionaries.Add(resources);
@@ -107,19 +110,32 @@ internal static partial class CanonicalManagedProfileSmoke
         {
             held.Show();
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
-            if(!((FrameworkElement)held.FindName("ErrorBox")).IsVisible ||
-               ((Button)held.FindName("PickHeldManagedArchive")).IsEnabled ||
+            var pick=(Button)held.FindName("PickHeldManagedArchive");
+            var start=(Button)held.FindName("StartHeldManagedButton");
+            var status=(TextBlock)held.FindName("HeldManagedArchiveStatus");
+            var recovery=(ComboBox)held.FindName("ManagedSpaceRecoveryRoute");
+            var initial=status.Text.IndexOf(entry.Name,StringComparison.Ordinal);
+            var initialEndpoint=status.Text.IndexOf(entry.Endpoint,StringComparison.Ordinal);
+            var last=status.Text.IndexOf(exit.Name,StringComparison.Ordinal);
+            var lastEndpoint=status.Text.IndexOf(exit.Endpoint,StringComparison.Ordinal);
+            bool frozenOrdered=status.IsVisible && initial>=0 && initialEndpoint>initial &&
+                last>initialEndpoint && lastEndpoint>last;
+            if(!((FrameworkElement)held.FindName("ErrorBox")).IsVisible || !pick.IsVisible ||
+               pick.IsEnabled!=productEnabled || frozenOrdered!=productEnabled || start.IsEnabled || start.IsDefault ||
+               !recovery.IsVisible || recovery.SelectedIndex!=-1 ||
                ((TabSurface)held.FindName("Surface")).IsVisible || profile.HasRequestedSpaceEnvironment(id) ||
                first.Pending() || second.Pending())
-                throw new InvalidOperationException("Ordinary canonical V3 restore enabled a renderer, route traffic or staged V3 launch.");
+                throw new InvalidOperationException("Canonical V3 held UI did not match its gate, frozen ordered route, or renderer/traffic boundary.");
+            Console.WriteLine($"PASS held canonical V3 controls match the explicit product gate (enabled={productEnabled}), with no traffic.");
         }
         finally {held.Close();}
 
-        // Test assembly reflection invokes the actual bridge with the V3 product entry still off.
+        // Reflection is used only while the product entry is still staged off;
+        // the enabled candidate must use the real production entry.
         try
         {
-            await CheckCanonicalChainWindowAsync(archive,profile,id,tabId,udf,seedAddress,seedMarker,first,second,false,token);
-            await CheckCanonicalChainWindowAsync(archive,profile,id,tabId,udf,seedAddress,seedMarker,first,second,true,token);
+            await CheckCanonicalChainWindowAsync(archive,profile,id,tabId,udf,seedAddress,seedMarker,first,second,false,productEnabled,token);
+            await CheckCanonicalChainWindowAsync(archive,profile,id,tabId,udf,seedAddress,seedMarker,first,second,true,productEnabled,token);
         }
         finally {app.Resources.MergedDictionaries.Remove(resources);}
         var saved=profile.Store.LoadSession().Spaces.Single();
@@ -134,10 +150,11 @@ internal static partial class CanonicalManagedProfileSmoke
             await ExclusivePersistentSpaceSmoke.CheckAsync(after.Core,seedMarker,seedAddress,token);
         }
         Console.WriteLine("PASS actual held MainWindow bridge with canonical App.Profile V3 HTTP chain, entry refusal without an exit connection, and normal storage after retirement");
+        await CheckCanonicalNamedChainReserveMenuAsync(root,token);
     }
 
     private static async Task CheckCanonicalChainWindowAsync(string archive,BrowserProfile profile,Guid id,Guid tabId,string udf,
-        string seedAddress,string seedMarker,TcpListener first,TcpListener second,bool reject,CancellationToken token)
+        string seedAddress,string seedMarker,TcpListener first,TcpListener second,bool reject,bool productEnabled,CancellationToken token)
     {
         using var stop=CancellationTokenSource.CreateLinkedTokenSource(token);
         string scenario=reject?"entry refusal":"ordered marker";
@@ -159,11 +176,19 @@ internal static partial class CanonicalManagedProfileSmoke
             Console.WriteLine($"Canonical V3 phase: start exact engine, {scenario}.");
             window.Show();
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
-            if(await window.StartHeldManagedSpaceAsync(id,archive,token) || window.HasManagedPersistentLatch)
-                throw new InvalidOperationException("Default product unexpectedly enabled V3.");
-            var bridge=typeof(MainWindow).GetMethod("StartHeldManagedSpaceCoreAsync",hidden)!;
-            if(!await (Task<bool>)bridge.Invoke(window,[id,archive,token,null,null,true])!)
-                throw new InvalidOperationException("Actual held MainWindow refused canonical V3 startup.");
+            bool started=await window.StartHeldManagedSpaceAsync(id,archive,token);
+            if(productEnabled)
+            {
+                if(!started)throw new InvalidOperationException("The enabled production entry refused its exact canonical V3 route.");
+            }
+            else
+            {
+                if(started || window.HasManagedPersistentLatch)
+                    throw new InvalidOperationException("Default product unexpectedly enabled V3.");
+                var bridge=typeof(MainWindow).GetMethod("StartHeldManagedSpaceCoreAsync",hidden)!;
+                if(!await (Task<bool>)bridge.Invoke(window,[id,archive,token,null,null,true])!)
+                    throw new InvalidOperationException("Actual held MainWindow refused canonical V3 startup.");
+            }
             var core=((Grid)surface.Content).Children.OfType<WebView2>().Single(v=>v.IsVisible).CoreWebView2
                 ?? throw new InvalidOperationException("No attached browser.");
             if(!window.HasManagedPersistentLatch || !window.ExcludesPublicIntegrations || window.ManagedTemporaryPortForFixture is null ||
