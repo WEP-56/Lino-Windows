@@ -178,7 +178,7 @@ public partial class MainWindow
                 var urls=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 foreach(var b in store.GetBookmarks(Space.Id,query,3))
                     if(urls.Add(b.Url))AddRow("Bookmark",b.Title,b.Url,()=>Navigate(b.Url));
-                foreach(var h in store.GetHistory(Space.Id,query,5))
+                foreach(var h in RankedLauncherHistory(query))
                     if(urls.Add(h.Url))AddRow("History",h.Title,h.Url,()=>Navigate(h.Url));
                 foreach(var (name,target) in AddressBar.AISuggestions(query,settings,Space))
                     if(target!=uri&&urls.Add(target.AbsoluteUri))

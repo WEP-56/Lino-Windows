@@ -5,5 +5,5 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
   </PropertyGroup>
-  <ItemGroup><Compile Include="../../src/Lino.Windows/Visual/LauncherLayout.cs" Link="LauncherLayout.cs"/></ItemGroup>
+  <ItemGroup><ProjectReference Include="../../src/Lino.Core/Lino.Core.csproj"/><Compile Include="../../src/Lino.Windows/Visual/LauncherLayout.cs" Link="LauncherLayout.cs"/></ItemGroup>
 </Project>

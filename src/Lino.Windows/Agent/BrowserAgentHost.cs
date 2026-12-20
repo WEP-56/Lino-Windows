@@ -47,16 +47,16 @@ public sealed class BrowserAgentHost : IDisposable
                         DispatcherPriority.Background, deadline.Token).Task.ConfigureAwait(false);
                     finish = complete;
                     await AgentContract.WriteAsync(pipe, reply, AgentContract.ReplyLimit, deadline.Token).ConfigureAwait(false);
-                    replied = true;
                     // DisconnectNamedPipe can discard buffered reply bytes. Keep the pipe
                     // open until the one-request client closes, within the existing deadline.
-                    await pipe.ReadAsync(new byte[1], deadline.Token).ConfigureAwait(false);
+                    replied = await pipe.ReadAsync(new byte[1].AsMemory(), deadline.Token).ConfigureAwait(false) == 0;
                 } catch (Exception e) when (e is IOException or JsonException or InvalidDataException or OperationCanceledException) {
                     // Malformed/disconnected/timed-out clients do not terminate the endpoint.
                 } finally {
                     if (finish is { } complete)
                         _ = dispatcher.InvokeAsync(() => complete(replied && !stopToken.IsCancellationRequested), DispatcherPriority.Background);
-                    if (!stopToken.IsCancellationRequested && pipe.IsConnected) pipe.Disconnect();
+                    // An EOF can leave a broken (not connected) instance; reset it too.
+                    if (!stopToken.IsCancellationRequested) pipe.Disconnect();
                 }
             }
         } catch (Exception e) when (stopToken.IsCancellationRequested && e is OperationCanceledException or ObjectDisposedException or IOException) { }

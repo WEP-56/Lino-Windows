@@ -14,10 +14,20 @@ public partial class MainWindow
     private List<(SuggestionRow Row,string Url)> addressRows=[];
     private int addressIndex=-1;
     private void CloseAddressSuggestions(){if(addressPopup!=null)addressPopup.IsOpen=false;addressPopup=null;addressSuggestionList=null;addressRows=[];addressIndex=-1;}
+    private IReadOnlyList<HistoryEntry> RankedLauncherHistory(string query)
+    {
+        const int limit = 5;
+        if (query.Length == 0) return store.GetHistory(Space.Id, limit:limit);
+        var ranked = LauncherHistoryRanker.Rank(store.GetHistory(Space.Id,limit:LauncherHistoryRanker.CandidateLimit),
+            query,limit,DateTimeOffset.UtcNow);
+        // Preserve previous literal lookup for older hits outside the ranking window.
+        return ranked.Count > 0 ? ranked : store.GetHistory(Space.Id,query,limit);
+    }
+
     private void RefreshAddressSuggestions(){
         if(AddressEdit.Visibility!=Visibility.Visible){CloseAddressSuggestions();return;}
         var query=AddressEdit.Text.Trim();var matches=store.GetBookmarks(Space.Id,query,3).Select(b=>(Icon:"Bookmark",b.Title,b.Url))
-            .Concat(store.GetHistory(Space.Id,query,5).Select(h=>(Icon:"History",h.Title,h.Url))).DistinctBy(r=>r.Url).Take(6).ToList();
+            .Concat(RankedLauncherHistory(query).Select(h=>(Icon:"History",h.Title,h.Url))).DistinctBy(r=>r.Url).Take(6).ToList();
         if(AddressBar.AISuggestions(query,settings,Space).FirstOrDefault() is {Url:{ } aiUrl,Engine:var engine} &&
             !matches.Any(m=>m.Url.Equals(aiUrl.AbsoluteUri,StringComparison.OrdinalIgnoreCase)))
             matches.Add(("Search",L("Ask ","问 ")+engine,aiUrl.AbsoluteUri));
