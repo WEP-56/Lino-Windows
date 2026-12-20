@@ -44,6 +44,7 @@ internal static class Program
                 var (code, result) = await Invoke(args[0], "tabs --json");
                 if (code != 0 || (string?)result["tabs"]![0]!["url"] != "https://local.example" ||
                     (string?)result["tabs"]![0]!["title"] != "Fixture tab") throw new Exception("CLI did not round-trip local fixture.");
+                await CheckMcpRoundTrip(args[0]);
                 var (badRequest, badFocus) = await Invoke(args[0], $"tab request-focus {Guid.NewGuid()} {tab} --json");
                 if (badRequest == 0 || (string?)badFocus["code"] != "FOCUS_UNAVAILABLE" || focusDelivery.Task.IsCompleted)
                     throw new Exception("An out-of-scope tab focus request reached the fixture.");
@@ -66,6 +67,42 @@ internal static class Program
         Console.WriteLine("Windows local pipe ACL, typed CLI reply, scoped focus/find proposals, offline after disable: passed.");
         return 0;
     }
+    static async Task CheckMcpRoundTrip(string exe)
+    {
+        using var process = Process.Start(new ProcessStartInfo(Path.GetFullPath(exe), "mcp") {
+            UseShellExecute=false, RedirectStandardInput=true, RedirectStandardOutput=true
+        }) ?? throw new InvalidOperationException("Failed to launch the test MCP client.");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        try
+        {
+            async Task<JsonNode> Exchange(string request)
+            {
+                await process.StandardInput.WriteLineAsync(request.AsMemory(),timeout.Token);
+                await process.StandardInput.FlushAsync(timeout.Token);
+                var line=await process.StandardOutput.ReadLineAsync(timeout.Token);
+                return line is not null ? JsonNode.Parse(line)! :
+                    throw new InvalidOperationException("MCP closed before the response.");
+            }
+            var init=await Exchange("""{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}""");
+            if ((int?)init["id"]!=1 || init["result"]?["protocolVersion"] is null)
+                throw new InvalidOperationException("MCP initialization failed.");
+            var tools=await Exchange("""{"jsonrpc":"2.0","id":2,"method":"tools/list"}""");
+            if (tools["result"]?["tools"]?.AsArray().Any(t=>(string?)t?["name"]=="lino_tab")!=true)
+                throw new InvalidOperationException("MCP tab listing was not advertised.");
+            var list=await Exchange("""{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"lino_tab","arguments":{"action":"list"}}}""");
+            string? text=(string?)list["result"]?["content"]?[0]?["text"];
+            var tab=text is null ? null : JsonNode.Parse(text)?["tabs"]?[0];
+            if ((int?)list["id"]!=3 || (string?)tab?["title"]!="Fixture tab" ||
+                (string?)tab?["url"]!="https://local.example")
+                throw new InvalidOperationException("MCP did not return scoped tab metadata through the live local pipe.");
+            process.StandardInput.Close();
+            await process.WaitForExitAsync(timeout.Token);
+            if(process.ExitCode!=0)throw new InvalidOperationException("MCP stdio client did not shut down cleanly.");
+            Console.WriteLine("PASS MCP stdio initialize, discovery, scoped tab listing, and shutdown");
+        }
+        finally { if(!process.HasExited)process.Kill(); }
+    }
+
     static async Task<(int,JsonObject)> Invoke(string exe,string args)
     {
         using var p = Process.Start(new ProcessStartInfo(Path.GetFullPath(exe),args) { UseShellExecute=false, RedirectStandardOutput=true })!;

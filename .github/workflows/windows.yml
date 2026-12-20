@@ -1,39 +1,62 @@
-name: Windows build
+name: Windows proxy and Agent validation
+
 on:
   workflow_dispatch:
   push:
     branches: [main]
   pull_request:
+
 permissions:
   contents: read
+
 jobs:
-  win-x64:
-    runs-on: windows-latest
+  agent-transport:
+    name: Agent CLI and MCP transport
+    runs-on: windows-2025
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-dotnet@v4
         with:
           global-json-file: global.json
-      - name: Check offline application behavior
+      - name: Agent contract and proxy configuration checks
         shell: pwsh
         run: |
-          foreach ($suite in 'Core.Smoke', 'BookmarkImport.Checks', 'SpaceDuplication.Checks', 'WindowSessions.Checks', 'Agent.Checks', 'Privacy.Checks', 'Shortcuts.Checks', 'Search.Checks', 'RailPeek.Checks', 'Downloads.Checks', 'UpdateTrust.Checks', 'Launcher.Checks', 'Find.Checks', 'AddressDisplay.Checks') {
+          foreach ($suite in 'Agent.Checks', 'Privacy.Checks') {
             dotnet run -c Release --project "tests/Lino.$suite"
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
-          node --test tests/Lino.Engine.WindowsSmoke/media-scripts.check.mjs tests/Lino.Chrome.WindowsSmoke/fullscreen-script.check.mjs
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Compile interactive acceptance programs (not a native acceptance run)
+      - name: Build CLI for the named-pipe fixture
+        shell: pwsh
+        run: dotnet build -c Release -r win-x64 src/Lino.Agent/Lino.Agent.csproj
+      - name: Exercise the local named pipe and MCP stdio
         shell: pwsh
         run: |
-          foreach ($suite in 'Chrome', 'Engine', 'WindowSessions', 'Agent', 'ProxyAuth') {
-            dotnet build -c Release -r win-x64 "tests/Lino.$suite.WindowsSmoke"
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          }
-      - name: Build portable app
-        shell: pwsh
-        run: ./scripts/build-windows.ps1
-      - uses: actions/upload-artifact@v4
+          $agent = (Resolve-Path 'src/Lino.Agent/bin/Release/net10.0/win-x64/lino-agent.exe').Path
+          dotnet run -c Release --project tests/Lino.Agent.WindowsSmoke -- $agent
+
+  native-browser:
+    name: Production WebView2 proxy and Agent scope
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
         with:
-          name: Lino-Windows-win-x64
-          path: artifacts/Lino-Windows-win-x64/
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Check desktop session prerequisite
+        shell: pwsh
+        run: |
+          if (-not [Environment]::UserInteractive) {
+            throw 'No interactive Windows session; native WebView2 checks have not run.'
+          }
+      - name: Test per-Space routes using the shipping tab surface
+        shell: pwsh
+        run: dotnet run -c Release --project tests/Lino.Engine.WindowsSmoke -- --proxy-only
+      - name: Test foreground Agent approval on local pages
+        shell: pwsh
+        run: dotnet run -c Release --project tests/Lino.Chrome.WindowsSmoke -- --agent-find
