@@ -147,6 +147,14 @@
        <TextBlock x:Name="ErrorTitle" FontSize="22" FontWeight="SemiBold"/><TextBlock x:Name="ErrorText" TextWrapping="Wrap" Margin="0,10,0,14" Foreground="{DynamicResource LinoTextSecondary}"/>
        <Button x:Name="RetryButton" HorizontalAlignment="Left" Background="{DynamicResource LinoStateHover}" Padding="16,6"/>
        <StackPanel x:Name="ManagedSpaceRecovery" Visibility="Collapsed">
+        <StackPanel x:Name="HeldManagedStartPanel" Visibility="Collapsed" Margin="0,0,0,16">
+         <TextBlock x:Name="HeldManagedArchiveStatus" TextWrapping="Wrap" Margin="0,0,0,8"
+                    Foreground="{DynamicResource LinoTextSecondary}" AutomationProperties.LiveSetting="Polite"/>
+         <WrapPanel>
+          <Button x:Name="PickHeldManagedArchive" Padding="16,6" Margin="0,0,8,4"/>
+          <Button x:Name="StartHeldManagedButton" IsEnabled="False" Padding="16,6" Margin="0,0,0,4"/>
+         </WrapPanel>
+        </StackPanel>
         <TextBlock x:Name="ManagedSpaceRecoveryLabel" TextWrapping="Wrap" Margin="0,0,0,6"/>
         <ComboBox x:Name="ManagedSpaceRecoveryRoute" MinHeight="32"/>
         <Button x:Name="DisableManagedSpaceButton" IsEnabled="False" HorizontalAlignment="Left" Margin="0,12,0,0" Padding="16,6"/>

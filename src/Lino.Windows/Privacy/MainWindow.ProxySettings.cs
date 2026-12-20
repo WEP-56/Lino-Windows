@@ -1,4 +1,9 @@
+using System.IO;
 using System.Runtime.InteropServices;
+using System.Windows.Controls;
+using Lino.Windows.Engine;
+using Microsoft.Web.WebView2.Wpf;
+using Microsoft.Win32;
 using System.Windows;
 using Lino.Core;
 using Lino.Core.Privacy;
@@ -104,9 +109,12 @@ public partial class MainWindow
         }
     }
 
+    private bool SharedManagedSpaceLatched => Application.Current.Windows.OfType<MainWindow>()
+        .Any(window=>ReferenceEquals(window.profile,profile) && window.HasManagedPersistentLatch);
+
     private void OpenSpaceProxy()
     {
-        if (privateMode) return;
+        if (privateMode || SharedManagedSpaceLatched) return;
         if (Privacy.SpacePrivacyDialog.Edit(this,Space,settings.SavedProxies,SpaceSettingsTargets,SaveNamedProxies,RequiresSpaceProxyRestart,
             focusProxy:true,applyFixedRoute:TryApplyFixedSpaceRouteAsync)) ProfileChanged();
     }
@@ -117,11 +125,32 @@ public partial class MainWindow
     private bool managedIntentConfirmationOpen;
 
     private bool CanChangeManagedSpaceIntent(SpaceState space) =>
-        ManagedNormalSpaceMenuEnabled && ready && !privateMode &&
+        ManagedNormalSpaceMenuEnabled && ready && !privateMode && managedPersistentScope is null &&
         OperatingSystem.IsWindows() && RuntimeInformation.ProcessArchitecture==Architecture.X64 &&
         ReferenceEquals(Space,space) && Application.Current.Windows.OfType<MainWindow>().Count()==1 &&
         !fullscreen && !videoFullscreen && !Surface.HasLiveDownload &&
         !profile.HasPendingNativeSpaceWork(space.Id) && !Surface.HasPendingNativeWork(space.Id.ToString());
+
+    private bool CanReserveManagedSpace(SpaceState space)
+    {
+        if (!CanChangeManagedSpaceIntent(space) || HasManagedPersistentLatch || Active is not { } tab ||
+            rendererSpaces.GetValueOrDefault(tab.Id)!=space.Id ||
+            !Surface.HasReadyDocument(space.Id.ToString(),tab.Id.ToString(),LocalDetails(tab).Url))
+            return false;
+        try
+        {
+            string expected=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "LinoBrowser","WebView2",space.Id.ToString("N"));
+            return ManagedWebViewProfileTarget.HasExistingOrdinaryProfile(expected) &&
+                Surface.Content is Grid grid && grid.Children.OfType<WebView2>().Any(view=>view.IsVisible &&
+                    view.CoreWebView2 is { } core && ManagedWebViewProfileTarget.MatchesOrdinaryProfile(core,expected));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or COMException or InvalidOperationException or ArgumentException)
+        {return false;}
+    }
+
+    private static bool IsFixedLocalPath(string path) => Path.IsPathFullyQualified(path) &&
+        Path.GetPathRoot(path) is {Length:3} root && root[1]==':' && new DriveInfo(root).DriveType==DriveType.Fixed;
 
     private SavedProxyProfile? CurrentReservableManagedRoute(SpaceState space)
     {
@@ -166,21 +195,118 @@ public partial class MainWindow
         ManagedSpaceRecoveryRoute.DisplayMemberPath=nameof(ManagedRouteChoice.Label);
         ManagedSpaceRecoveryRoute.ItemsSource=routes;
         ManagedSpaceRecoveryRoute.SelectedIndex=-1;
+        RefreshHeldManagedStart();
         if (routes.Length==0) ErrorText.Text=L("Ordinary browsing is blocked. Add a fixed saved proxy in Settings to recover this Space.",
             "普通浏览已停用。请先在设置中添加固定代理，再恢复此空间。");
+    }
+
+    private sealed record HeldManagedArchive(Guid SpaceId,SavedProxyProfile Route,string Path);
+    private HeldManagedArchive? heldManagedArchive;
+    private bool heldManagedStartBusy;
+
+    private void BindHeldManagedStart()
+    {
+        PickHeldManagedArchive.Content=L("Choose local ZIP…","选择本地 ZIP…");
+        StartHeldManagedButton.Content=L("Start managed proxy","启动托管代理");
+        PickHeldManagedArchive.Click+=(_,_)=>ChooseHeldManagedArchive();
+        StartHeldManagedButton.Click+=async (_,_)=>await StartHeldManagedFromUiAsync();
+    }
+
+    private void ClearHeldManagedArchive() => heldManagedArchive=null;
+
+    private SavedProxyProfile? HeldManagedStartRoute(SpaceState space) =>
+        ManagedPersistentBrowserEnabled && !HasManagedPersistentLatch && CanChangeManagedSpaceIntent(space) &&
+        settings.OnboardingComplete && Active is not null && profile.IsCurrentForManagedStartup &&
+        !profile.HasRequestedSpaceEnvironment(space.Id)
+            ? ManagedSpaceIntent.ResolveExactSavedRoute(space.Preferences,settings.SavedProxies) : null;
+
+    private void RefreshHeldManagedStart()
+    {
+        bool show=ManagedNormalSpaceMenuEnabled && ManagedPersistentBrowserEnabled;
+        HeldManagedStartPanel.Visibility=show?Visibility.Visible:Visibility.Collapsed;
+        if (!show) return;
+        var route=HeldManagedStartRoute(Space);
+        if (heldManagedArchive is { } selected && (selected.SpaceId!=Space.Id || selected.Route!=route)) ClearHeldManagedArchive();
+        PickHeldManagedArchive.IsEnabled=!heldManagedStartBusy && route is not null;
+        StartHeldManagedButton.IsEnabled=PickHeldManagedArchive.IsEnabled && heldManagedArchive is not null;
+        HeldManagedArchiveStatus.Text=heldManagedStartBusy
+            ? L("Starting the managed proxy…","正在启动托管代理…")
+            : route is null
+                ? L("Starting is unavailable. This Space stays blocked. You can recover below or try again after restarting.",
+                    "暂时无法启动。此空间仍禁止浏览。你可以在下方恢复，或重启后重试。")
+                : heldManagedArchive is null
+                    ? L("Choose the official sing-box 1.14.7 Windows x64 ZIP. Lino does not download it or save your selection.",
+                        "请选择官方 sing-box 1.14.7 Windows x64 ZIP。Lino 不会下载或保存本次选择。")
+                    : L("Local ZIP selected. Lino will verify it before starting.","已选择本地 ZIP。Lino 会先校验再启动。");
+    }
+
+    private void ChooseHeldManagedArchive()
+    {
+        var space=Space;
+        if (heldManagedStartBusy || HeldManagedStartRoute(space) is not { } route) return;
+        var picker=new OpenFileDialog
+        {
+            Title=L("Choose the official sing-box 1.14.7 Windows x64 ZIP","选择官方 sing-box 1.14.7 Windows x64 ZIP"),
+            CheckFileExists=true,Multiselect=false,Filter=L("ZIP archives (*.zip)|*.zip","ZIP 压缩包 (*.zip)|*.zip")
+        };
+        if (picker.ShowDialog(this)!=true || !ready) return;
+        if (ReferenceEquals(Space,space) && HeldManagedStartRoute(space)==route && IsFixedLocalPath(picker.FileName))
+        {
+            heldManagedArchive=new(space.Id,route,picker.FileName);
+            RefreshHeldManagedStart();
+            return;
+        }
+        ClearHeldManagedArchive();
+        RefreshHeldManagedStart();
+        HeldManagedArchiveStatus.Text=L("Choose a ZIP on a local fixed drive for the current held Space.",
+            "请为当前暂停的空间选择本地固定磁盘上的 ZIP。");
+    }
+
+    private async Task StartHeldManagedFromUiAsync()
+    {
+        if (heldManagedStartBusy || heldManagedArchive is not { } archive || Space.Id!=archive.SpaceId ||
+            HeldManagedStartRoute(Space)!=archive.Route) return;
+        heldManagedStartBusy=true;
+        ClearHeldManagedArchive();
+        RefreshHeldManagedStart();
+        ManagedSpaceRecoveryRoute.IsEnabled=false;
+        DisableManagedSpaceButton.IsEnabled=false;
+        using var closed=new CancellationTokenSource();
+        void OnClosed(object? sender,EventArgs args)=>closed.Cancel();
+        Closed+=OnClosed;
+        bool started=false;
+        try { started=await StartHeldManagedSpaceAsync(archive.SpaceId,archive.Path,closed.Token); }
+        catch (Exception)
+        {
+            // The engine owns cleanup and never hands this window to the ordinary renderer.
+        }
+        finally
+        {
+            Closed-=OnClosed;
+            heldManagedStartBusy=false;
+            if (ready)
+            {
+                ManagedSpaceRecoveryRoute.IsEnabled=true;
+                DisableManagedSpaceButton.IsEnabled=ManagedSpaceRecoveryRoute.SelectedItem is ManagedRouteChoice;
+                RefreshHeldManagedStart();
+                if (!started && Space.Id==archive.SpaceId)
+                    HeldManagedArchiveStatus.Text=L("Could not start the managed proxy. This Space stays blocked. Use recovery below or try again after restarting.",
+                        "未能启动托管代理。此空间仍禁止浏览。请在下方恢复，或重启后重试。");
+            }
+        }
     }
 
     private void ReserveCurrentManagedSpace()
     {
         var space=Space;
-        if (!CanChangeManagedSpaceIntent(space) || CurrentReservableManagedRoute(space) is not { } route) return;
+        if (!CanReserveManagedSpace(space) || CurrentReservableManagedRoute(space) is not { } route) return;
         ConfirmManagedIntentAndQuit(space,route,disable:false,capturedIntent:null);
     }
 
     private void DisableCurrentManagedSpace()
     {
         var space=Space;
-        if (!CanChangeManagedSpaceIntent(space) ||
+        if (heldManagedStartBusy || !CanChangeManagedSpaceIntent(space) ||
             !space.Preferences.TryGetValue(ManagedSpaceIntent.Preference,out var capturedIntent) ||
             ManagedSpaceRecoveryRoute.SelectedItem is not ManagedRouteChoice choice) return;
         ConfirmManagedIntentAndQuit(space,choice.Route,disable:true,capturedIntent:capturedIntent);
@@ -189,10 +315,10 @@ public partial class MainWindow
     private void ConfirmManagedIntentAndQuit(SpaceState space,SavedProxyProfile route,bool disable,string? capturedIntent)
     {
         if (managedIntentConfirmationOpen) return;
-        bool InputsAreCurrent()=>CanChangeManagedSpaceIntent(space) && (disable
+        bool InputsAreCurrent()=>!heldManagedStartBusy && CanChangeManagedSpaceIntent(space) && (disable
             ? space.Preferences.TryGetValue(ManagedSpaceIntent.Preference,out var intent) && intent==capturedIntent &&
               ManagedRecoveryRoutes().Contains(route)
-            : CurrentReservableManagedRoute(space)==route);
+            : CanReserveManagedSpace(space) && CurrentReservableManagedRoute(space)==route);
         if (!InputsAreCurrent()) return;
         managedIntentConfirmationOpen=true;
         try
@@ -234,6 +360,7 @@ public partial class MainWindow
 
     internal bool SaveNamedProxies(IReadOnlyList<SavedProxyProfile> proxies)
     {
+        if (SharedManagedSpaceLatched) return false;
         var old = settings.SavedProxies;
         settings.SavedProxies = [..proxies];
         if (profile.SaveSettings()) return true;

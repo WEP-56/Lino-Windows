@@ -311,7 +311,8 @@ internal sealed class ManagedTemporaryProxySession : IAsyncDisposable
     {
         var options=env.CreateCoreWebView2ControllerOptions();
         options.IsInPrivateModeEnabled=target.InPrivate;
-        if(target.RequiredProfileName is { } name) options.ProfileName=name;
+        if(target.RequiredProfileName is { } expected && options.ProfileName!=expected)
+            throw new InvalidOperationException("The native default profile option must be empty.");
         return options;
     }
 

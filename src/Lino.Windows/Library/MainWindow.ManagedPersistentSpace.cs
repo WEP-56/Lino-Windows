@@ -49,7 +49,7 @@ public partial class MainWindow
     {
         var application=Application.Current;
         if (application is null || cancellationToken.IsCancellationRequested || !ready || privateMode ||
-            HasManagedPersistentLatch || !settings.OnboardingComplete || Space.Id!=spaceId || Active is null ||
+            HasManagedPersistentLatch || !settings.OnboardingComplete || Space.Id!=spaceId || Active is not { } startupTab ||
             application.Windows.OfType<MainWindow>().Any(window=>window!=this) ||
             application.Windows.OfType<Window>().Any(window=>window!=this && window.IsVisible) ||
             profile.HasRequestedSpaceEnvironment(spaceId) || profile.HasPendingNativeSpaceWork(spaceId) ||
@@ -98,6 +98,10 @@ public partial class MainWindow
             ShellGrid.IsEnabled=true;
             profile.Windows.Focus(cursor);
             await ShowActive();
+            token.ThrowIfCancellationRequested();
+            if (managedWindowClosed || Space.Id!=spaceId || Active!=startupTab ||
+                !Surface.HasAttachedManagedPersistentTab(spaceId,startupTab.Id,scope))
+                throw new InvalidOperationException("The exact managed Space tab could not attach. Ordinary browsing remains blocked.");
             return true;
         }
         catch
@@ -107,8 +111,16 @@ public partial class MainWindow
             profile.Windows.ReleaseHeldSpace(cursor);
             try
             {
-                if (scope is not null) await scope.DisposeAsync();
-                else if (!transferred) anchor.Dispose();
+                try
+                {
+                    foreach(var id in rendererSpaces.Where(pair=>pair.Value==spaceId).Select(pair=>pair.Key).ToArray())
+                        ReleaseRenderer(id);
+                }
+                finally
+                {
+                    if (scope is not null) await scope.DisposeAsync();
+                    else if (!transferred) anchor.Dispose();
+                }
             }
             finally
             {

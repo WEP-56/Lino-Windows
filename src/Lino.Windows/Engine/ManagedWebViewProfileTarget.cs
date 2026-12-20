@@ -51,7 +51,9 @@ internal sealed class ManagedWebViewProfileTarget
     }
     internal bool InPrivate=>fixtureRoot is null && persistentProfile is null;
     internal bool DeleteOnRetirement=>InPrivate;
-    internal string? RequiredProfileName=>persistentProfile is null?null:"Default";
+    // The ordinary controller leaves its option name empty. "Default" is a
+    // physical profile directory, not a named profile to set in the option.
+    internal string? RequiredProfileName=>persistentProfile is null?null:string.Empty;
 
     internal static (ManagedWebViewProfileTarget Target,SavedProxyProfile Route) ReservePersistent(Guid spaceId)
     {
@@ -156,8 +158,33 @@ internal sealed class ManagedWebViewProfileTarget
         string.Equals(Normalize(environment.UserDataFolder),Folder,StringComparison.OrdinalIgnoreCase);
 
     internal bool Matches(CoreWebView2 core) =>
-        core.Profile.IsInPrivateModeEnabled==InPrivate && Matches(core.Environment) &&
-        (RequiredProfileName is not { } name || string.Equals(core.Profile.ProfileName,name,StringComparison.OrdinalIgnoreCase));
+        persistentProfile is null
+            ? core.Profile.IsInPrivateModeEnabled==InPrivate && Matches(core.Environment)
+            : MatchesOrdinaryProfile(core,Folder);
+
+    internal static string ExpectedOrdinaryProfilePath(string udf) =>
+        Path.Combine(Normalize(udf),"EBWebView","Default");
+
+    internal static bool MatchesOrdinaryProfile(CoreWebView2 core,string udf)
+    {
+        var profile=core.Profile;
+        return core.BrowserProcessId!=0 && !profile.IsInPrivateModeEnabled && profile.ProfileName==string.Empty &&
+            Path.IsPathFullyQualified(core.Environment.UserDataFolder) && Path.IsPathFullyQualified(profile.ProfilePath) &&
+            string.Equals(Normalize(core.Environment.UserDataFolder),Normalize(udf),StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(Normalize(profile.ProfilePath),ExpectedOrdinaryProfilePath(udf),StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static bool HasExistingOrdinaryProfile(string udf)
+    {
+        if(!Path.IsPathFullyQualified(udf) || Path.GetPathRoot(udf) is not {Length:3} drive || drive[1]!=':' ||
+           new DriveInfo(drive).DriveType!=DriveType.Fixed) return false;
+        var chain=new Stack<string>();
+        for(DirectoryInfo? part=new(ExpectedOrdinaryProfilePath(udf));part is not null;part=part.Parent)
+            chain.Push(part.FullName);
+        foreach(string path in chain)
+            if(!PlainDirectory(path)) return false;
+        return true;
+    }
 
     private void RequirePersistentPath()
     {
@@ -172,14 +199,8 @@ internal sealed class ManagedWebViewProfileTarget
             if(policy?.GetValue(executable) is string {Length:>0} || policy?.GetValue("*") is string {Length:>0})
                 throw new InvalidOperationException("A WebView2 executable policy blocks managed Space activation.");
         }
-        if(Path.GetPathRoot(Folder) is not {Length:3} drive || drive[1]!=':' ||
-           new DriveInfo(drive).DriveType!=DriveType.Fixed)
-            throw new InvalidOperationException("A managed Space requires a fixed local profile folder.");
-        var chain=new Stack<string>();
-        for(DirectoryInfo? part=new(Folder);part is not null;part=part.Parent) chain.Push(part.FullName);
-        foreach(string path in chain)
-            if(!PlainDirectory(path))
-                throw new InvalidOperationException("The exact saved Space profile must exist without reparse points.");
+        if(!HasExistingOrdinaryProfile(Folder))
+            throw new InvalidOperationException("The exact existing Default profile must be local and have no reparse ancestors.");
     }
 
     private static bool PlainDirectory(string path) =>

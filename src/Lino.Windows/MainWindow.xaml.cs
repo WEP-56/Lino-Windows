@@ -251,6 +251,7 @@ public partial class MainWindow : Window
         ErrorTitle.Text=L("This page couldn’t be opened","无法打开此网页");
         RetryButton.Content=L("Try again","重试"); RetryButton.Click+=(_,_)=> { ErrorBox.Visibility=Visibility.Collapsed; _=ShowActive(retry:true); };
         BindManagedSpaceRecovery();
+        BindHeldManagedStart();
     }
 
     private Button MenuButton()
@@ -309,7 +310,7 @@ public partial class MainWindow : Window
             if(!privateMode)
             {
                 Item("Globe",L("Proxy for this Space…","此空间的代理…"),OpenSpaceProxy);
-                if(CanChangeManagedSpaceIntent(Space) && CurrentReservableManagedRoute(Space) is not null)
+                if(CanReserveManagedSpace(Space) && CurrentReservableManagedRoute(Space) is not null)
                     Item("Globe",L("Reserve managed proxy and quit…","预留托管代理并退出…"),ReserveCurrentManagedSpace);
                 Item("Settings",L("Settings","设置"),OpenSettings,"Ctrl+Comma");
             }
@@ -496,6 +497,7 @@ public partial class MainWindow : Window
         if(ManagedSpaceRecovery.Visibility==Visibility.Visible)
         {
             ManagedSpaceRecovery.Visibility=Visibility.Collapsed;
+            ClearHeldManagedArchive();
             RetryButton.Visibility=Visibility.Visible;
             ErrorTitle.Text=L("This page couldn’t be opened","无法打开此网页");
         }

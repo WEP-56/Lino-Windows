@@ -127,6 +127,18 @@ public sealed partial class TabSurface : ContentControl, IDisposable
         managedSession=scope;
     }
 
+    // Check native attachment, not HTTP success. InitializeAsync sets Wired
+    // only after this exact managed session has attached and verified the core.
+    internal bool HasAttachedManagedPersistentTab(Guid spaceId,Guid tabId,ManagedTemporaryProxySession scope)
+    {
+        VerifyAccess();
+        return !disposed && !managedStopping && managedPersistentSpace==spaceId &&
+            ReferenceEquals(managedSession,scope) &&
+            selected is { ManagedAttachStarted:true, PrivateMode:false, Core:{ BrowserProcessId:>0 } core } page &&
+            page.SpaceId==spaceId.ToString() && page.TabId==tabId.ToString() &&
+            !core.Profile.IsInPrivateModeEnabled && scope.CanNavigate();
+    }
+
     internal void StopManagedAdmission()
     {
         VerifyAccess();

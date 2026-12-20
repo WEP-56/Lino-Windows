@@ -74,7 +74,7 @@ internal static class CanonicalManagedProfileSmoke
         }
 
         string udf=Path.Combine(root,"WebView2",id.ToString("N"));
-        string browserFolder,profileName;
+        string browserFolder,profileName,observedProfilePath;
         using (var ordinaryDefaults=new TabSurface())
         {
             if (!SamePath(ordinaryDefaults.ProfileRoot,Path.GetDirectoryName(udf)!))
@@ -88,16 +88,18 @@ internal static class CanonicalManagedProfileSmoke
             profileName=core.Profile.ProfileName;
             var defaultOptions=core.Environment.CreateCoreWebView2ControllerOptions();
             bool exactUdf=SamePath(browserFolder,udf);
-            string? nativeProfilePath=core.Profile.ProfilePath;
-            bool profileUnderUdf=!string.IsNullOrWhiteSpace(nativeProfilePath) && Path.IsPathFullyQualified(nativeProfilePath) && IsDescendant(nativeProfilePath,udf);
-            bool nameMatches=string.Equals(profileName,"Default",StringComparison.OrdinalIgnoreCase);
-            string? profileLeaf=string.IsNullOrWhiteSpace(nativeProfilePath) ? null : Path.GetFileName(Path.TrimEndingDirectorySeparator(nativeProfilePath));
+            observedProfilePath=core.Profile.ProfilePath;
+            bool profileUnderUdf=!string.IsNullOrWhiteSpace(observedProfilePath) && Path.IsPathFullyQualified(observedProfilePath) && IsDescendant(observedProfilePath,udf);
+            bool exactProfilePath=profileUnderUdf && SamePath(observedProfilePath,Path.Combine(udf,"EBWebView","Default"));
+            bool exactNames=profileName=="" && defaultOptions.ProfileName=="";
+            string? syntheticRelative=profileUnderUdf ? Path.GetRelativePath(udf,observedProfilePath) : null;
+            bool matchesProduction=ManagedWebViewProfileTarget.MatchesOrdinaryProfile(core,udf);
             Console.WriteLine($"Canonical native profile: name={JsonSerializer.Serialize(profileName)}, " +
-                $"fresh option name={JsonSerializer.Serialize(defaultOptions.ProfileName)}, profile leaf={JsonSerializer.Serialize(profileLeaf)}, " +
-                $"inPrivate={core.Profile.IsInPrivateModeEnabled}, exactUdf={exactUdf}, profileUnderUdf={profileUnderUdf}, " +
-                $"expectedNameMatch={nameMatches}, nativePidPresent={core.BrowserProcessId!=0}.");
-            if (core.Profile.IsInPrivateModeEnabled || !nameMatches || !exactUdf || !profileUnderUdf)
-                throw new InvalidOperationException("The normal exclusive fixture did not open the canonical Default profile (see native profile diagnostics).");
+                $"fresh option name={JsonSerializer.Serialize(defaultOptions.ProfileName)}, synthetic relative profile path={JsonSerializer.Serialize(syntheticRelative)}, " +
+                $"inPrivate={core.Profile.IsInPrivateModeEnabled}, exactUdf={exactUdf}, exactProfilePath={exactProfilePath}, " +
+                $"exactNames={exactNames}, nativePidPresent={core.BrowserProcessId!=0}, matchesProduction={matchesProduction}.");
+            if (core.Profile.IsInPrivateModeEnabled || !exactNames || !exactUdf || !exactProfilePath || !matchesProduction)
+                throw new InvalidOperationException("The normal exclusive fixture did not open the exact canonical unnamed Default profile (see native profile diagnostics).");
         } // Exact ordinary browser retirement before taking the ownership lease.
 
         var profile=app.Profile; // The unmodified production App.Profile provider.
@@ -108,11 +110,12 @@ internal static class CanonicalManagedProfileSmoke
         try
         {
             bool exactTargetUdf=SamePath(target.Folder,browserFolder);
-            bool exactTargetName=string.Equals(target.RequiredProfileName,profileName,StringComparison.OrdinalIgnoreCase);
+            bool exactTargetName=target.RequiredProfileName=="" && profileName=="";
+            bool exactTargetPath=SamePath(ManagedWebViewProfileTarget.ExpectedOrdinaryProfilePath(target.Folder),observedProfilePath);
             bool owns=target.OwnsReservedPersistentSpace(id), bindingCurrent=target.IsReservationCurrent();
-            Console.WriteLine($"Canonical reserved target: exactTargetUdf={exactTargetUdf}, expectedNameMatch={exactTargetName}, " +
+            Console.WriteLine($"Canonical reserved target: exactTargetUdf={exactTargetUdf}, expectedNameMatch={exactTargetName}, exactTargetPath={exactTargetPath}, " +
                 $"inPrivate={target.InPrivate}, deleteOnRetirement={target.DeleteOnRetirement}, exactRoute={route==selected}, owns={owns}, current={bindingCurrent}.");
-            if (route!=selected || !exactTargetUdf || !exactTargetName || target.InPrivate || target.DeleteOnRetirement ||
+            if (route!=selected || !exactTargetUdf || !exactTargetName || !exactTargetPath || target.InPrivate || target.DeleteOnRetirement ||
                 !owns || !bindingCurrent)
                 throw new InvalidOperationException("Production did not reserve the exact canonical normal profile and saved binding.");
             bool duplicateDenied=false;
