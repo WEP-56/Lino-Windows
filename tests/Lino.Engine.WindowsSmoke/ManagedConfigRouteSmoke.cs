@@ -9,7 +9,7 @@ using Lino.Windows.Privacy;
 
 namespace Lino.Engine.WindowsSmoke;
 
-internal static class ManagedConfigRouteSmoke
+internal static partial class ManagedConfigRouteSmoke
 {
     // Only call with the executable just extracted from the fixture's
     // verified release. The upstream fixture never opens a connection.
