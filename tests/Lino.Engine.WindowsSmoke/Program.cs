@@ -18,9 +18,9 @@ static class Program
     [STAThread]
     static int Main(string[] args)
     {
-        if (args is not ([] or ["--proxy-only"] or ["--pip-probe"]))
+        if (args is not ([] or ["--proxy-only"] or ["--permissions-only"] or ["--pip-probe"]))
         {
-            Console.Error.WriteLine("Expected no arguments, --proxy-only, or --pip-probe.");
+            Console.Error.WriteLine("Expected no arguments, --proxy-only, --permissions-only, or --pip-probe.");
             return 2;
         }
         var folder = Path.Combine(Path.GetTempPath(),"Lino-Native-Smoke-"+Guid.NewGuid().ToString("N"));
@@ -34,7 +34,7 @@ static class Program
             var rc = 0;
             try {
                 if (args is ["--pip-probe"]) rc=await CheckPictureInPicture(surface,fixture);
-                else await Check(surface,fixture,args.Length!=0).WaitAsync(TimeSpan.FromSeconds(120));
+                else await Check(surface,fixture,args.FirstOrDefault()).WaitAsync(TimeSpan.FromSeconds(120));
             }
             catch (Exception ex) { Console.Error.WriteLine(ex); rc=1; }
             finally { surface.Dispose(); window.Close(); app.Shutdown(rc); }
@@ -65,7 +65,34 @@ static class Program
         return outcome=="PiP opened" ? 0 : 3;
     }
 
-    static async Task Check(TabSurface s,Fixture f,bool proxyOnly)
+    private static async Task CheckMediaPermissions(TabSurface surface,CoreWebView2Profile profileA,
+        CoreWebView2Profile profileB,string origin)
+    {
+        const string otherOrigin="https://other-permission-fixture.invalid"; // Stored only; never navigated.
+        await profileA.SetPermissionStateAsync(CoreWebView2PermissionKind.Camera,origin,CoreWebView2PermissionState.Deny);
+        await profileA.SetPermissionStateAsync(CoreWebView2PermissionKind.Microphone,origin,CoreWebView2PermissionState.Deny);
+        await profileA.SetPermissionStateAsync(CoreWebView2PermissionKind.Camera,otherOrigin,CoreWebView2PermissionState.Deny);
+        await profileA.SetPermissionStateAsync(CoreWebView2PermissionKind.Geolocation,origin,CoreWebView2PermissionState.Deny);
+        await profileB.SetPermissionStateAsync(CoreWebView2PermissionKind.Camera,origin,CoreWebView2PermissionState.Deny);
+        var rows=await surface.ReadSpaceMediaPermissionsAsync("space-A");
+        var camera=rows.Single(p=>p.Origin==origin && p.Kind==CoreWebView2PermissionKind.Camera);
+        if (rows.Count!=3 || camera.State!=CoreWebView2PermissionState.Deny ||
+            await surface.ResetSpaceMediaPermissionAsync("space-A",camera with { State=CoreWebView2PermissionState.Allow }) ||
+            !await surface.ResetSpaceMediaPermissionAsync("space-A",camera) ||
+            await surface.ResetSpaceMediaPermissionAsync("space-A",camera))
+            throw new Exception("Only the current selected media permission may be reset.");
+        if ((await surface.ReadSpaceMediaPermissionsAsync("space-A")).Count!=2 ||
+            !(await surface.ReadSpaceMediaPermissionsAsync("space-B")).Contains(camera) ||
+            await surface.ResetSpaceMediaPermissionsAsync("space-A")!=2 ||
+            !(await profileA.GetNonDefaultPermissionSettingsAsync()).Select(p=>p.PermissionKind)
+                .SequenceEqual([CoreWebView2PermissionKind.Geolocation]) ||
+            !(await surface.ReadSpaceMediaPermissionsAsync("space-B")).Contains(camera) ||
+            await surface.ResetSpaceMediaPermissionsAsync("space-A")!=0)
+            throw new Exception("Reset must preserve other origins, kinds and Spaces.");
+        Console.WriteLine("PASS native per-origin and bulk media permission reset, stale rejection, and Space isolation");
+    }
+
+    static async Task Check(TabSurface s,Fixture f,string? mode)
     {
         var latest=new Dictionary<string,TabPageState>();
         var media=new Dictionary<string,BrowserMediaState>();
@@ -142,9 +169,20 @@ static class Program
             }
         }
 
-        if (proxyOnly)
+        if (mode=="--proxy-only")
         {
             await CheckProxyRoutes();
+            return;
+        }
+        if (mode=="--permissions-only")
+        {
+            await s.ShowAsync("space-A","a",f.Url+"probe");
+            await Wait("first temporary profile loaded",()=>At("a","empty:none"));
+            var permissionViewerA=Guest(s);
+            await s.ShowAsync("space-B","b",f.Url+"probe");
+            await Wait("second temporary profile loaded",()=>At("b","empty:none"));
+            var permissionViewerB=Guest(s,except:permissionViewerA);
+            await CheckMediaPermissions(s,permissionViewerA.CoreWebView2.Profile,permissionViewerB.CoreWebView2.Profile,new Uri(f.Url).GetLeftPart(UriPartial.Authority));
             return;
         }
         s.PasswordAutosaveForSpace = id => id == "space-A";
@@ -193,18 +231,7 @@ static class Program
             profileB.PreferredTrackingPreventionLevel!=CoreWebView2TrackingPreventionLevel.Balanced)
             throw new Exception("Spaces did not use independent tracking prevention levels.");
         strictA=false;
-        var origin = new Uri(f.Url).GetLeftPart(UriPartial.Authority);
-        await profileA.SetPermissionStateAsync(CoreWebView2PermissionKind.Camera,origin,CoreWebView2PermissionState.Deny);
-        await profileA.SetPermissionStateAsync(CoreWebView2PermissionKind.Microphone,origin,CoreWebView2PermissionState.Deny);
-        await profileA.SetPermissionStateAsync(CoreWebView2PermissionKind.Geolocation,origin,CoreWebView2PermissionState.Deny);
-        await profileB.SetPermissionStateAsync(CoreWebView2PermissionKind.Camera,origin,CoreWebView2PermissionState.Deny);
-        if (await s.ResetSpaceMediaPermissionsAsync("space-A")!=2 ||
-            !(await profileA.GetNonDefaultPermissionSettingsAsync()).Select(p=>p.PermissionKind)
-                .SequenceEqual([CoreWebView2PermissionKind.Geolocation]) ||
-            !(await profileB.GetNonDefaultPermissionSettingsAsync()).Any(p=>p.PermissionKind==CoreWebView2PermissionKind.Camera) ||
-            await s.ResetSpaceMediaPermissionsAsync("space-A")!=0)
-            throw new Exception("Reset must affect only media permissions in the selected normal Space.");
-        Console.WriteLine("PASS native camera and microphone permission reset only affects selected Space");
+        await CheckMediaPermissions(s,profileA,profileB,new Uri(f.Url).GetLeftPart(UriPartial.Authority));
         await Wait("same origin isolated between Spaces",()=>At("b","empty:none"));
         await s.ShowAsync("space-A","a",null);
         await Wait("reactivating a tab does not navigate",()=>At("a","A:present")&&latest["a"].CanGoBack);

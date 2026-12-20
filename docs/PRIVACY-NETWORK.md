@@ -31,3 +31,17 @@ The generator verifies every compressed source digest and requires no network. T
 ### Tracking protection supplied by WebView2
 
 Space settings separately offer the WebView2 profile's **Strict** tracking-prevention level; otherwise Lino uses **Balanced**. A change takes effect on the Space's next navigation. Strict may interfere with some sites. Lino's own request and cosmetic rule exceptions do not override the underlying WebView2 tracking protection. This is not a replacement for upstream scriptlets or device, timezone, font and WebRTC isolation.
+
+### Saved website media permissions
+
+The [macOS browser delegate](https://github.com/the-lino/LinoBrowser/blob/6350d4030cf241f60efd526d4f69f75fe7427d5c/lino/Features/Tabs/Browser/TabBrowserPageDelegate.swift#L251-L290)
+remembers camera and microphone choices by hostname. Windows keeps the native
+[WebView2 profile permission settings](https://learn.microsoft.com/en-us/dotnet/api/microsoft.web.webview2.core.corewebview2profile.setpermissionstateasync):
+Settings → Spaces → Clear data → **Manage camera and microphone choices** shows
+saved choices by exact origin and kind, in the selected normal Space only.
+Resetting a confirmed row removes it so the site may ask again; it does not
+grant permission, affect active capture, or change another Space's choices.
+Open a webpage in that Space first so its browser profile is available.
+
+The native fixture uses two temporary profiles and no microphone or camera:
+`dotnet run -c Release --project tests/Lino.Engine.WindowsSmoke -- --permissions-only`.
