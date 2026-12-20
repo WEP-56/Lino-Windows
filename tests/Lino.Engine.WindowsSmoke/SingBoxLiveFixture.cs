@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
@@ -9,6 +10,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using Lino.Core.Privacy;
 using Lino.Windows.Engine;
+using Microsoft.Win32.SafeHandles;
 
 namespace Lino.Engine.WindowsSmoke;
 
@@ -69,20 +71,30 @@ internal static class SingBoxLiveFixture
                     new { action="reject" }
                 }}
             };
-            string configPath=Path.Combine(directory.FullName,"fixture.json");
-            await File.WriteAllBytesAsync(configPath,JsonSerializer.SerializeToUtf8Bytes(config));
+            byte[] configBytes=JsonSerializer.SerializeToUtf8Bytes(config);
             SavedProxyProfile profile;
-            using(var input=File.OpenRead(configPath))
+            using(var input=new MemoryStream(configBytes,writable:false))
                 profile=SingBoxListenerImport.Read(input,[]).Profiles.Single(p=>new Uri(p.Endpoint).Port==proxyPort);
 
+            using var job=CreateKillOnCloseJob();
             var start=new ProcessStartInfo(exe){WorkingDirectory=directory.FullName,UseShellExecute=false,
-                CreateNoWindow=true,RedirectStandardError=true,RedirectStandardOutput=true};
-            start.ArgumentList.Add("run");start.ArgumentList.Add("-c");start.ArgumentList.Add(configPath);
+                CreateNoWindow=true,RedirectStandardError=true,RedirectStandardOutput=true,RedirectStandardInput=true,
+                StandardInputEncoding=new System.Text.UTF8Encoding(false)};
+            // In the pinned source, "-c stdin" reads to EOF before parsing or starting listeners.
+            start.ArgumentList.Add("run");start.ArgumentList.Add("-c");start.ArgumentList.Add("stdin");
             using var child=Process.Start(start)??throw new InvalidOperationException("Could not start the pinned fixture runtime.");
             var errors=child.StandardError.ReadToEndAsync();
             var output=child.StandardOutput.ReadToEndAsync();
+            bool enrolled=false, routingProven=false;
             try
             {
+                if(!AssignProcessToJobObject(job,child.SafeHandle))
+                    throw new Win32Exception(Marshal.GetLastWin32Error(),
+                        "Could not assign the pinned fixture child to its Windows Job before providing config; this runner may restrict nested Jobs.");
+                enrolled=true;
+                using(var inputTimeout=new CancellationTokenSource(StartTimeout))
+                    await child.StandardInput.BaseStream.WriteAsync(configBytes.AsMemory(),inputTimeout.Token);
+                child.StandardInput.Close();
                 var until=DateTime.UtcNow+StartTimeout;
                 while(!child.HasExited && DateTime.UtcNow<until &&
                       (!OwnsListener(proxyPort,child.Id) || !OwnsListener(guardPort,child.Id)))
@@ -113,6 +125,7 @@ internal static class SingBoxLiveFixture
                 string rejected=$"http://lino-sing-box-denied.invalid:{originPort}/seed";
                 await Probe(surface,BlockedTab,rejected,p=>!p.IsLoading&&!string.IsNullOrEmpty(p.Error));
                 Console.WriteLine("PASS catch-all denied a non-fixture destination");
+                routingProven=true;
             }
             finally
             {
@@ -124,18 +137,78 @@ internal static class SingBoxLiveFixture
                 }
                 finally
                 {
-                    if(!child.HasExited) child.Kill(entireProcessTree:true);
-                    await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+                    bool liveAtClose=!child.HasExited;
+                    job.Dispose(); // Only the fixture owns this unnamed, non-inheritable handle.
+                    try
+                    {
+                        if(routingProven && !liveAtClose)
+                            throw new InvalidOperationException("The pinned fixture child exited before the Job was closed.");
+                        if(!enrolled && liveAtClose) child.Kill();
+                        await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+                    }
+                    catch
+                    {
+                        // Do not let a cleanup fallback turn a failed Job check into a pass.
+                        if(!child.HasExited) child.Kill();
+                        await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+                        throw;
+                    }
                     await Task.WhenAll(errors,output).WaitAsync(TimeSpan.FromSeconds(5));
                     if (OwnsListener(proxyPort,child.Id) || OwnsListener(guardPort,child.Id))
                         throw new InvalidOperationException("Pinned fixture listener still exists after shutdown.");
                 }
             }
-            Console.WriteLine("PASS pinned fixture process and listener shut down");
+            Console.WriteLine("PASS closing the fixture Job terminated the live pinned process and released both listeners");
             await VerifyReplacementAsync(child,guardPort);
         }
         finally { await DeleteFixtureAsync(directory); }
     }
+
+    private static SafeFileHandle CreateKillOnCloseJob()
+    {
+        var job=CreateJobObjectW(IntPtr.Zero,null);
+        if(job.IsInvalid)
+        {
+            int error=Marshal.GetLastWin32Error();
+            job.Dispose();
+            throw new Win32Exception(error,"Could not create the owned fixture Job.");
+        }
+        var limits=new JobExtendedLimits { Basic=new JobBasicLimits { Flags=0x2000 } }; // KILL_ON_JOB_CLOSE
+        if(SetInformationJobObject(job,9,ref limits,(uint)Marshal.SizeOf<JobExtendedLimits>())) return job;
+        int setError=Marshal.GetLastWin32Error();
+        job.Dispose();
+        throw new Win32Exception(setError,"Could not configure kill-on-close for the owned fixture Job.");
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct JobBasicLimits
+    {
+        public long ProcessTime, JobTime;
+        public uint Flags;
+        public nuint MinimumWorkingSet, MaximumWorkingSet;
+        public uint ActiveProcessLimit;
+        public nuint Affinity;
+        public uint PriorityClass, SchedulingClass;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct JobExtendedLimits
+    {
+        public JobBasicLimits Basic;
+        public ulong ReadOperations, WriteOperations, OtherOperations, ReadBytes, WriteBytes, OtherBytes;
+        public nuint ProcessMemory, JobMemory, PeakProcessMemory, PeakJobMemory;
+    }
+
+    [DllImport("kernel32.dll",ExactSpelling=true,CharSet=CharSet.Unicode,SetLastError=true)]
+    private static extern SafeFileHandle CreateJobObjectW(IntPtr attributes,string? name);
+
+    [DllImport("kernel32.dll",ExactSpelling=true,SetLastError=true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetInformationJobObject(SafeFileHandle job,int infoClass,ref JobExtendedLimits limits,uint length);
+
+    [DllImport("kernel32.dll",ExactSpelling=true,SetLastError=true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool AssignProcessToJobObject(SafeFileHandle job,SafeProcessHandle process);
 
     private static async Task DeleteFixtureAsync(DirectoryInfo directory)
     {
