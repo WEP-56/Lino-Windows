@@ -91,9 +91,9 @@ internal static class Program
                 throw new InvalidOperationException("MCP tab listing was not advertised.");
             var list=await Exchange("""{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"lino_tab","arguments":{"action":"list"}}}""");
             string? text=(string?)list["result"]?["content"]?[0]?["text"];
-            var tab=text is null ? null : JsonNode.Parse(text)?["tabs"]?[0];
-            if ((int?)list["id"]!=3 || (string?)tab?["title"]!="Fixture tab" ||
-                (string?)tab?["url"]!="https://local.example")
+            if ((int?)list["id"]!=3 || (bool?)list["result"]?["isError"]!=false || text is null ||
+                !text.Contains("Fixture tab | https://local.example",StringComparison.Ordinal) ||
+                text.Contains("/test",StringComparison.Ordinal) || text.Contains("q=hidden",StringComparison.Ordinal))
                 throw new InvalidOperationException("MCP did not return scoped tab metadata through the live local pipe.");
             process.StandardInput.Close();
             await process.WaitForExitAsync(timeout.Token);
