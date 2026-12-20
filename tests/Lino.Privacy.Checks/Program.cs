@@ -226,4 +226,35 @@ Check(true,BrowserPrivacy.PrefersStrictTracking(new Dictionary<string,string> { 
 Check(false,BrowserPrivacy.PrefersStrictTracking(new Dictionary<string,string>()),"Old saved Spaces preserve balanced tracking");
 Check(false,BrowserPrivacy.PrefersStrictTracking(new Dictionary<string,string> { [BrowserPrivacy.StrictTracking]="broken" }),"Invalid tracking values preserve balanced tracking");
 
+(IReadOnlyList<SavedProxyProfile> Profiles,int Skipped) ReadSingBox(string json,IReadOnlyList<SavedProxyProfile>? existing=null)
+{
+    using var stream=new MemoryStream(System.Text.Encoding.UTF8.GetBytes(json));
+    return SingBoxListenerImport.Read(stream,existing??[]);
+}
+var listeners=ReadSingBox("""
+    {"outbounds":[{"username":"do-not-copy","password":"fixture credential"}],"inbounds":[
+     {"type":"mixed","tag":"mixed-in","listen":"127.0.0.1","listen_port":1080},
+     {"type":"socks","listen":"::1","listen_port":1081,"users":[]},
+     {"type":"http","listen":"127.0.0.1","listen_port":8080,"tls":{"enabled":false}},
+     {"type":"http","listen":"127.0.0.1","listen_port":8081,"tls":{"enabled":true}},
+     {"type":"mixed","listen":"0.0.0.0","listen_port":1080},
+     {"type":"http","listen":"127.0.0.1","listen_port":1082,"users":[{"username":"a","password":"secret"}]},
+     {"type":"tun","tag":"ignored"}
+    ]}
+    """);
+Check(true,listeners.Profiles.Select(p=>p.Endpoint).SequenceEqual(["http://127.0.0.1:1080","socks5://[::1]:1081","http://127.0.0.1:8080"]),
+    "Only explicit loopback plain listeners are imported");
+Check(true,ReadSingBox("""{"inbounds":[{"type":"http","listen":"127.0.0.1","listen_port":8080,"version":["2"]}]}""").Skipped==1,
+    "An HTTP/2-only listener is not mislabeled as a plain HTTP proxy");
+Check(true,listeners.Skipped==4,"Unsupported listener types, wildcard bind, auth and TLS are visible in the skipped count");
+Check(true,listeners.Profiles.All(p=>p.Name.StartsWith("sing-box ",StringComparison.Ordinal)),
+    "Profile names never include configuration text or outbound credentials");
+Check(true,ReadSingBox("""{"inbounds":[{"type":"mixed","listen":"127.0.0.1","listen_port":1080}]}""",listeners.Profiles).Profiles.Count==0,
+    "Existing listener endpoints deduplicate without changing their profiles");
+RejectNamed(()=>ReadSingBox("""{"inbounds":[{"type":"http","listen":"127.0.0.1","listen_port":1080,"listen_port":1081}]}"""),
+    "Duplicate endpoint properties are rejected rather than silently choosing a route");
+RejectNamed(()=>ReadSingBox("""{"inbounds":{},"username":"private","password":"private"}"""),"Non-array inbounds are rejected");
+RejectNamed(()=>SingBoxListenerImport.Read(new MemoryStream(new byte[SingBoxListenerImport.MaxFileBytes+1]),[]),
+    "Local sing-box JSON import has a byte ceiling");
+
 Console.WriteLine($"Privacy/proxy: {checks} offline assertions passed; no URLs fetched.");

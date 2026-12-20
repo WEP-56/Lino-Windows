@@ -16,13 +16,14 @@ sealed class ProxyFixture : IDisposable
     readonly CancellationTokenSource stop = new();
     readonly ConcurrentQueue<string> requests = new();
     readonly string title;
-    public string Endpoint { get; }
+    public string Endpoint => $"http://127.0.0.1:{Port}";
+    public int Port { get; }
 
     public ProxyFixture(string title)
     {
         this.title = title;
         listener.Start();
-        Endpoint = $"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}";
+        Port = ((IPEndPoint)listener.LocalEndpoint).Port;
         _ = AcceptAsync(stop.Token);
     }
 

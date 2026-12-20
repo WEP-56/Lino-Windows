@@ -218,6 +218,13 @@ internal sealed class ProxyProfilePicker
         void ClearPreview() {
             candidate=[];notice.Text="";previewText.Text="";scroller.Visibility=Visibility.Collapsed;confirm.IsEnabled=false;
         }
+        void ShowPreview()
+        {
+            previewText.Text=string.Join(Environment.NewLine,candidate.Select(item=>
+                item.Name==item.Endpoint ? item.Endpoint : $"{item.Name} · {item.Endpoint}"));
+            scroller.Visibility=candidate.Count>0?Visibility.Visible:Visibility.Collapsed;
+            confirm.IsEnabled=candidate.Count>0;
+        }
         entry.TextChanged+=(_,_)=>ClearPreview();
         var preview=ToolWindow.Button(L("Preview","预览"),()=>{
             ClearPreview();
@@ -232,10 +239,7 @@ internal sealed class ProxyProfilePicker
             }
             notice.Text=candidate.Count==0?L("No new endpoints. Duplicates are skipped.","没有新地址，重复项会跳过。"):
                 L($"New endpoints: {candidate.Count}. Duplicates are skipped.",$"新增 {candidate.Count} 个代理地址，重复项已跳过。");
-            previewText.Text=string.Join(Environment.NewLine,candidate.Select(item=>
-                item.Name==item.Endpoint ? item.Endpoint : $"{item.Name} · {item.Endpoint}"));
-            scroller.Visibility=candidate.Count>0?Visibility.Visible:Visibility.Collapsed;
-            confirm.IsEnabled=candidate.Count>0;
+            ShowPreview();
         });
         var open=ToolWindow.Button(L("Open text file…","打开文本文件…"),()=>{
             var picker=new Microsoft.Win32.OpenFileDialog { CheckFileExists=true, Multiselect=false,
@@ -257,9 +261,36 @@ internal sealed class ProxyProfilePicker
             }
         });
 
-        open.HorizontalAlignment=HorizontalAlignment.Left;
-        open.Margin=new Thickness(0,0,0,8);
-        body.Children.Insert(body.Children.IndexOf(entry),open);
+        var openSingBox=ToolWindow.Button(L("Open sing-box JSON…","打开 sing-box JSON…"),()=>{
+            var picker=new Microsoft.Win32.OpenFileDialog { CheckFileExists=true,Multiselect=false,
+                Filter=L("JSON files (*.json)|*.json","JSON 文件 (*.json)|*.json") };
+            if (picker.ShowDialog(dialog)!=true) return;
+            ClearPreview();
+            try
+            {
+                var path=picker.FileName;
+                if(path.StartsWith(@"\\",StringComparison.Ordinal) ||
+                    new System.IO.DriveInfo(System.IO.Path.GetPathRoot(path)??"").DriveType==System.IO.DriveType.Network)
+                    throw new InvalidOperationException();
+                using var input=System.IO.File.OpenRead(path);
+                var imported=SingBoxListenerImport.Read(input,draft);
+                candidate=imported.Profiles;
+                notice.Text=L($"New local listeners: {candidate.Count}. Unsupported listeners skipped: {imported.Skipped}. Start sing-box separately.",
+                    $"可新增 {candidate.Count} 个本地监听地址，跳过 {imported.Skipped} 个不支持的监听。请单独启动 sing-box。");
+                ShowPreview();
+            }
+            catch(Exception e) when(e is System.IO.IOException or UnauthorizedAccessException or FormatException or ArgumentException or InvalidOperationException)
+            {
+                notice.Text=L("Could not read a supported local sing-box JSON configuration.",
+                    "无法读取受支持的本地 sing-box JSON 配置。");
+            }
+        });
+        openSingBox.ToolTip=L("Reads only explicit loopback HTTP, mixed or SOCKS listeners without authentication or TLS. Does not start sing-box.",
+            "只读取明确绑定在回环地址、无认证及 TLS 的 HTTP、mixed 或 SOCKS 监听。不启动 sing-box。");
+        var fileButtons=new WrapPanel { Margin=new Thickness(0,0,0,8) };
+        open.Margin=new Thickness(0,0,8,0);
+        fileButtons.Children.Add(open);fileButtons.Children.Add(openSingBox);
+        body.Children.Insert(body.Children.IndexOf(entry),fileButtons);
         preview.Margin=new Thickness(0,0,8,0);
         DockPanel.SetDock(preview,Dock.Right);buttons.Children.Add(preview);body.Children.Add(buttons);dialog.Content=sheet;
         dialog.Loaded+=(_,_)=>{LinoMotion.RevealOpacity(sheet,.8);entry.Focus();};

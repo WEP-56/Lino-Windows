@@ -131,7 +131,13 @@ static class Program
                 closed.ExclusiveAddressUse = true;
                 closed.Bind(new IPEndPoint(IPAddress.Loopback,0));
                 var closedEndPoint = $"http://127.0.0.1:{((IPEndPoint)closed.LocalEndPoint!).Port}";
-                var profileA=SavedProxyProfiles.Create("route A",routeA.Endpoint,[]);
+                // Use a listener configuration like the one the pinned macOS build writes.
+                // The protocol fixture is synthetic: this verifies Lino's adapter and real WebView2,
+                // not how sing-box executes its configuration.
+                using var singBoxConfig=new MemoryStream(Encoding.UTF8.GetBytes($$$"""
+                    {"inbounds":[{"type":"mixed","listen":"127.0.0.1","listen_port":{{{routeA.Port}}}}]}
+                    """));
+                var profileA=SingBoxListenerImport.Read(singBoxConfig,[]).Profiles.Single();
                 var profileB=SavedProxyProfiles.Create("route B",routeB.Endpoint,[profileA]);
                 SavedProxyProfile[] catalog=[profileA,profileB];
                 var bindings=new Dictionary<string,Dictionary<string,string>> {
@@ -145,7 +151,7 @@ static class Program
                 string destinationB = ProxyFixture.Origin+"/route?space=B";
                 string destinationAgain = ProxyFixture.Origin+"/route?space=A-again";
                 await s.ShowAsync("proxy-space-A","route-A",destinationA);
-                await Wait("fixed proxy A receives absolute-form request",()=>At("route-A","Lino route A")&&routeA.Received(destinationA));
+                await Wait("imported sing-box listener route receives absolute-form request",()=>At("route-A","Lino route A")&&routeA.Received(destinationA));
                 await s.ShowAsync("proxy-space-B","route-B",destinationB);
                 await Wait("same origin through a distinct fixed proxy B",()=>At("route-B","Lino route B")&&routeB.Received(destinationB));
                 await s.ShowAsync("proxy-space-A","route-A",null);
