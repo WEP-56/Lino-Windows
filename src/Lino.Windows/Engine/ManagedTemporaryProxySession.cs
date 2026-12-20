@@ -13,9 +13,9 @@ namespace Lino.Windows.Engine;
 /// <summary>One explicitly selected, disposable managed proxy. No normal-profile or fallback path.</summary>
 internal sealed class ManagedTemporaryProxySession : IAsyncDisposable
 {
-    private const string FolderPrefix="Lino-Managed-Temporary-";
     private readonly WebView2 anchor;
-    private readonly string folder;
+    private readonly ManagedWebViewProfileTarget target;
+    private string Folder=>target.Folder;
     private readonly Process process;
     private readonly ManagedWebViewRetirement lifetime;
     private readonly OwnedLoopbackRelay relay;
@@ -27,11 +27,11 @@ internal sealed class ManagedTemporaryProxySession : IAsyncDisposable
     private bool ready;
     private Task? disposal;
 
-    private ManagedTemporaryProxySession(WebView2 anchor,string folder,PinnedSingBoxChild child,int port,
+    private ManagedTemporaryProxySession(WebView2 anchor,ManagedWebViewProfileTarget target,PinnedSingBoxChild child,int port,
         Action<int,Func<int?>,CancellationToken>? observeDeniedFixture)
     {
         this.anchor=anchor;
-        this.folder=folder;
+        this.target=target;
         process=child.Process;
         relay=new OwnedLoopbackRelay(process,port,
             pid=>Volatile.Read(ref transportEnabled)==1 && !lifetime!.IsStopping && Volatile.Read(ref startup)?.Allows(pid)==true,
@@ -45,17 +45,33 @@ internal sealed class ManagedTemporaryProxySession : IAsyncDisposable
         lifetime=new ManagedWebViewRetirement(anchor.Dispatcher,relay,child);
     }
 
-    internal static string FreshTemporaryFolder()=>
-        Path.Combine(Path.GetTempPath(),FolderPrefix+Guid.NewGuid().ToString("N"));
+    internal static string FreshTemporaryFolder()=>ManagedWebViewProfileTarget.FreshTemporaryFolder();
 
     // Takes ownership of the anchor on entry on its owning Dispatcher.
     // Optional callbacks exist solely for native fixture assertions. They receive
     // no transferable grant, payload or browser/controller replacement API.
-    internal static async Task<ManagedTemporaryProxySession> StartAsync(WebView2 anchor,string freshFolder,
+    internal static Task<ManagedTemporaryProxySession> StartAsync(WebView2 anchor,string freshFolder,
         string archivePath,SavedProxyProfile selected,CancellationToken caller,
         Action? assertNoUpstreamFixture=null,Action<int,Func<int?>,CancellationToken>? observeDeniedFixture=null,
         Func<Socket,CancellationToken,Task>? assertBackendRejectsPlainFixture=null,
-        ManagedUpstreamCredentials? credentials=null,SavedProxyProfile? secondHop=null)
+        ManagedUpstreamCredentials? credentials=null,SavedProxyProfile? secondHop=null) =>
+        StartOwnedAsync(anchor,()=>ManagedWebViewProfileTarget.Temporary(freshFolder),archivePath,selected,caller,
+            assertNoUpstreamFixture,observeDeniedFixture,assertBackendRejectsPlainFixture,credentials,secondHop);
+
+    internal static Task<ManagedTemporaryProxySession> StartPersistentFixtureAsync(WebView2 anchor,ManagedWebViewProfileTarget target,
+        string archivePath,SavedProxyProfile selected,CancellationToken caller,Action assertNoUpstreamFixture) =>
+        StartOwnedAsync(anchor,()=>{
+            var endpoint=new Uri(ProxyEndpoint.Normalize(selected.Endpoint));
+            if (target.InPrivate || endpoint.Scheme!=Uri.UriSchemeHttp || endpoint.Host!="127.0.0.1")
+                throw new InvalidOperationException("The normal managed fixture is limited to its synthetic profile and IPv4 loopback HTTP upstream.");
+            return target;
+        },archivePath,selected,caller,assertNoUpstreamFixture,null,null,null,null);
+
+    private static async Task<ManagedTemporaryProxySession> StartOwnedAsync(WebView2 anchor,
+        Func<ManagedWebViewProfileTarget> targetFactory,string archivePath,SavedProxyProfile selected,CancellationToken caller,
+        Action? assertNoUpstreamFixture,Action<int,Func<int?>,CancellationToken>? observeDeniedFixture,
+        Func<Socket,CancellationToken,Task>? assertBackendRejectsPlainFixture,
+        ManagedUpstreamCredentials? credentials,SavedProxyProfile? secondHop)
     {
         anchor.Dispatcher.VerifyAccess();
         PinnedSingBoxChild? child=null;
@@ -66,7 +82,8 @@ internal sealed class ManagedTemporaryProxySession : IAsyncDisposable
             if(!anchor.IsLoaded || PresentationSource.FromVisual(anchor) is null || anchor.CoreWebView2 is not null ||
                 anchor.Source is not null)
                 throw new InvalidOperationException("A fresh realized, blank WebView2 anchor is required.");
-            string folder=ValidateFreshFolder(freshFolder);
+            var target=targetFactory();
+            target.RequireStartPath();
             var profile=SavedProxyProfiles.Create(selected.Name,selected.Endpoint,[],selected.Id);
             if(secondHop is not null)
             {
@@ -95,7 +112,7 @@ internal sealed class ManagedTemporaryProxySession : IAsyncDisposable
                 await assertBackendRejectsPlainFixture(rejected,token);
             }
             token.ThrowIfCancellationRequested();
-            session=new ManagedTemporaryProxySession(anchor,folder,child,port,observeDeniedFixture);
+            session=new ManagedTemporaryProxySession(anchor,target,child,port,observeDeniedFixture);
             session.lifetime.OwnController(anchor);
             anchorAdopted=true;
             if(secondHop is not null && (new Uri(profile.Endpoint).Port==session.relay.Port ||
@@ -129,8 +146,9 @@ internal sealed class ManagedTemporaryProxySession : IAsyncDisposable
         process.Exited+=OnChildExited;
         process.EnableRaisingEvents=true;
 
-        // Do not borrow a persisted UDF and do not change user/system settings.
-        ValidateFreshFolder(folder);
+        // No product target can borrow a persistent UDF. The typed fixture
+        // target stays restricted to its own synthetic Space directory.
+        target.RequireStartPath();
         var options=new CoreWebView2EnvironmentOptions {
             ExclusiveUserDataFolderAccess=true,
             // Chromium manual proxy defaults bypass loopback/link-local/unspecified hosts.
@@ -138,15 +156,15 @@ internal sealed class ManagedTemporaryProxySession : IAsyncDisposable
             AdditionalBrowserArguments=$"--proxy-server=http://127.0.0.1:{relay.Port} --proxy-bypass-list=<-loopback>"
         };
         environment=await lifetime.BeginNative<CoreWebView2Environment>(
-            ()=>CoreWebView2Environment.CreateAsync(null,folder,options)).WaitAsync(token);
+            ()=>CoreWebView2Environment.CreateAsync(null,Folder,options)).WaitAsync(token);
         RequireFolder(environment);
         var controller=CreateOptions(environment);
         await lifetime.BeginNative(()=>anchor.EnsureCoreWebView2Async(environment,controller)).WaitAsync(token);
         var core=anchor.CoreWebView2 ?? throw new InvalidOperationException("No managed WebView anchor.");
         browserId=core.BrowserProcessId;
         RequireCore(core);
-        lifetime.WatchExactBrowser(core,folder,browserId);
-        var probe=new ManagedWebViewStartupProbe(anchor,folder,browserId,lifetime.StopAdmission);
+        lifetime.WatchExactBrowser(core,target,browserId);
+        var probe=new ManagedWebViewStartupProbe(anchor,target,browserId,lifetime.StopAdmission);
         Volatile.Write(ref startup,probe);
         await probe.RunAndArmAsync(token,assertNoUpstreamFixture);
         ready=true;
@@ -224,8 +242,8 @@ internal sealed class ManagedTemporaryProxySession : IAsyncDisposable
         finally {verifiedTabs.Clear();tabs.Clear();startup?.Dispose();}
         if(!retired)
             throw new InvalidOperationException("Managed WebView retirement was uncertain; the deny-only front remains reserved.");
-        if(Directory.Exists(folder) && (File.GetAttributes(folder)&FileAttributes.ReparsePoint)==0)
-            try {Directory.Delete(folder,recursive:true);}
+        if(target.DeleteOnRetirement && Directory.Exists(Folder) && (File.GetAttributes(Folder)&FileAttributes.ReparsePoint)==0)
+            try {Directory.Delete(Folder,recursive:true);}
             catch(IOException) { }
             catch(UnauthorizedAccessException) { }
     }
@@ -247,21 +265,20 @@ internal sealed class ManagedTemporaryProxySession : IAsyncDisposable
 
     private void RequireCore(CoreWebView2 core)
     {
-        RequireFolder(core.Environment);
-        if(browserId==0 || core.BrowserProcessId!=browserId || !core.Profile.IsInPrivateModeEnabled)
+        if(browserId==0 || core.BrowserProcessId!=browserId || !target.Matches(core))
             throw new InvalidOperationException("Managed WebView opened a different browser or profile mode.");
     }
 
     private void RequireFolder(CoreWebView2Environment env)
     {
-        if(!string.Equals(Normalize(env.UserDataFolder),folder,StringComparison.OrdinalIgnoreCase))
+        if(!target.Matches(env))
             throw new InvalidOperationException("Managed WebView opened a different user data folder.");
     }
 
-    private static CoreWebView2ControllerOptions CreateOptions(CoreWebView2Environment env)
+    private CoreWebView2ControllerOptions CreateOptions(CoreWebView2Environment env)
     {
         var options=env.CreateCoreWebView2ControllerOptions();
-        options.IsInPrivateModeEnabled=true;
+        options.IsInPrivateModeEnabled=target.InPrivate;
         return options;
     }
 
@@ -283,17 +300,5 @@ internal sealed class ManagedTemporaryProxySession : IAsyncDisposable
         using(owned) await child.VerifyBackendTlsAsync(owned,token);
     }
 
-    private static string ValidateFreshFolder(string path)
-    {
-        if(!Path.IsPathFullyQualified(path)) throw new ArgumentException("A dedicated temporary path is required.");
-        string full=Normalize(path);
-        string name=Path.GetFileName(full);
-        if(!string.Equals(Path.GetDirectoryName(full),Normalize(Path.GetTempPath()),StringComparison.OrdinalIgnoreCase) ||
-            !name.StartsWith(FolderPrefix,StringComparison.Ordinal) ||
-            !Guid.TryParseExact(name[FolderPrefix.Length..],"N",out _) || Directory.Exists(full) || File.Exists(full))
-            throw new InvalidOperationException("The managed WebView UDF must be a fresh dedicated temporary path.");
-        return full;
-    }
 
-    private static string Normalize(string path)=>Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
 }

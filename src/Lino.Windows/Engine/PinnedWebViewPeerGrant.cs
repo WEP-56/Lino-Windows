@@ -22,11 +22,11 @@ internal sealed class PinnedWebViewPeerGrant : IDisposable
     private int utilityId;
     private bool armed, revoked, disposed;
 
-    internal PinnedWebViewPeerGrant(CoreWebView2 core,Dispatcher dispatcher,Action stopForwarding)
+    internal PinnedWebViewPeerGrant(CoreWebView2 core,ManagedWebViewProfileTarget target,Dispatcher dispatcher,Action stopForwarding)
     {
         dispatcher.VerifyAccess();
-        if(!core.Profile.IsInPrivateModeEnabled)
-            throw new InvalidOperationException("An isolated InPrivate controller is required.");
+        if(!target.Matches(core))
+            throw new InvalidOperationException("The exact isolated profile mode and path are required.");
         this.core=core;
         this.dispatcher=dispatcher;
         this.stopForwarding=stopForwarding;

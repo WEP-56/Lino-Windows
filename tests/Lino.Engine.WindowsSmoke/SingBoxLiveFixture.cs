@@ -153,6 +153,7 @@ internal static class SingBoxLiveFixture
             await ManagedConfigRouteSmoke.RunWebViewFrontendAsync(archivePath);
             await ManagedConfigRouteSmoke.RunPinnedLaunchAsync(archivePath);
             await ManagedTemporarySpaceWindowSmoke.RunAsync(archivePath);
+            await ManagedPersistentProfileSmoke.RunAsync(archivePath,origin);
             await ManagedConfigRouteSmoke.RunMutualTlsAsync(exe);
             await ManagedConfigRouteSmoke.RunHttpUpstreamAuthAsync(exe);
             await ManagedConfigRouteSmoke.RunHttpsUpstreamAuthAsync(exe);

@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.IO;
 using System.Windows.Threading;
 using Lino.Windows.Privacy;
 using Microsoft.Web.WebView2.Core;
@@ -96,13 +95,12 @@ internal sealed class ManagedWebViewRetirement
         finally {lock(admission) nativeOperations.Remove(operation);}
     }
 
-    internal void WatchExactBrowser(CoreWebView2 core,string expectedUdf,uint expectedBrowserPid)
+    internal void WatchExactBrowser(CoreWebView2 core,ManagedWebViewProfileTarget target,uint expectedBrowserPid)
     {
         dispatcher.VerifyAccess();
         ThrowIfStopping();
         if(browser is not null || expectedBrowserPid==0 || core.BrowserProcessId!=expectedBrowserPid ||
-            !core.Profile.IsInPrivateModeEnabled || !controllers.Any(view=>ReferenceEquals(view.CoreWebView2,core)) ||
-            !string.Equals(Normalize(core.Environment.UserDataFolder),Normalize(expectedUdf),StringComparison.OrdinalIgnoreCase))
+            !target.Matches(core) || !controllers.Any(view=>ReferenceEquals(view.CoreWebView2,core)))
             throw new InvalidOperationException("Cannot prove exact isolated browser retirement identity.");
         browser=new BrowserProcessExitWatch(core.Environment,expectedBrowserPid);
     }
@@ -194,5 +192,4 @@ internal sealed class ManagedWebViewRetirement
         if(IsStopping) throw new InvalidOperationException("The managed WebView route has stopped admitting native work.");
     }
 
-    private static string Normalize(string folder)=>Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder));
 }

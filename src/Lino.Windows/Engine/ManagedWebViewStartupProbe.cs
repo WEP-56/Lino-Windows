@@ -1,4 +1,4 @@
-using System.IO;
+
 using System.Net;
 using System.Net.Sockets;
 using System.Windows;
@@ -21,7 +21,7 @@ internal sealed class ManagedWebViewStartupProbe : IDisposable
     private readonly TaskCompletionSource observed=new(TaskCreationOptions.RunContinuationsAsynchronously);
     private bool used, acceptingObservations;
 
-    internal ManagedWebViewStartupProbe(WebView2 controller,string expectedExclusiveUdf,uint expectedBrowserPid,
+    internal ManagedWebViewStartupProbe(WebView2 controller,ManagedWebViewProfileTarget target,uint expectedBrowserPid,
         Action stopForwarding)
     {
         controller.Dispatcher.VerifyAccess();
@@ -29,11 +29,10 @@ internal sealed class ManagedWebViewStartupProbe : IDisposable
             throw new InvalidOperationException("The dedicated startup controller is not realized.");
         this.controller=controller;
         core=controller.CoreWebView2 ?? throw new InvalidOperationException("The startup controller is not initialized.");
-        if(expectedBrowserPid==0 || core.BrowserProcessId!=expectedBrowserPid || !core.Profile.IsInPrivateModeEnabled ||
-            !string.Equals(Normalize(core.Environment.UserDataFolder),Normalize(expectedExclusiveUdf),StringComparison.OrdinalIgnoreCase) ||
+        if(expectedBrowserPid==0 || core.BrowserProcessId!=expectedBrowserPid || !target.Matches(core) ||
             core.Source is not (null or "" or "about:blank"))
-            throw new InvalidOperationException("The startup controller must be blank, InPrivate and owned by the exact exclusive UDF and browser.");
-        grant=new PinnedWebViewPeerGrant(core,controller.Dispatcher,stopForwarding);
+            throw new InvalidOperationException("The startup controller must be blank with the exact exclusive profile mode, UDF and browser.");
+        grant=new PinnedWebViewPeerGrant(core,target,controller.Dispatcher,stopForwarding);
     }
 
     internal bool Allows(int pid)=>grant.Allows(pid);
@@ -142,5 +141,5 @@ internal sealed class ManagedWebViewStartupProbe : IDisposable
 
     public void Dispose()=>grant.Dispose();
 
-    private static string Normalize(string folder)=>Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder));
+
 }

@@ -69,21 +69,28 @@ internal static class ExclusivePersistentSpaceSmoke
         }
     }
 
-    private static Task<string> SeedAsync(CoreWebView2 core,string marker,CancellationToken token) =>
+    internal static Task<string> SeedAsync(CoreWebView2 core,string marker,CancellationToken token) =>
         core.ExecuteScriptAsync($"localStorage.setItem('{StorageKey}','{marker}');"+
             $"document.cookie='{StorageKey}={marker}; Max-Age=900; Path=/; SameSite=Lax';").WaitAsync(token);
 
-    private static async Task CheckAsync(CoreWebView2 core,string? expected,string url,CancellationToken token)
+    internal static async Task CheckAsync(CoreWebView2 core,string? expected,string url,CancellationToken token)
     {
         string? stored=JsonSerializer.Deserialize<string>(await core.ExecuteScriptAsync(
             $"localStorage.getItem('{StorageKey}')").WaitAsync(token));
-        var cookie=(await core.CookieManager.GetCookiesAsync(url).WaitAsync(token))
-            .SingleOrDefault(value=>value.Name==StorageKey);
-        if (stored!=expected || cookie?.Value!=expected)
-            throw new InvalidOperationException($"Unexpected synthetic exclusive profile state; expected {expected ?? "empty"}.");
+        if (stored!=expected)
+            throw new InvalidOperationException($"Unexpected synthetic exclusive localStorage; expected {expected ?? "empty"}.");
+        await CheckCookieAsync(core,expected,url,token);
     }
 
-    private sealed class View : IAsyncDisposable
+    internal static async Task CheckCookieAsync(CoreWebView2 core,string? expected,string url,CancellationToken token)
+    {
+        var cookie=(await core.CookieManager.GetCookiesAsync(url).WaitAsync(token))
+            .SingleOrDefault(value=>value.Name==StorageKey);
+        if (cookie?.Value!=expected)
+            throw new InvalidOperationException($"Unexpected synthetic exclusive cookie; expected {expected ?? "empty"}.");
+    }
+
+    internal sealed class View : IAsyncDisposable
     {
         private readonly WebView2 view=new();
         private readonly Window window=new(){ Width=360,Height=240,ShowInTaskbar=false,ShowActivated=false };
