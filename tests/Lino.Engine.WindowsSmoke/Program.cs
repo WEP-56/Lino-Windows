@@ -272,7 +272,7 @@ static class Program
             profileB.PreferredTrackingPreventionLevel!=CoreWebView2TrackingPreventionLevel.Balanced)
             throw new Exception("Spaces did not use independent tracking prevention levels.");
         strictA=false;
-        await CheckMediaPermissions(s,profileA,profileB,new Uri(f.Url).GetLeftPart(UriPartial.Authority));
+        await CheckMediaPermissions(s,profileA,profileB);
         await Wait("same origin isolated between Spaces",()=>At("b","empty:none"));
         await s.ShowAsync("space-A","a",null);
         await Wait("reactivating a tab does not navigate",()=>At("a","A:present")&&latest["a"].CanGoBack);
