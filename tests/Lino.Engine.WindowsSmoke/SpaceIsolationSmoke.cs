@@ -56,6 +56,16 @@ internal static class SpaceIsolationSmoke
         await Wait("temp-a",fixture.Url+"seed?temporary-a","seed","temporary Space A seeds only its own session");
         surface.Navigate(fixture.Url+"probe?temporary-a");
         await Wait("temp-a", fixture.Url+"probe?temporary-a", "A:present", "temporary profile owns its live session data");
+        try
+        {
+            await surface.ShowAsync("persistent-b","temp-a",fixture.Url+"probe?wrong-space");
+            throw new Exception("A temporary renderer was reused by a different Space.");
+        }
+        catch (InvalidOperationException error) when (error.Message=="A tab cannot share a renderer across Spaces.")
+        {
+            if (!SelectedIsInPrivate()) throw new Exception("Rejected renderer reuse changed the active private profile.");
+            Console.WriteLine("PASS a temporary tab id cannot reuse its renderer in a durable Space");
+        }
         await Open(transientB,"temp-b","probe?temporary-b","empty:none","a second temporary Space does not inherit the first");
         if (!SelectedIsInPrivate()) throw new Exception("Second temporary Space did not request a native InPrivate controller.");
         surface.CloseTab("temp-a");
@@ -63,6 +73,13 @@ internal static class SpaceIsolationSmoke
 
         string fresh = Guid.NewGuid().ToString("N");
         temporary.Add(fresh);
+        int openControllers = ((Grid)surface.Content).Children.Count;
+        var interrupted = surface.ShowAsync(fresh,"temp-interrupted",fixture.Url+"seed?interrupted");
+        surface.CloseTab("temp-interrupted");
+        await interrupted;
+        if (((Grid)surface.Content).Children.Count!=openControllers)
+            throw new Exception("Closing a temporary tab during initialization leaked a guest controller.");
+        Console.WriteLine("PASS closing a temporary tab during initialization releases its guest");
         await Open(fresh,"temp-fresh","probe?temporary-fresh","empty:none","opening a fresh temporary Space does not restore closed Space data");
         surface.CloseTab("temp-fresh");
         await Open("persistent-a","a-final","probe?normal-final","A:present","closing temporary Spaces leaves the durable Space intact");

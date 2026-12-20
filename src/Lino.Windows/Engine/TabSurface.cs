@@ -133,6 +133,13 @@ public sealed partial class TabSurface : ContentControl, IDisposable
             await page.View.EnsureCoreWebView2Async(env, options).WaitAsync(page.Lifetime.Token);
             if (page.Closed) return;
             var core = page.View.CoreWebView2;
+            // Controller options express the requested profile, not a proof of
+            // the profile that was opened. Never wire or navigate a mismatch.
+            if (core.Profile.IsInPrivateModeEnabled != page.PrivateMode)
+            {
+                page.View.Dispose();
+                throw new InvalidOperationException("WebView2 opened an unexpected profile mode. Lino cannot start an isolated tab.");
+            }
             if (DefaultDownloadDirectory != null) core.Profile.DefaultDownloadFolderPath = DefaultDownloadDirectory;
             core.Settings.AreHostObjectsAllowed = false;
             core.Settings.IsWebMessageEnabled = false;
