@@ -20,6 +20,8 @@ static class Program
     {
         if(args is [ExclusiveWebViewUdfSmoke.ChildSwitch,var udfRoot])
             return ExclusiveWebViewUdfSmoke.RunChild(udfRoot);
+        if(args is [ExclusiveWebViewPeerSmoke.ChildSwitch,var peerPort])
+            return ExclusiveWebViewPeerSmoke.RunChild(peerPort);
         bool singBox=args is ["--disposable-sing-box-fixture",_];
         if (!singBox && args is not ([] or ["--proxy-only"] or ["--permissions-only"] or ["--pip-probe"] or
             [SpaceIsolationSmoke.Switch] or [ExclusiveWebViewUdfSmoke.Switch]))
@@ -39,7 +41,10 @@ static class Program
             try {
                 if (args is ["--pip-probe"]) rc=await CheckPictureInPicture(surface,fixture);
                 else if (args is [SpaceIsolationSmoke.Switch]) await SpaceIsolationSmoke.Run(surface,fixture).WaitAsync(TimeSpan.FromSeconds(90));
-                else if (args is [ExclusiveWebViewUdfSmoke.Switch]) await ExclusiveWebViewUdfSmoke.RunAsync();
+                else if (args is [ExclusiveWebViewUdfSmoke.Switch]) {
+                    await ExclusiveWebViewUdfSmoke.RunAsync();
+                    await ExclusiveWebViewPeerSmoke.RunAsync();
+                }
                 else if (singBox) await SingBoxLiveFixture.RunAsync(surface,fixture,args[1]);
                 else await Check(surface,fixture,args.FirstOrDefault()).WaitAsync(TimeSpan.FromSeconds(120));
             }
