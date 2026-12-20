@@ -10,6 +10,7 @@ namespace Lino.Windows.Engine;
 internal static class ManagedSingBoxConfig
 {
     private const string UpstreamTag="saved-upstream";
+    private const string FirstHopTag="saved-first-hop";
     private static readonly JsonSerializerOptions Options=new()
     {
         PropertyNamingPolicy=JsonNamingPolicy.SnakeCaseLower,
@@ -18,7 +19,33 @@ internal static class ManagedSingBoxConfig
 
     internal static byte[] Build(SavedProxyProfile profile,int ingressPort)
     {
+        ValidateIngressPort(ingressPort);
+        return Serialize(ingressPort,[CreateOutbound(profile,ingressPort,UpstreamTag)],UpstreamTag);
+    }
+
+    internal static byte[] Build(SavedProxyProfile firstHop,SavedProxyProfile secondHop,int ingressPort)
+    {
+        ValidateIngressPort(ingressPort);
+        var first=CreateOutbound(firstHop,ingressPort,FirstHopTag);
+        var second=CreateOutbound(secondHop,ingressPort,UpstreamTag) with { Detour=FirstHopTag };
+        if(firstHop.Id==secondHop.Id || (first.ServerPort==second.ServerPort &&
+            StringComparer.OrdinalIgnoreCase.Equals(NormalizeAuthorityHost(first.Server),NormalizeAuthorityHost(second.Server))))
+            throw new FormatException("Managed proxy hops must use distinct saved profiles and authorities.");
+
+        // The route selects the exit; that exit reaches its server via the first hop.
+        return Serialize(ingressPort,[first,second],UpstreamTag);
+    }
+
+    private static void ValidateIngressPort(int ingressPort)
+    {
         if(ingressPort is <1 or >65535) throw new ArgumentOutOfRangeException(nameof(ingressPort));
+    }
+
+    private static string NormalizeAuthorityHost(string host) =>
+        IPAddress.TryParse(host,out var ip) && ip.IsIPv4MappedToIPv6 ? ip.MapToIPv4().ToString() : host;
+
+    private static Outbound CreateOutbound(SavedProxyProfile profile,int ingressPort,string tag)
+    {
         var validated=SavedProxyProfiles.Create(profile.Name,profile.Endpoint,[],profile.Id);
         var endpoint=new Uri(validated.Endpoint,UriKind.Absolute);
         // Also refuse same-port hostnames: a DNS change could otherwise
@@ -31,22 +58,24 @@ internal static class ManagedSingBoxConfig
             if(ip.Equals(IPAddress.Any)||ip.Equals(IPAddress.IPv6Any))
                 throw new FormatException("Proxy upstream requires a specific destination address.");
         }
-        var upstream=endpoint.Scheme switch
+        return endpoint.Scheme switch
         {
-            "http" => new Outbound("http",UpstreamTag,host,endpoint.Port),
-            "https" => new Outbound("http",UpstreamTag,host,endpoint.Port,Tls:new(true)),
-            "socks5" => new Outbound("socks",UpstreamTag,host,endpoint.Port,Version:"5",Network:"tcp"),
+            "http" => new Outbound("http",tag,host,endpoint.Port),
+            "https" => new Outbound("http",tag,host,endpoint.Port,Tls:new(true)),
+            "socks5" => new Outbound("socks",tag,host,endpoint.Port,Version:"5",Network:"tcp"),
             _ => throw new FormatException("Unsupported managed proxy upstream.")
         };
-        return JsonSerializer.SerializeToUtf8Bytes(new Config(
-            new Log("warn"),[new("http","browser","127.0.0.1",ingressPort)],[upstream],new(UpstreamTag)),Options);
     }
+
+    private static byte[] Serialize(int ingressPort,Outbound[] outbounds,string finalTag) =>
+        JsonSerializer.SerializeToUtf8Bytes(new Config(
+            new Log("warn"),[new("http","browser","127.0.0.1",ingressPort)],outbounds,new(finalTag)),Options);
 
     private sealed record Config(Log Log,Inbound[] Inbounds,Outbound[] Outbounds,Route Route);
     private sealed record Log(string Level);
     private sealed record Inbound(string Type,string Tag,string Listen,int ListenPort);
     private sealed record Outbound(string Type,string Tag,string Server,int ServerPort,
-        Tls? Tls=null,string? Version=null,string? Network=null);
+        Tls? Tls=null,string? Version=null,string? Network=null,string? Detour=null);
     private sealed record Tls(bool Enabled);
     private sealed record Route(string Final);
 }

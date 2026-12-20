@@ -1,11 +1,9 @@
 using System.Buffers.Binary;
 using System.Diagnostics;
 using System.IO;
-using System.IO.Compression;
 using System.Net;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
-using System.Security.Cryptography;
 using System.Text.Json;
 using Lino.Core.Privacy;
 using Lino.Windows.Engine;
@@ -16,8 +14,6 @@ namespace Lino.Engine.WindowsSmoke;
 // Explicit disposable Windows test only; never reachable from the app.
 internal static class SingBoxLiveFixture
 {
-    private const string AssetRoot="sing-box-1.14.7-windows-amd64/";
-    private const string AssetSha256="61b1041bf371c8c275fca15987419110a1a4f4fae3221d89b40c6b4b84cb9924";
     private const string SyntheticHost="lino-sing-box-fixture.invalid";
     private const string Space="sing-box-disposable";
     private const string Tab="sing-box-probe";
@@ -32,20 +28,11 @@ internal static class SingBoxLiveFixture
             throw new InvalidOperationException("Requires a disposable, interactive Windows x64 session with Evergreen WebView2.");
 
         CheckManagedConfig();
+        CheckManagedTwoHopConfig();
         var directory=Directory.CreateTempSubdirectory("Lino-SingBox-Fixture-");
         try
         {
-            // Verify and extract from the same read-only, write-denying handle.
-            string exe;
-            using (var file=File.Open(archivePath,FileMode.Open,FileAccess.Read,FileShare.Read))
-            {
-                if (file.Length>40_000_000 || !Convert.ToHexString(SHA256.HashData(file)).Equals(AssetSha256,StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidDataException("The official pinned sing-box Windows x64 archive SHA-256 did not match.");
-                file.Position=0;
-                using var zip=new ZipArchive(file,ZipArchiveMode.Read,leaveOpen:true);
-                exe=ExtractExact(zip,directory.FullName,"sing-box.exe",84_000_000);
-                ExtractExact(zip,directory.FullName,"libcronet.dll",10_500_000);
-            }
+            string exe=PinnedSingBoxRelease.VerifyAndExtract(archivePath,directory);
             int proxyPort, guardPort;
             using (var proxyReservation=ReserveLoopback())
             using (var guardReservation=ReserveLoopback())
@@ -164,6 +151,50 @@ internal static class SingBoxLiveFixture
         finally { await DeleteFixtureAsync(directory); }
     }
 
+    private static void CheckManagedTwoHopConfig()
+    {
+        const int ingress=29150;
+        var entry=new SavedProxyProfile(Guid.NewGuid(),"First","socks5://127.0.0.1:29151");
+        var exit=new SavedProxyProfile(Guid.NewGuid(),"Second","https://127.0.0.1:29152");
+        using var document=JsonDocument.Parse(ManagedSingBoxConfig.Build(entry,exit,ingress));
+        var root=document.RootElement;
+        var hops=root.GetProperty("outbounds").EnumerateArray().ToArray();
+        var route=root.GetProperty("route");
+        var listen=root.GetProperty("inbounds").EnumerateArray().Single();
+        if(hops.Length!=2 ||
+           listen.GetProperty("listen").GetString()!="127.0.0.1" ||
+           listen.GetProperty("listen_port").GetInt32()!=ingress ||
+           route.EnumerateObject().Count()!=1 ||
+           route.GetProperty("final").GetString()!=hops[1].GetProperty("tag").GetString() ||
+           hops[1].GetProperty("detour").GetString()!=hops[0].GetProperty("tag").GetString() ||
+           hops[0].TryGetProperty("detour",out _) ||
+           hops[0].GetProperty("server_port").GetInt32()!=29151 ||
+           hops[1].GetProperty("server_port").GetInt32()!=29152 ||
+           hops[0].GetProperty("type").GetString()!="socks" ||
+           hops[0].GetProperty("version").GetString()!="5" ||
+           hops[0].GetProperty("network").GetString()!="tcp" ||
+           hops[1].GetProperty("type").GetString()!="http" ||
+           hops[1].GetProperty("tls").EnumerateObject().Count()!=1 ||
+           !hops[1].GetProperty("tls").GetProperty("enabled").GetBoolean())
+            throw new InvalidOperationException("Managed chain must select the strict-TLS exit through only the specified first hop.");
+
+        foreach(var (first,second) in new[]{
+            (entry,entry),
+            (entry,exit with { Id=entry.Id }),
+            (entry,exit with { Endpoint="http://127.0.0.1:29151" }),
+            (entry,exit with { Endpoint="http://[::ffff:127.0.0.1]:29151" }),
+            (entry with { Endpoint="http://127.0.0.1:29150" },exit),
+            (entry,exit with { Endpoint="https://proxy.example.test:29150" }),
+            (entry,exit with { Endpoint="http://user:pass@127.0.0.1:29152" })
+        })
+        {
+            try { _=ManagedSingBoxConfig.Build(first,second,ingress); }
+            catch(FormatException) { continue; }
+            throw new InvalidOperationException("Managed chain unexpectedly accepted a duplicate, invalid or self-looping hop.");
+        }
+        Console.WriteLine("PASS typed two-hop managed config selects the exit through the first hop and rejects duplicate/self-looping hops");
+    }
+
     private static void CheckManagedConfig()
     {
         const int ingress=29150;
@@ -239,18 +270,6 @@ internal static class SingBoxLiveFixture
         try { await surface.ShowAsync(Space,id,address).WaitAsync(TimeSpan.FromSeconds(30));
               await completion.Task.WaitAsync(TimeSpan.FromSeconds(25)); }
         finally { surface.PageChanged-=Page; }
-    }
-
-    private static string ExtractExact(ZipArchive archive,string directory,string name,long maximumBytes)
-    {
-        var entry=archive.GetEntry(AssetRoot+name)??throw new InvalidDataException("Pinned archive layout changed.");
-        if(entry.Length<1 || entry.Length>maximumBytes)throw new InvalidDataException("Pinned archive entry size is invalid.");
-        string path=Path.Combine(directory,name);
-        using var input=entry.Open();
-        using var output=new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.None);
-        input.CopyTo(output);
-        if(output.Length!=entry.Length)throw new InvalidDataException("Pinned archive entry length did not match.");
-        return path;
     }
 
     private static Socket ReserveLoopback()
