@@ -69,16 +69,17 @@ jobs:
             }
             return $items[0]
           }
-          function AssertPE($path) {
+          function AssertPE($path, [switch]$ReportMachine) {
             $stream = [IO.File]::OpenRead($path)
             try {
               $reader = [IO.BinaryReader]::new($stream)
               if ($stream.Length -lt 128 -or $reader.ReadUInt16() -ne 0x5a4d) { throw "Not a PE executable: $path" }
               $stream.Position = 0x3c
               $offset = $reader.ReadUInt32()
-              if ($offset -gt ($stream.Length - 4)) { throw "Invalid PE header: $path" }
+              if ($offset -gt ($stream.Length - 6)) { throw "Invalid PE header: $path" }
               $stream.Position = $offset
               if ($reader.ReadUInt32() -ne 0x4550) { throw "Missing PE signature: $path" }
+              if ($ReportMachine) { return $reader.ReadUInt16() }
             }
             finally { $stream.Dispose() }
           }
@@ -93,13 +94,33 @@ jobs:
                 throw "Missing or altered payload file: $relative"
               }
             }
-            $loader = OneFile $payload 'WebView2Loader.dll' -Recurse
-            $sourceLoader = OneFile $app 'WebView2Loader.dll' -Recurse
-            if ((Get-FileHash -LiteralPath $loader.FullName).Hash -ne (Get-FileHash -LiteralPath $sourceLoader.FullName).Hash) {
-              throw 'WebView2 loader mismatch.'
+            $sourceLoaders = @(Get-ChildItem -LiteralPath $app -File -Recurse -Filter 'WebView2Loader.dll')
+            $payloadLoaders = @(Get-ChildItem -LiteralPath $payload -File -Recurse -Filter 'WebView2Loader.dll')
+            $sourcePaths = @($sourceLoaders | ForEach-Object { [IO.Path]::GetRelativePath($app,$_.FullName) } | Sort-Object)
+            $payloadPaths = @($payloadLoaders | ForEach-Object { [IO.Path]::GetRelativePath($payload,$_.FullName) } | Sort-Object)
+            Write-Host "Publish WebView2 loaders ($($sourcePaths.Count)): $($sourcePaths -join ', ')"
+            Write-Host "Package WebView2 loaders ($($payloadPaths.Count)): $($payloadPaths -join ', ')"
+            if (!$sourcePaths.Count -or !$payloadPaths.Count -or
+                (Compare-Object -ReferenceObject $sourcePaths -DifferenceObject $payloadPaths -CaseSensitive)) {
+              throw 'The packaged WebView2 loader paths do not match the publish output.'
             }
-            AssertPE $loader.FullName
-            AssertPE (Join-Path $payload 'LinoBrowser.exe')
+            $hasX64Loader = $false
+            foreach ($relative in $sourcePaths) {
+              $sourceLoader = Join-Path $app $relative
+              $loader = Join-Path $payload $relative
+              if ((Get-FileHash -LiteralPath $loader).Hash -ne (Get-FileHash -LiteralPath $sourceLoader).Hash) {
+                throw "WebView2 loader bytes changed: $relative"
+              }
+              $machine = AssertPE $loader -ReportMachine
+              Write-Host ("WebView2Loader machine 0x{0:X4}: {1}" -f $machine,$relative)
+              if ($machine -eq 0x8664) { $hasX64Loader = $true }
+            }
+            if (!$hasX64Loader) { throw 'Missing an actual x64 WebView2 loader.' }
+            foreach ($exe in @('LinoBrowser.exe','lino-agent.exe')) {
+              if ((AssertPE (Join-Path $payload $exe) -ReportMachine) -ne 0x8664) {
+                throw "Expected x64 PE machine type: $exe"
+              }
+            }
             $browserDll = Join-Path $payload 'LinoBrowser.dll'
             $assembly = [Reflection.AssemblyName]::GetAssemblyName($browserDll)
             if ($assembly.Version.ToString(3) -ne $env:RELEASE_VERSION) { throw 'Packaged browser version mismatch.' }
