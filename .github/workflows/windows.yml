@@ -38,9 +38,31 @@ jobs:
           dotnet run -c Release --project tests/Lino.Agent.WindowsSmoke -- $agent
 
   native-browser:
-    name: Production WebView2 proxy and Agent scope
+    name: Native Windows / ${{ matrix.label }}
     runs-on: windows-2025
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Proxy routing
+            project: Lino.Engine.WindowsSmoke
+            option: --proxy-only
+          - label: Space storage isolation
+            project: Lino.Engine.WindowsSmoke
+            option: --space-isolation
+          - label: Temporary Space windows
+            project: Lino.WindowSessions.WindowsSmoke
+            option: ''
+          - label: Per-origin permission reset
+            project: Lino.Engine.WindowsSmoke
+            option: --permissions-only
+          - label: Engine and media
+            project: Lino.Engine.WindowsSmoke
+            option: ''
+          - label: Agent foreground approval
+            project: Lino.Chrome.WindowsSmoke
+            option: --agent-find
     steps:
       - uses: actions/checkout@v4
         with:
@@ -54,9 +76,16 @@ jobs:
           if (-not [Environment]::UserInteractive) {
             throw 'No interactive Windows session; native WebView2 checks have not run.'
           }
-      - name: Test per-Space routes using the shipping tab surface
+      - name: Run with a disposable browser profile
         shell: pwsh
-        run: dotnet run -c Release --project tests/Lino.Engine.WindowsSmoke -- --proxy-only
-      - name: Test foreground Agent approval on local pages
-        shell: pwsh
-        run: dotnet run -c Release --project tests/Lino.Chrome.WindowsSmoke -- --agent-find
+        env:
+          TEST_PROJECT: ${{ matrix.project }}
+          TEST_OPTION: ${{ matrix.option }}
+        run: |
+          $project = "tests/$env:TEST_PROJECT"
+          if ([string]::IsNullOrEmpty($env:TEST_OPTION)) {
+            dotnet run -c Release --project $project
+          } else {
+            dotnet run -c Release --project $project -- $env:TEST_OPTION
+          }
+          exit $LASTEXITCODE
