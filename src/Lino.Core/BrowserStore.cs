@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
+using Lino.Core.Privacy;
 
 namespace Lino.Core;
 
@@ -98,7 +99,9 @@ public sealed class BrowserStore : IDisposable
         }
     }
 
-    public void SaveSession(BrowserSession session)
+    public void SaveSession(BrowserSession session) => SaveSession(session,null);
+
+    private void SaveSession(BrowserSession session,long? expectedSettingsRevision)
     {
         var ids = session.Spaces.Select(s => s.Id).ToHashSet();
         var tabs = new HashSet<Guid>();
@@ -110,6 +113,8 @@ public sealed class BrowserStore : IDisposable
         lock (gate)
         {
             using var tx = db.BeginTransaction();
+            if (expectedSettingsRevision is { } expected && ReadRevision(SettingsRevision,tx)!=expected)
+                throw new BrowserStateConflictException();
             var revision = NextRevision(SessionRevision, session.Revision, tx);
             var prior = Rows("SELECT key FROM spaces", r => Guid.Parse(r.GetString(0)), tx);
             for (var i = 0; i < session.Spaces.Count; i++)
@@ -154,6 +159,30 @@ public sealed class BrowserStore : IDisposable
         session.Spaces.Add(copy);
         session.Revision = staged.Revision;
         return copy;
+    }
+
+    /// <summary>Atomically change only an existing fixed Space binding. The caller
+    /// owns renderer retirement and must call on the profile dispatcher.</summary>
+    public void SaveFixedSpaceRoute(BrowserSession session, BrowserSettings settings, Guid spaceId,
+        IReadOnlyDictionary<string,string> preferences)
+    {
+        var source=session.Spaces.Single(space=>space.Id==spaceId);
+        var stagedPreferences=new Dictionary<string,string>(preferences,source.Preferences.Comparer);
+        if (!SavedProxyProfiles.IsFixedBindingChange(source.Preferences,stagedPreferences,settings.SavedProxies))
+            throw new ArgumentException("Only a change between two fixed routes is allowed.",nameof(preferences));
+
+        // Clone the target without replacing the live object that windows own.
+        var target=source.WithTabs([]);
+        target.Preferences=stagedPreferences;
+        var staged=new BrowserSession
+        {
+            Spaces=session.Spaces.Select(space=>space==source ? target : space).ToList(),
+            SelectedSpaceId=session.SelectedSpaceId,
+            Revision=session.Revision
+        };
+        SaveSession(staged,settings.Revision);
+        source.Preferences=stagedPreferences;
+        session.Revision=staged.Revision;
     }
 
     public BrowserSettings LoadSettings()

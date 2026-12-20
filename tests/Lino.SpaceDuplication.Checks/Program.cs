@@ -59,6 +59,51 @@ try {
             "stale snapshot can't discard the latest copy or register a phantom duplicate");
     }
 
+    using (var routeStore = new BrowserStore(Path.Combine(root,"route.db"))) {
+        const string a="http://127.0.0.1:19701",b="http://127.0.0.1:19702";
+        var session=routeStore.LoadSession();
+        var space=session.Spaces.Single();
+        var original=new TabState{Title="kept",Url="about:blank",Kind=TabKind.Pinned,SavedUrl="https://fixture.test/"};
+        space.Tabs.Add(original);space.SelectedTabId=original.Id;
+        space.Preferences[ProxyEndpoint.Preference]=a;
+        space.Preferences[BrowserPrivacy.Ads]="false";
+        routeStore.SaveSession(session);
+        var settings=routeStore.LoadSettings();
+        var draft=new Dictionary<string,string>(space.Preferences){[ProxyEndpoint.Preference]=b};
+        var system=new Dictionary<string,string>(draft);
+        system.Remove(ProxyEndpoint.Preference);
+        bool invalid=false;
+        try { routeStore.SaveFixedSpaceRoute(session,settings,space.Id,system); } catch (ArgumentException) { invalid=true; }
+        Check(invalid && space.Preferences[ProxyEndpoint.Preference]==a,"fixed-route write rejects a system-route fallback");
+        invalid=false;
+        try {
+            routeStore.SaveFixedSpaceRoute(session,settings,space.Id,new Dictionary<string,string>(draft){[BrowserPrivacy.Ads]="true"});
+        } catch (ArgumentException) { invalid=true; }
+        Check(invalid && space.Preferences[BrowserPrivacy.Ads]=="false","fixed-route write rejects unrelated settings edits");
+        var external=routeStore.LoadSettings();
+        external.SavedProxies.Add(new(Guid.NewGuid(),"External synthetic",b));
+        routeStore.SaveSettings(external);
+        bool conflict=false;
+        try { routeStore.SaveFixedSpaceRoute(session,settings,space.Id,draft); } catch (BrowserStateConflictException) { conflict=true; }
+        Check(conflict && space.Preferences[ProxyEndpoint.Preference]==a &&
+            routeStore.LoadSession().Spaces.Single().Preferences[ProxyEndpoint.Preference]==a,
+            "stale saved-proxy catalog revision leaves the live and durable binding unchanged");
+        var stale=routeStore.LoadSession();
+        settings=routeStore.LoadSettings();
+        routeStore.SaveFixedSpaceRoute(session,settings,space.Id,draft);
+        var persisted=routeStore.LoadSession().Spaces.Single();
+        var restored=persisted.Tabs.Single();
+        Check(space.Preferences[ProxyEndpoint.Preference]==b && persisted.Preferences[ProxyEndpoint.Preference]==b &&
+            space.Tabs.Single()==original && persisted.SelectedTabId==original.Id && restored.Id==original.Id &&
+            restored.Title==original.Title && restored.Url==original.Url && restored.SavedUrl==original.SavedUrl &&
+            restored.Kind==original.Kind && persisted.Preferences[BrowserPrivacy.Ads]=="false",
+            "route CAS publishes only the new binding and preserves the live tab and durable Space");
+        conflict=false;
+        try { routeStore.SaveFixedSpaceRoute(stale,settings,space.Id,draft); } catch (BrowserStateConflictException) { conflict=true; }
+        Check(conflict && stale.Spaces.Single().Preferences[ProxyEndpoint.Preference]==a,
+            "a stale browser-session revision cannot publish a new route");
+    }
+
     using (var reopened = new BrowserStore(path)) {
         var session=reopened.LoadSession();
         var source=session.Spaces.Single(s=>s.Id==originalId);

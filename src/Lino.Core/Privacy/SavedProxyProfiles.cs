@@ -154,6 +154,18 @@ public static class SavedProxyProfiles
         catch (FormatException) { return (null,true); }
     }
 
+    public static bool IsFixedBindingChange(IReadOnlyDictionary<string,string> oldPreferences,
+        IReadOnlyDictionary<string,string> draft, IReadOnlyList<SavedProxyProfile> catalog)
+    {
+        static bool IsOther(string key) => key!=Preference && key!=ProxyEndpoint.Preference;
+        var before=EffectiveRoute(oldPreferences,catalog);
+        var after=EffectiveRoute(draft,catalog);
+        return !before.Broken && !after.Broken && before.Endpoint!=null && after.Endpoint!=null &&
+            before.Endpoint!=after.Endpoint &&
+            oldPreferences.Count(pair=>IsOther(pair.Key))==draft.Count(pair=>IsOther(pair.Key)) &&
+            oldPreferences.All(pair=>!IsOther(pair.Key) || (draft.TryGetValue(pair.Key,out var value) && value==pair.Value));
+    }
+
     public static bool IsReferenced(Guid id,IEnumerable<SpaceState> spaces) =>
         spaces.Any(s=>s.Preferences.TryGetValue(Preference,out var key) && Guid.TryParse(key,out var actual) && actual==id);
 
