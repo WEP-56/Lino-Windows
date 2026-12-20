@@ -28,6 +28,9 @@ internal static partial class ManagedConfigRouteSmoke
         foreach(var (trustFixtureCa, wrongName) in new[]{(true,false),(false,false),(true,true)})
         {
             bool expectSuccess=trustFixtureCa && !wrongName;
+            string scenario=expectSuccess?"fixture CA accepted":wrongName?"wrong-name rejection":"untrusted CA rejection";
+            void Phase(string stage)=>Console.WriteLine($"Pinned HTTPS {scenario}: {stage}");
+            Phase("configure exact owned upstream");
             using var upstream=new TcpListener(IPAddress.Loopback,0){ExclusiveAddressUse=true};
             upstream.Start();
             int ingressPort;
@@ -55,10 +58,17 @@ internal static partial class ManagedConfigRouteSmoke
                 {
                     await using var relay=new OwnedLoopbackRelay(child,ingressPort,pid=>pid==Environment.ProcessId,
                         backendTlsOptions:backendTls.CreateClientOptions);
+                    Phase("pinned child ready; connect test relay");
                     using var frontend=await ConnectFixtureFrontendAsync(relay.Port,token);
-                    await Task.WhenAll(
-                        expectSuccess?ProbeAsync(frontend,target,token):ProbeDeniedAsync(frontend,target,token),
-                        ServeHttpsAuthFixtureAsync(upstream,serverContext,target,EncodeFixtureAuth(user,password),expectSuccess,token));
+                    Phase("test relay accepted local connection; start client and upstream assertions");
+                    var client=expectSuccess?ProbeAsync(frontend,target,token):ProbeDeniedAsync(frontend,target,token);
+                    var server=ServeHttpsAuthFixtureAsync(upstream,serverContext,target,EncodeFixtureAuth(user,password),
+                        expectSuccess,token,Phase);
+                    try {await Task.WhenAll(client,server);}
+                    finally
+                    {
+                        Phase($"client={DescribeFixtureTask(client)}; upstream={DescribeFixtureTask(server)}");
+                    }
                 },TimeSpan.FromSeconds(25));
                 if(upstream.Pending()) throw new InvalidOperationException("The HTTPS proxy attempted an unexpected retry.");
             }
@@ -70,6 +80,10 @@ internal static partial class ManagedConfigRouteSmoke
         }
         Console.WriteLine("PASS HTTPS upstream carried authentication only over validated TLS; untrusted CA and wrong-name peers received no HTTP");
     }
+
+    private static string DescribeFixtureTask(Task task) => task.Exception is { } error
+        ? $"{task.Status} ({string.Join(",",error.Flatten().InnerExceptions.Select(cause=>cause.GetType().Name))})"
+        : task.Status.ToString();
 
     internal static (X509Certificate2 Root,X509Certificate2 Leaf) CreateFixtureHttpsCertificates()
     {
@@ -98,12 +112,14 @@ internal static partial class ManagedConfigRouteSmoke
     }
 
     internal static async Task ServeHttpsAuthFixtureAsync(TcpListener upstream,SslStreamCertificateContext serverContext,
-        string authority,string expected,bool expectSuccess,CancellationToken token)
+        string authority,string expected,bool expectSuccess,CancellationToken token,Action<string>? phase=null)
     {
         using var peer=await upstream.AcceptTcpClientAsync(token);
+        phase?.Invoke("owned upstream accepted TCP");
         var first=new byte[1];
         if(await peer.Client.ReceiveAsync(first.AsMemory(),SocketFlags.Peek,token)!=1 || first[0]!=0x16)
             throw new InvalidOperationException("The HTTPS upstream did not start with a TLS handshake record.");
+        phase?.Invoke("owned upstream observed TLS handshake, not plaintext");
         using var network=peer.GetStream();
         using var stream=new SslStream(network,leaveInnerStreamOpen:true);
         try
@@ -117,9 +133,12 @@ internal static partial class ManagedConfigRouteSmoke
         }
         catch(Exception error) when(!expectSuccess && error is (AuthenticationException or IOException))
         {
+            phase?.Invoke("TLS refused before HTTP");
             return; // Rejected during TLS, before any HTTP credentials could be received.
         }
         if(!expectSuccess) throw new InvalidOperationException("An invalid HTTPS upstream certificate completed TLS.");
+        phase?.Invoke("TLS authenticated; check synthetic HTTP credentials and marker");
         await ServeFixtureHttpAuthStreamAsync(stream,authority,expected,required:expected,token);
+        phase?.Invoke("upstream finished exact authenticated marker response");
     }
 }

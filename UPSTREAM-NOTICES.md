@@ -2,6 +2,8 @@
 
 Lino Browser is licensed under [GPL-3.0](LICENSE). This repository redistributes and/or depends on third-party software that remains subject to its own licenses. This file lists the projects Lino uses so attribution stays complete.
 
+The original macOS notices below are preserved for attribution. They describe the upstream macOS distribution, not the dependencies bundled with the Windows port. For Windows redistribution, see [Windows-port dependencies](licenses/WINDOWS-NOTICES.md). This Windows distribution does not bundle sing-box; any separately obtained archive remains subject to its own license.
+
 Unless noted otherwise, versions match what is pinned in `project.yml`, build scripts, or bundled resource manifests at the time of writing.
 
 ---

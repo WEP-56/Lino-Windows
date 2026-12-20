@@ -4,7 +4,7 @@ The ordinary portable folder built by `scripts/build-windows.ps1` still works wi
 
 ```sh
 dotnet tool install vpk --version 1.2.161 --tool-path ./.tools
-VPK="$PWD/.tools/vpk" ./scripts/pack-windows-local.sh /path/to/published-win-x64 ./artifacts/local-win-x64 0.1.1 win-x64
+VPK="$PWD/.tools/vpk" ./scripts/pack-windows-local.sh /path/to/published-win-x64 ./artifacts/local-win-x64 0.1.12 win-x64
 ```
 
 Keep that version equal to the application version from the matching source. Linux can create the Windows artifacts with [Velopack's cross-compiler](https://docs.velopack.io/packaging/cross-compiling). No release is uploaded, no registry settings are changed by packaging, and the generated test artifacts are unsigned. They are not an official Lino distribution.

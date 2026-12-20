@@ -1,0 +1,208 @@
+name: Windows preview release
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the verified x64 packages as a GitHub prerelease
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-preview-release
+  cancel-in-progress: false
+
+env:
+  RELEASE_VERSION: '0.1.12'
+  VELOPACK_VERSION: '1.2.161'
+
+jobs:
+  build:
+    name: Build and verify Setup and Portable
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - name: Publish Windows x64 and package offline
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          [xml]$project = Get-Content -Raw 'src/Lino.Windows/Lino.Windows.csproj'
+          if ($project.Project.PropertyGroup.Version -ne $env:RELEASE_VERSION) {
+            throw 'Release version does not match the Windows application.'
+          }
+          $root = Join-Path $env:RUNNER_TEMP 'lino-preview'
+          New-Item -ItemType Directory $root | Out-Null
+          $app = Join-Path $root 'publish'
+          $packages = Join-Path $root 'packages'
+          $tools = Join-Path $root 'tools'
+          ./scripts/build-windows.ps1 -Runtime win-x64 -Destination $app
+          dotnet tool install vpk --version $env:VELOPACK_VERSION --tool-path $tools
+          & (Join-Path $tools 'vpk.exe') pack --packId LinoBrowser.Windows --packTitle 'Lino Browser (Windows port)' `
+            --packVersion $env:RELEASE_VERSION --packDir $app --outputDir $packages `
+            --mainExe LinoBrowser.exe --runtime win-x64 --channel win-x64 --delta None `
+            --icon 'src/Lino.Windows/Assets/Lino.ico'
+      - name: Verify extracted Portable and install Setup into a disposable directory
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $root = Join-Path $env:RUNNER_TEMP 'lino-preview'
+          $app = Join-Path $root 'publish'
+          $packages = Join-Path $root 'packages'
+          $release = Join-Path $root 'release'
+          New-Item -ItemType Directory $release | Out-Null
+          function OneFile($folder, $pattern, [switch]$Recurse) {
+            $items = @(Get-ChildItem -LiteralPath $folder -File -Filter $pattern -Recurse:$Recurse)
+            if ($items.Count -ne 1 -or $items[0].Length -eq 0) {
+              throw "Expected exactly one nonempty $pattern under $folder."
+            }
+            return $items[0]
+          }
+          function AssertPE($path) {
+            $stream = [IO.File]::OpenRead($path)
+            try {
+              $reader = [IO.BinaryReader]::new($stream)
+              if ($stream.Length -lt 128 -or $reader.ReadUInt16() -ne 0x5a4d) { throw "Not a PE executable: $path" }
+              $stream.Position = 0x3c
+              $offset = $reader.ReadUInt32()
+              if ($offset -gt ($stream.Length - 4)) { throw "Invalid PE header: $path" }
+              $stream.Position = $offset
+              if ($reader.ReadUInt32() -ne 0x4550) { throw "Missing PE signature: $path" }
+            }
+            finally { $stream.Dispose() }
+          }
+          function VerifyPayload($folder) {
+            $payload = (OneFile $folder 'LinoBrowser.exe' -Recurse).DirectoryName
+            foreach ($relative in @('LinoBrowser.exe','LinoBrowser.dll','Lino.Core.dll','lino-agent.exe',
+              'LICENSE','UPSTREAM-NOTICES.md','LOCAL-AGENT.md','licenses/WINDOWS-NOTICES.md',
+              'licenses/WebView2-SDK-LICENSE.txt','licenses/Velopack-MIT.txt','docs/PORTING.md')) {
+              $file = Join-Path $payload $relative
+              if (!(Test-Path -LiteralPath $file -PathType Leaf) -or (Get-Item -LiteralPath $file).Length -eq 0 -or
+                  (Get-FileHash -LiteralPath $file).Hash -ne (Get-FileHash -LiteralPath (Join-Path $app $relative)).Hash) {
+                throw "Missing or altered payload file: $relative"
+              }
+            }
+            $loader = OneFile $payload 'WebView2Loader.dll' -Recurse
+            $sourceLoader = OneFile $app 'WebView2Loader.dll' -Recurse
+            if ((Get-FileHash -LiteralPath $loader.FullName).Hash -ne (Get-FileHash -LiteralPath $sourceLoader.FullName).Hash) {
+              throw 'WebView2 loader mismatch.'
+            }
+            AssertPE $loader.FullName
+            AssertPE (Join-Path $payload 'LinoBrowser.exe')
+            $browserDll = Join-Path $payload 'LinoBrowser.dll'
+            $assembly = [Reflection.AssemblyName]::GetAssemblyName($browserDll)
+            if ($assembly.Version.ToString(3) -ne $env:RELEASE_VERSION) { throw 'Packaged browser version mismatch.' }
+            $resourceStream = [IO.File]::OpenRead($browserDll)
+            $pe = [System.Reflection.PortableExecutable.PEReader]::new($resourceStream)
+            try {
+              $metadata = [System.Reflection.Metadata.PEReaderExtensions]::GetMetadataReader($pe)
+              $resources = @($metadata.ManifestResources | ForEach-Object {
+                $metadata.GetString($metadata.GetManifestResource($_).Name)
+              })
+              foreach ($resource in @('LinoBrowser.g.resources','Lino.Windows.EmojiSet','Lino.Windows.SpaceEmoji')) {
+                if ($resources -notcontains $resource) { throw "Missing packaged browser resource: $resource" }
+              }
+            }
+            finally { $pe.Dispose() }
+            $help = & (Join-Path $payload 'lino-agent.exe') help
+            if (($help -join "`n") -notmatch 'lino-agent connect') {
+              throw 'Packaged Agent did not report the expected CLI usage.'
+            }
+            Write-Host "Verified Windows x64 payload at $payload"
+          }
+
+          $setup = Join-Path $release 'Lino-Windows-x64-Setup.exe'
+          $portable = Join-Path $release 'Lino-Windows-x64-Portable.zip'
+          Copy-Item -LiteralPath (OneFile $packages '*-Setup.exe').FullName -Destination $setup
+          Copy-Item -LiteralPath (OneFile $packages '*-Portable.zip').FullName -Destination $portable
+          AssertPE $setup
+
+          $portablePayload = Join-Path $root 'portable'
+          Expand-Archive -LiteralPath $portable -DestinationPath $portablePayload
+          VerifyPayload $portablePayload
+
+          $install = Join-Path $root 'install-test'
+          $log = Join-Path $root 'setup.log'
+          $process = Start-Process -FilePath $setup -ArgumentList @('--silent','--installto',('"{0}"' -f $install),
+            '--log',('"{0}"' -f $log)) -WindowStyle Hidden -PassThru
+          if (!$process.WaitForExit(120000)) {
+            $process.Kill()
+            throw 'Setup exceeded its two-minute time limit.'
+          }
+          if ($process.ExitCode -ne 0) {
+            if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 35 }
+            throw "Setup failed with exit code $($process.ExitCode)."
+          }
+          VerifyPayload $install
+
+          @($setup, $portable) | ForEach-Object {
+            '{0}  {1}' -f (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash.ToLowerInvariant(), (Split-Path $_ -Leaf)
+          } | Set-Content -LiteralPath (Join-Path $release 'SHA256SUMS.txt') -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lino-windows-x64-preview
+          path: ${{ runner.temp }}/lino-preview/release/
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub prerelease
+    if: inputs.publish && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: lino-windows-x64-preview
+      - name: Verify checksums and publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha256sum --check --strict SHA256SUMS.txt
+          tag="v${RELEASE_VERSION}"
+          set +e
+          git ls-remote --exit-code "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git" "refs/tags/$tag" >/dev/null
+          tag_status=$?
+          set -e
+          if [[ $tag_status != 2 ]]; then
+            echo "Refusing to publish: tag exists or lookup failed ($tag_status)." >&2
+            exit 1
+          fi
+          cat >preview-notes.md <<'NOTES'
+          This is an **unofficial, unsigned Windows preview** for testing, not a release of the upstream macOS project. Windows SmartScreen may show a warning.
+
+          - Requires **Windows 11 x64** and the **Microsoft Edge WebView2 Evergreen Runtime**. .NET is included.
+          - Run **Setup.exe** to install, or extract **Portable.zip** and run **LinoBrowser.exe**. Portable does not require installation but still uses the normal per-user Lino browser data folder.
+          - This release does **not** check for or apply automatic updates.
+          - Experimental managed proxy modes require manually selecting the official [sing-box 1.14.7 Windows x64 ZIP](https://github.com/SagerNet/sing-box/releases/tag/v1.14.7); sing-box is not bundled or downloaded by Lino. Remote subscription refresh, the full macOS proxy protocol catalog, and managed HTTPS upstream credential entry are not available.
+          - Local Agent access requires explicit approval in Lino and does not offer unattended browsing or direct page-content control. Native Windows desktop appearance and interaction still need hands-on feedback.
+          - On disposable Windows CI, Setup installed into a test directory and the Portable package extracted. Both shipped payloads were checked against the build, and both packaged Agent helpers replied to `help`. This is not a real desktop visual test, an upgrade/rollback test, or a claim of complete macOS feature parity. See the repository testing and porting notes for scope and open gaps.
+          - Use the matching **Source code** archive linked on this tag for the GPL-3.0 corresponding source. `SHA256SUMS.txt` records the two downloads' checksums; it is not a publisher signature.
+          NOTES
+          printf '\n[Download the exact tagged corresponding source (%s)](%s/%s/archive/refs/tags/%s.zip).\n' \
+            "$tag" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$tag" >>preview-notes.md
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Lino Browser for Windows ${RELEASE_VERSION} Preview" --notes-file preview-notes.md \
+            --draft --prerelease Lino-Windows-x64-Setup.exe Lino-Windows-x64-Portable.zip SHA256SUMS.txt
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets,isDraft,isPrerelease,targetCommitish |
+            jq -e --arg commit "$GITHUB_SHA" '.isDraft and .isPrerelease and .targetCommitish == $commit and
+              ([.assets[].name] | sort) == ["Lino-Windows-x64-Portable.zip","Lino-Windows-x64-Setup.exe","SHA256SUMS.txt"]'
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)" = "$GITHUB_SHA"
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,url |
+            jq -e 'select(.isPrerelease and (.isDraft|not)) | .url'
