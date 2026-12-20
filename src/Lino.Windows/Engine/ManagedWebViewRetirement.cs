@@ -25,7 +25,7 @@ internal sealed class ManagedWebViewRetirement
     private readonly List<Task> nativeOperations=new();
     private BrowserProcessExitWatch? browser;
     private Task<bool>? retirement;
-    private int stopping;
+    private int stopping, admissionStopped;
     private bool nativeStarted;
 
     internal ManagedWebViewRetirement(Dispatcher dispatcher,OwnedLoopbackRelay relay,PinnedSingBoxChild? child=null)
@@ -34,9 +34,12 @@ internal sealed class ManagedWebViewRetirement
         this.dispatcher=dispatcher;
         this.relay=relay;
         this.child=child;
+        _=ObserveRelayDenialAsync();
     }
 
     internal bool IsStopping=>Volatile.Read(ref stopping)!=0;
+    internal bool IsAdmissionStopped=>Volatile.Read(ref admissionStopped)!=0;
+    internal event Action? AdmissionStopped;
 
     internal void OwnController(WebView2 controller)
     {
@@ -110,6 +113,25 @@ internal sealed class ManagedWebViewRetirement
     {
         lock(admission) Volatile.Write(ref stopping,1);
         relay.Deny();
+        PublishAdmissionStopped();
+    }
+
+    private async Task ObserveRelayDenialAsync()
+    {
+        // Also observe a fatal relay-side stop (for example its listener
+        // failed) without restarting/denying the already denied relay.
+        await relay.AdmissionDenied.ConfigureAwait(false);
+        lock(admission) Volatile.Write(ref stopping,1);
+        PublishAdmissionStopped();
+    }
+
+    private void PublishAdmissionStopped()
+    {
+        if(Interlocked.Exchange(ref admissionStopped,1)!=0 || AdmissionStopped is null ||
+           dispatcher.HasShutdownStarted) return;
+        // Never run caller code on a relay/process watcher, or inside Deny.
+        // Read the event at dispatch so unsubscribing cancels queued delivery.
+        _=dispatcher.InvokeAsync(()=>AdmissionStopped?.Invoke(),DispatcherPriority.Normal);
     }
 
     // Never canceled by a window close. False means the front is quarantined

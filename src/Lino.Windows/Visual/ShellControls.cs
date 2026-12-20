@@ -164,7 +164,7 @@ public partial class MainWindow
             store.AddBookmark(Space.Id,t.Url,DisplayTitle(t));DrawShortcuts();
         },IsWebUrl(t.Url));
         AddMenu(m,L("Duplicate tab","复制标签页"),()=>{if(CanActOnShellTab(t))OpenUrl(t.Url);});
-        if(session.Spaces.Count>1){var move=new MenuItem{Header=L("Move to Space","移至空间")};foreach(var dest in session.Spaces.Where(x=>x.Id!=Space.Id)){var s=new MenuItem{Header=dest.Icon+"  "+dest.Name};s.Click+=(_,_)=>MoveTab(t,dest);move.Items.Add(s);}m.Items.Add(move);}
+        if(!HasManagedPersistentLatch&&session.Spaces.Count>1){var move=new MenuItem{Header=L("Move to Space","移至空间")};foreach(var dest in session.Spaces.Where(x=>x.Id!=Space.Id)){var s=new MenuItem{Header=dest.Icon+"  "+dest.Name};s.Click+=(_,_)=>MoveTab(t,dest);move.Items.Add(s);}m.Items.Add(move);}
         m.Items.Add(new Separator());AddMenu(m,L("Close tab","关闭标签页"),()=>CloseTab(t));return m;
     }
     private void WireDrop(FrameworkElement element,TabKind kind,Guid? before=null){

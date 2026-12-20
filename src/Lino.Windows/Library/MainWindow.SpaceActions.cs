@@ -83,6 +83,11 @@ public partial class MainWindow
     {
         try
         {
+            if(managedPersistentRuntimeRetirement is { } retirement)
+            {
+                await retirement;
+                return;
+            }
             if (managedStartup is { } startup)
             {
                 ManagedTemporaryProxySession scope;

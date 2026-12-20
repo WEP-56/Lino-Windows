@@ -41,6 +41,7 @@ internal static partial class ManagedPersistentProfileSmoke
         {
             var settings=seed.LoadSettings();
             settings.OnboardingComplete=true;
+            settings.Language="en";
             settings.ShowSidebar=false;
             settings.ShowToolbar=false;
             settings.SavedProxies.Add(proxy);
@@ -131,6 +132,7 @@ internal static partial class ManagedPersistentProfileSmoke
                     RequirePrivateBoundary(window);
                     VerifyLogicalAndHistory(profile,expectedNewVisit:true);
                     await ExerciseOwnedControlsAsync(window,profile,surface);
+                    await StopOwnedScopeAsync(window,profile,surface);
                     VerifyLogicalAndHistory(profile,expectedNewVisit:true);
                     Console.WriteLine("PASS actual held MainWindow restored its original tab and reached only the owned marker, kept normal history/cookie, and excluded public activation and Agent");
                 }
@@ -229,6 +231,32 @@ internal static partial class ManagedPersistentProfileSmoke
                     throw new InvalidOperationException("The owned tab selector could not return to the original tab.");
             }
             finally { surface.PageChanged-=ObserveSecond; }
+        }
+
+        async Task StopOwnedScopeAsync(MainWindow window,BrowserProfile profile,TabSurface surface)
+        {
+            const BindingFlags members=BindingFlags.Instance|BindingFlags.NonPublic;
+            var scopeField=typeof(MainWindow).GetField("managedPersistentScope",members)!;
+            var retirementField=typeof(MainWindow).GetField("managedPersistentRuntimeRetirement",members)!;
+            var scope=(ManagedTemporaryProxySession)scopeField.GetValue(window)!;
+            scope.StopAdmission();
+            if(!scope.IsAdmissionStopped || scope.CanNavigate())
+                throw new InvalidOperationException("Stopping the owned managed scope did not synchronously deny admission.");
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            if(retirementField.GetValue(window) is not Task retirement)
+                throw new InvalidOperationException("Stopping the owned managed scope did not dispatch managed-window retirement.");
+            await retirement.WaitAsync(token);
+            if(scopeField.GetValue(window)!=null ||
+                !((FrameworkElement)window.FindName("ErrorBox")).IsVisible ||
+                !((TextBlock)window.FindName("ErrorText")).Text.Contains("stopped",StringComparison.OrdinalIgnoreCase) ||
+                ((FrameworkElement)window.FindName("RailPane")).IsEnabled ||
+                ((FrameworkElement)window.FindName("ToolbarDock")).IsEnabled ||
+                ((Grid)surface.Content).Children.Count!=0 ||
+                await surface.ShowAsync(target.FixtureSpaceId.ToString(),tab.Id.ToString(),destination.AbsoluteUri) ||
+                profile.HasRequestedSpaceEnvironment(target.FixtureSpaceId))
+                throw new InvalidOperationException("A stopped managed scope did not securely return its owning window to the held state.");
+            RequirePrivateBoundary(window);
+            Console.WriteLine("PASS stopped managed scope returned to held, retired every renderer and left its tabs unaffected");
         }
 
         void RequirePrivateBoundary(MainWindow window)

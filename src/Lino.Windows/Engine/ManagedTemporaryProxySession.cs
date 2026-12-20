@@ -250,6 +250,15 @@ internal sealed class ManagedTemporaryProxySession : IAsyncDisposable
         return target.OwnsReservedPersistentSpace(spaceId);
     }
 
+    // Subscribers run on the owner's dispatcher. Subscribe then check the
+    // post-denial latch if missing a stop before subscription is unsafe.
+    internal bool IsAdmissionStopped=>lifetime.IsAdmissionStopped;
+    internal event Action? AdmissionStopped
+    {
+        add {anchor.Dispatcher.VerifyAccess();lifetime.AdmissionStopped+=value;}
+        remove {anchor.Dispatcher.VerifyAccess();lifetime.AdmissionStopped-=value;}
+    }
+
     internal void StopAdmission()=>lifetime.StopAdmission();
     private void OnChildExited(object? sender,EventArgs args)=>StopAdmission();
 

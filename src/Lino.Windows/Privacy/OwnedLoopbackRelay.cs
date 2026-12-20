@@ -20,12 +20,16 @@ internal sealed class OwnedLoopbackRelay : IAsyncDisposable
     private readonly Func<SslClientAuthenticationOptions>? backendTlsOptions;
     private readonly CancellationTokenSource accepting=new(), forwarding=new();
     private readonly object lifecycle=new();
+    private readonly TaskCompletionSource denial=new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Task[] workers;
     private readonly Task childWatch;
     private Task? disposal;
     private bool denied;
 
     internal int Port { get; }
+    // Completes only after synchronous deny/cancellation. Continuations never
+    // run under the relay lock, even from reentrant disposal.
+    internal Task AdmissionDenied=>denial.Task;
 
     // Caller retains the live Process until disposal completes. Authorization
     // is a fast synchronous check of the observed PID (no blocking I/O).
@@ -79,7 +83,8 @@ internal sealed class OwnedLoopbackRelay : IAsyncDisposable
         {
             if (denied) return;
             denied=true;
-            forwarding.Cancel();
+            try {forwarding.Cancel();}
+            finally {denial.TrySetResult();}
         }
     }
 

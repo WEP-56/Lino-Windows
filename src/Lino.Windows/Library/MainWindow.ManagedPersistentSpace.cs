@@ -15,6 +15,7 @@ public partial class MainWindow
     private bool EffectiveSidebar => managedPersistentControlsReady || settings.ShowSidebar;
     private bool EffectiveToolbar => managedPersistentControlsReady || settings.ShowToolbar;
     private ManagedTemporaryProxySession? managedPersistentScope;
+    private Task? managedPersistentRuntimeRetirement;
 
     internal bool HasManagedPersistentLatch=>managedPersistentSpaceId!=null;
     internal bool ExcludesPublicIntegrations=>privateMode || HasManagedPersistentLatch;
@@ -111,6 +112,7 @@ public partial class MainWindow
             ToolbarDock.IsEnabled=true;
             ClampRail();
             Render();
+            ObservePersistentAdmissionStop(spaceId,scope,anchor);
             return true;
         }
         catch
@@ -119,8 +121,7 @@ public partial class MainWindow
             RailPane.IsEnabled=false;
             ToolbarDock.IsEnabled=false;
             Surface.StopManagedAdmission();
-            managedPersistentScope=null;
-            profile.Windows.ReleaseHeldSpace(cursor);
+            bool retired=scope is null;
             try
             {
                 try
@@ -130,20 +131,96 @@ public partial class MainWindow
                 }
                 finally
                 {
-                    if (scope is not null) await scope.DisposeAsync();
+                    if (scope is not null) { await scope.DisposeAsync(); retired=true; }
                     else if (!transferred) anchor.Dispose();
                 }
             }
             finally
             {
+                if (retired)
+                {
+                    managedPersistentScope=null;
+                    profile.Windows.ReleaseHeldSpace(cursor);
+                }
                 if (!managedWindowClosed)
                 {
-                    ShellGrid.Children.Remove(anchor);
+                    if(retired)ShellGrid.Children.Remove(anchor);
                     ShellGrid.IsEnabled=true;
                     await ShowActive(); // Only the held/recovery screen is possible.
+                    if(!retired) ShowPersistentStopStatus(retired:false,retiring:false);
                 }
             }
             throw;
         }
+    }
+
+    private void ObservePersistentAdmissionStop(Guid spaceId,ManagedTemporaryProxySession scope,WebView2 anchor)
+    {
+        void Stopped()
+        {
+            scope.AdmissionStopped-=Stopped;
+            if(managedWindowClosed || managedPersistentSpaceId!=spaceId ||
+                !ReferenceEquals(managedPersistentScope,scope) || managedPersistentRuntimeRetirement!=null) return;
+            managedPersistentRuntimeRetirement=RetireStoppedPersistentSpaceAsync(spaceId,scope,anchor);
+        }
+        scope.AdmissionStopped+=Stopped;
+        if(scope.IsAdmissionStopped) _=Dispatcher.InvokeAsync(Stopped);
+    }
+
+    private async Task RetireStoppedPersistentSpaceAsync(Guid spaceId,ManagedTemporaryProxySession scope,WebView2 anchor)
+    {
+        managedPersistentControlsReady=false;
+        RailPane.IsEnabled=false;
+        ToolbarDock.IsEnabled=false;
+        CloseLauncher();
+        CloseFloatingRail();
+        Surface.StopManagedAdmission();
+        await ShowActive(); // Scope is already irreversibly denied on the engine callback.
+        ShowPersistentStopStatus(retired:false,retiring:true);
+        bool retired=false;
+        try
+        {
+            try
+            {
+                foreach(var id in rendererSpaces.Where(pair=>pair.Value==spaceId).Select(pair=>pair.Key).ToArray())
+                    ReleaseRenderer(id);
+            }
+            finally
+            {
+                await scope.DisposeAsync();
+                retired=true;
+            }
+        }
+        catch(Exception error)
+        {
+            // Do not clear an unconfirmed owner or offer recovery that would
+            // reactivate an ordinary renderer in this process.
+            System.Diagnostics.Trace.TraceWarning("Managed Space runtime retirement: {0}",error.GetType().Name);
+        }
+
+        if(retired)
+        {
+            managedPersistentScope=null;
+            profile.Windows.ReleaseHeldSpace(cursor);
+        }
+        if(managedWindowClosed) return;
+        if(retired)ShellGrid.Children.Remove(anchor);
+        ClampRail();
+        await ShowActive();
+        ShowPersistentStopStatus(retired,retiring:false);
+    }
+
+    private void ShowPersistentStopStatus(bool retired,bool retiring)
+    {
+        RetryButton.Visibility=Visibility.Collapsed;
+        if(!retired)ManagedSpaceRecovery.Visibility=Visibility.Collapsed;
+        ErrorText.Text=retiring
+            ? L("The managed proxy stopped. Closing its browser securely; ordinary browsing remains blocked.",
+                "托管代理已停止。正在关闭其浏览器，普通浏览仍被阻止。")
+            : retired
+                ? L("The managed proxy stopped. Your tabs are preserved. Restart to start it again, or choose a saved fixed route below and quit.",
+                    "托管代理已停止，标签页已保留。请重启后再次启动托管代理，也可在下方选择已保存的固定代理并退出。")
+                : L("The managed proxy stopped, but its browser could not be confirmed closed. Restart Lino before recovery. Ordinary browsing remains blocked.",
+                    "托管代理已停止，但无法确认其浏览器已关闭。请先重启 Lino 再恢复，普通浏览仍被阻止。");
     }
 }

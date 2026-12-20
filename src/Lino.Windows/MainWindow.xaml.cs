@@ -30,7 +30,7 @@ public partial class MainWindow : Window
     private Guid? shownTab;
     private bool ready, fullscreen, renderQueued;
     private WindowState priorState;
-    private Button back = null!, forward = null!, reload = null!;
+    private Button back = null!, forward = null!, reload = null!, sidebarToggle = null!;
     private SpaceState Space => session.Spaces.First(s=>s.Id==cursor.SpaceId);
     private TabState? Active => Space.Tabs.FirstOrDefault(t=>t.Id==cursor.SelectedTab(Space.Id));
     private static bool Chinese => CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "zh";
@@ -225,7 +225,8 @@ public partial class MainWindow : Window
     private void MakeControls()
     {
         void nav(string icon, string name, Action action, out Button button) { button=IconButton(icon,name,action); NavButtons.Children.Add(button); }
-        NavButtons.Children.Add(IconButton("Sidebar",L("Toggle sidebar  ·  Ctrl+S","切换侧栏  ·  Ctrl+S"),ToggleSidebar));
+        sidebarToggle=IconButton("Sidebar",L("Toggle sidebar  ·  Ctrl+S","切换侧栏  ·  Ctrl+S"),ToggleSidebar);
+        NavButtons.Children.Add(sidebarToggle);
         nav("Back",L("Go back  ·  Alt+Left","后退  ·  Alt+←"),Surface.Back,out back);
         nav("Forward",L("Go forward  ·  Alt+Right","前进  ·  Alt+→"),Surface.Forward,out forward);
         nav("Reload",L("Reload or stop","刷新或停止"),()=>{if(Active is {} a && pages.GetValueOrDefault(a.Id.ToString())?.IsLoading==true) Surface.Stop(); else Surface.Reload();},out reload);
@@ -311,7 +312,7 @@ public partial class MainWindow : Window
             {
                 Item("Globe",L("Proxy for this Space…","此空间的代理…"),OpenSpaceProxy);
                 if(CanReserveManagedSpace(Space) && CurrentReservableManagedRoute(Space) is not null)
-                    Item("Globe",L("Reserve managed proxy and quit…","预留托管代理并退出…"),ReserveCurrentManagedSpace);
+                    Item("Globe",L("Reserve managed proxy and quit (experimental)…","预留托管代理并退出（实验性）…"),ReserveCurrentManagedSpace);
                 Item("Settings",L("Settings","设置"),OpenSettings,"Ctrl+Comma");
             }
             menu.IsOpen=true;
@@ -390,6 +391,7 @@ public partial class MainWindow : Window
         if(!ready)return;
         var active=Active;
         bool showToolbar=DockedAddressVisible;
+        sidebarToggle.Visibility=HasManagedPersistentLatch?Visibility.Collapsed:Visibility.Visible;
         UpdateAddressHost();
         SetPageInsets();
         UpdateRailMonitoring();
@@ -408,7 +410,8 @@ public partial class MainWindow : Window
             if(!ExcludesPublicIntegrations)RailHeaderRight.Children.Add(IconButton("Settings",L("Settings","设置"),OpenSettings));
         }
         if(!showToolbar){
-            RailHeaderLeft.Children.Add(IconButton("Sidebar",L("Toggle sidebar","切换侧栏"),ToggleSidebar));
+            if(!HasManagedPersistentLatch)
+                RailHeaderLeft.Children.Add(IconButton("Sidebar",L("Toggle sidebar","切换侧栏"),ToggleSidebar));
             if(active!=null) {RailHeaderLeft.Children.Add(IconButton("Back",L("Go back","后退"),Surface.Back));RailHeaderLeft.Children.Add(IconButton("Forward",L("Go forward","前进"),Surface.Forward));}
             else if(settings.ShowSidebar&&!privateMode&&(!settings.SidebarRight||!CaptionIdentity.IsVisible))
             {

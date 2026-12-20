@@ -190,7 +190,7 @@ public partial class MainWindow
     {
         RetryButton.Visibility=Visibility.Collapsed;
         ManagedSpaceRecovery.Visibility=Visibility.Visible;
-        ErrorTitle.Text=L("Managed proxy is paused","托管代理已暂停");
+        ErrorTitle.Text=L("Managed proxy is paused (experimental)","托管代理已暂停（实验性）");
         var routes=ManagedRecoveryRoutes().Select(route=>new ManagedRouteChoice(route)).ToArray();
         ManagedSpaceRecoveryRoute.DisplayMemberPath=nameof(ManagedRouteChoice.Label);
         ManagedSpaceRecoveryRoute.ItemsSource=routes;
@@ -207,7 +207,7 @@ public partial class MainWindow
     private void BindHeldManagedStart()
     {
         PickHeldManagedArchive.Content=L("Choose local ZIP…","选择本地 ZIP…");
-        StartHeldManagedButton.Content=L("Start managed proxy","启动托管代理");
+        StartHeldManagedButton.Content=L("Start managed proxy (experimental)","启动托管代理（实验性）");
         PickHeldManagedArchive.Click+=(_,_)=>ChooseHeldManagedArchive();
         StartHeldManagedButton.Click+=async (_,_)=>await StartHeldManagedFromUiAsync();
     }
@@ -327,8 +327,8 @@ public partial class MainWindow
             var detail=disable
                 ? L($"After restarting, {space.Name} will use {route.Name} ({route.Endpoint}) for ordinary browsing. Disable the managed reservation and quit?",
                     $"重启后，{space.Name} 将通过 {route.Name}（{route.Endpoint}）进行普通浏览。要停用托管预留并退出吗？")
-                : L($"After restarting, {space.Name} will stay blocked until its managed proxy is started. Reserve {route.Name} ({route.Endpoint}) and quit?",
-                    $"重启后，{space.Name} 在启动托管代理前将无法浏览。要预留 {route.Name}（{route.Endpoint}）并退出吗？");
+                : L($"This experimental feature supports one existing Space and one saved HTTP proxy without authentication. After restarting, {space.Name} stays blocked until its managed proxy is started. Reserve {route.Name} ({route.Endpoint}) and quit?",
+                    $"此实验功能只支持一个现有空间和一个无需认证的已保存 HTTP 代理。重启后，{space.Name} 在启动托管代理前将无法浏览。要预留 {route.Name}（{route.Endpoint}）并退出吗？");
             if (MessageBox.Show(this,detail,caption,MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes)
                 return;
             if (!InputsAreCurrent() || !profile.SaveManagedIntentForRestart(space.Id,route,disable,capturedIntent))
