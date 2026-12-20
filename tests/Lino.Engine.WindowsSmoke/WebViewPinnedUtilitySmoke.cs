@@ -35,7 +35,8 @@ internal static class WebViewPinnedUtilitySmoke
         object gate=new();
         Process? foreign=null;
         ManagedTemporaryProxySession? session=null;
-        int upstreamCount=0, housekeeping=0, markerWindow=0, markerCount=0;
+        int upstreamCount=0, housekeeping=0, markerWindow=0, markerCount=0, stoppedEmpty=0;
+        string? expiredHost=null;
         var responseSent=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
         void ObserveForeign(int pid,Func<int?> recheck,CancellationToken inspection)
@@ -54,13 +55,13 @@ internal static class WebViewPinnedUtilitySmoke
         var server=ServeMarkerAsync(upstream,path,marker,
             ()=>{
                 Interlocked.Increment(ref upstreamCount);
-                return Volatile.Read(ref markerWindow)==1;
-            },()=>Interlocked.Increment(ref housekeeping),()=>{
+                return Volatile.Read(ref markerWindow);
+            },()=>Volatile.Read(ref expiredHost),()=>Interlocked.Increment(ref stoppedEmpty),
+            ()=>Interlocked.Increment(ref housekeeping),()=>{
                 if(Interlocked.Increment(ref markerCount)!=1)
                     throw new InvalidOperationException("Duplicate synthetic marker request.");
             },responseSent,stopServer.Token);
 
-        int expiredBaseline=-1;
         Exception? firstFailure=null;
         try
         {
@@ -115,17 +116,20 @@ internal static class WebViewPinnedUtilitySmoke
             await responseSent.Task.WaitAsync(token);
             if(Volatile.Read(ref markerCount)!=1)
                 throw new InvalidOperationException("The exact armed Utility did not receive exactly one owned marker.");
+            Volatile.Write(ref markerWindow,2);
             session.StopAdmission();
             if(session.CanNavigate()) throw new InvalidOperationException("Revocation did not stop native admission.");
             RequireHeldFront(session.HeldPortForFixture);
-            Volatile.Write(ref markerWindow,0);
-            expiredBaseline=Volatile.Read(ref upstreamCount);
-            if(await WebViewFrontendGateSmoke.NavigateAsync(core,authority+"/expired-"+Guid.NewGuid().ToString("N"),"expired",token) ||
-                Volatile.Read(ref upstreamCount)!=expiredBaseline || upstream.Pending())
-                throw new InvalidOperationException("The retired test grant must not reach the owned upstream.");
-            await RequireNoDirectLoopbackAsync(core,token);
-            if(Volatile.Read(ref upstreamCount)!=expiredBaseline || upstream.Pending())
-                throw new InvalidOperationException("The post-stop local fallback check reached the owned upstream.");
+            // This authority did not exist until *after* the front was denied:
+            // it cannot be mistaken for a previously queued browser connection.
+            string deniedHost="lino-expired-"+Guid.NewGuid().ToString("N")+".invalid";
+            Volatile.Write(ref expiredHost,deniedHost);
+            var denied=WebViewFrontendGateSmoke.NavigateAsync(core,"http://"+deniedHost+"/denied","expired",token);
+            if(await Task.WhenAny(denied,server)==server) await server;
+            if(await denied) throw new InvalidOperationException("The post-revocation nonce unexpectedly navigated.");
+            var local=RequireNoDirectLoopbackAsync(core,token);
+            if(await Task.WhenAny(local,server)==server) await server;
+            await local;
         }
         catch(Exception ex) {firstFailure=ex;throw;}
         finally
@@ -147,9 +151,10 @@ internal static class WebViewPinnedUtilitySmoke
                 {Console.Error.WriteLine("The marker server also failed; see the original test error.");}
             }
         }
-        if(Volatile.Read(ref upstreamCount)!=expiredBaseline || upstream.Pending())
-            throw new InvalidOperationException("Unexpected post-expiry upstream connection during retirement.");
-        Console.WriteLine($"Rejected {Volatile.Read(ref housekeeping)} non-marker upstream request(s) in the armed marker phase.");
+        if(upstream.Pending())
+            throw new InvalidOperationException("Unclassified upstream connection remained after browser retirement.");
+        Console.WriteLine($"Rejected {Volatile.Read(ref housekeeping)} non-marker request(s) while armed; " +
+            $"post-stop accepted sockets with no observable application bytes: {Volatile.Read(ref stoppedEmpty)}.");
         Console.WriteLine("PASS same held port: unarmed Utility denied, armed foreign peer denied, exact pinned Utility returned owned marker; expired denied; normal retirement");
 
         async Task CheckBackendRequiresTlsAsync(Socket exactBackend,CancellationToken cancellationToken)
@@ -203,27 +208,49 @@ internal static class WebViewPinnedUtilitySmoke
     }
 
     private static async Task ServeMarkerAsync(TcpListener upstream,string path,string marker,
-        Func<bool> register,Action rejected,Action mark,TaskCompletionSource responseSent,CancellationToken token)
+        Func<int> register,Func<string?> expiredHost,Action stoppedEmpty,Action rejected,Action mark,
+        TaskCompletionSource responseSent,CancellationToken token)
     {
         string host=WebViewFrontendGateSmoke.HostName;
         string absolute=$"http://{host}{path}";
         for(int accepted=0;accepted<24;accepted++)
         {
             using var socket=await upstream.AcceptTcpClientAsync(token);
-            if(!register())
-                throw new InvalidOperationException("Upstream connection arrived outside the armed marker phase.");
+            int phase=register();
+            if(phase==0) throw new InvalidOperationException("An upstream connection arrived before the real tab was admitted.");
             using var stream=socket.GetStream();
             using var headerBudget=CancellationTokenSource.CreateLinkedTokenSource(token);
             headerBudget.CancelAfter(TimeSpan.FromSeconds(2));
             var headerToken=headerBudget.Token;
+            if(phase==2)
+            {
+                // A pending TCP accept can predate stop. Only EOF/reset before
+                // any observable byte is tolerated, never a partial request.
+                var firstByte=new byte[1];
+                int received;
+                try {received=await socket.Client.ReceiveAsync(firstByte.AsMemory(),SocketFlags.Peek,headerToken);}
+                catch(SocketException error) when(error.SocketErrorCode is SocketError.ConnectionReset or SocketError.ConnectionAborted)
+                {received=0;}
+                catch(OperationCanceledException error)
+                {throw new InvalidOperationException("An unclassified socket stayed open after admission stopped.",error);}
+                if(received==0) {stoppedEmpty();continue;}
+                string header;
+                try {header=await WebViewFrontendGateSmoke.ReadHeaderAsync(stream,headerToken);}
+                catch(Exception error) when(error is IOException or OperationCanceledException)
+                {throw new InvalidOperationException("Partial upstream application bytes arrived on a post-stop socket.",error);}
+                RejectExpiredHeader(header,expiredHost());
+                throw new InvalidOperationException("Other upstream application bytes arrived on a post-stop socket.");
+            }
             try
             {
                 var first=await WebViewFrontendGateSmoke.ReadHeaderAsync(stream,headerToken);
+                RejectExpiredHeader(first,expiredHost());
                 if(RequestLineMatches(first,"CONNECT "+host+":80"))
                 {
                     // Terminate locally. There is no DNS lookup or outbound dial.
                     await stream.WriteAsync("HTTP/1.1 200 Connection Established\r\n\r\n"u8.ToArray(),headerToken);
                     var tunneled=await WebViewFrontendGateSmoke.ReadHeaderAsync(stream,headerToken);
+                    RejectExpiredHeader(tunneled,expiredHost());
                     if(!RequestLineMatches(tunneled,"GET "+path) && !RequestLineMatches(tunneled,"GET "+absolute))
                     {rejected();continue;}
                 }
@@ -239,10 +266,21 @@ internal static class WebViewPinnedUtilitySmoke
                 $"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n{body}");
             await stream.WriteAsync(response,token);
             responseSent.TrySetResult();
-            try {await stream.ReadAsync(new byte[1],token);}
+            try
+            {
+                if(await stream.ReadAsync(new byte[1],token)!=0)
+                    throw new InvalidOperationException("The marker connection carried unexpected trailing application bytes.");
+            }
             catch(IOException) { }
         }
         throw new InvalidOperationException("The armed marker phase exceeded its bounded connection budget.");
+    }
+
+    private static void RejectExpiredHeader(string header,string? deniedHost)
+    {
+        if(deniedHost is not null && (RequestLineMatches(header,"CONNECT "+deniedHost+":80") ||
+            RequestLineMatches(header,"GET http://"+deniedHost+"/denied")))
+            throw new InvalidOperationException("The exact post-revocation nonce reached the owned upstream.");
     }
 
     private static bool RequestLineMatches(string header,string expected)
