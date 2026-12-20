@@ -71,7 +71,11 @@ public partial class MainWindow : Window
             var first=session.Spaces[0];
             first.Name=temporarySpaceWindow?L("Temporary Space","临时空间"):L("Private Browsing","隐私浏览");
             first.Icon="◉";
-            if(privateSpacePreferences!=null)first.Preferences=new Dictionary<string,string>(privateSpacePreferences);
+            if(privateSpacePreferences!=null)
+            {
+                first.Preferences=new Dictionary<string,string>(privateSpacePreferences);
+                first.Preferences.Remove(ManagedSpaceIntent.Preference);
+            }
         }
         Mark.Data = Geometry.Parse(LinoMark.Data);
         HomeTitle.Text = L("New tab", "新建标签页");
@@ -465,6 +469,15 @@ public partial class MainWindow : Window
     {
         if (managedTemporaryWindow&&!ready) return;
         var t=Active;
+        if(!privateMode&&profile.IsManagedSpaceReserved(Space.Id))
+        {
+            Surface.ClearSelection();
+            Surface.Visibility=Visibility.Collapsed;
+            ErrorText.Text=L("This Space is reserved for a managed proxy. Ordinary browsing is blocked.",
+                "该空间已为托管代理保留，不能使用普通浏览。");
+            ErrorBox.Visibility=Visibility.Visible;
+            return;
+        }
         if(t!=null&&!privateMode&&profile.IsSpaceRendererBlocked(Space.Id))return;
         if(videoFullscreen&&shownTab!=t?.Id)SetFrameFullscreen(false,contentOwned:true);
         if(shownTab!=t?.Id){EndAddressEdit();CloseFloatingAddress();}
@@ -526,6 +539,7 @@ public partial class MainWindow : Window
         profile.Windows.Select(cursor,Space.Id,t.Id);EndAddressEdit();Persist();Render();_=ShowActive();
     }
     private void OpenUrl(string url,SpaceState? owner=null){
+        if(!privateMode&&profile.IsManagedSpaceReserved((owner??Space).Id))return;
         if (managedTemporaryWindow&&!ready) return;
         if(AddressBar.Resolve(url,settings,Space) is not { } uri)return;
         owner??=Space;var t=new TabState{Id=Guid.NewGuid(),Url=uri.AbsoluteUri,Title=HostTitle(uri.AbsoluteUri)};

@@ -176,6 +176,7 @@ internal static class Program
                 Check(restored.Spaces.Single(s=>s.Id==bId).Tabs.Count==2,"both tabs survive closing either browser window and restarting");
                 Check(restored.Spaces.Single(s=>s.Id==copy.Id).Tabs.Count==0,"duplicate remains an independent Space after restarting");
                 Check(restored.Spaces.All(s=>s.Id!=tempId),"closed temporary Space does not appear in the durable catalog after restarting");
+                await ManagedSpaceIntentSmoke.RunAsync(folder);
             }
             catch(Exception e){Console.Error.WriteLine(e);rc=1;}
             finally{

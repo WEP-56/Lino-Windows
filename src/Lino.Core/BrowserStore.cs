@@ -149,6 +149,8 @@ public sealed class BrowserStore : IDisposable
             Color = source.Color,
             Preferences = new(source.Preferences, source.Preferences.Comparer)
         };
+        // Managed intent identifies only the original persistent Space.
+        copy.Preferences.Remove(ManagedSpaceIntent.Preference);
         var staged = new BrowserSession
         {
             Spaces = [..session.Spaces, copy],

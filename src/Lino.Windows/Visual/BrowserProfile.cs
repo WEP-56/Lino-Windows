@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Threading;
 using Lino.Core;
+using Lino.Core.Privacy;
 
 namespace Lino.Windows;
 
@@ -70,13 +71,19 @@ internal sealed class BrowserProfile : IDisposable
     internal bool IsSpaceRendererBlocked(Guid spaceId)
     {
         save.Dispatcher.VerifyAccess();
-        return disposed || rendererLeases.Contains(spaceId);
+        return disposed || rendererLeases.Contains(spaceId) || IsManagedSpaceReserved(spaceId);
+    }
+
+    internal bool IsManagedSpaceReserved(Guid spaceId)
+    {
+        save.Dispatcher.VerifyAccess();
+        return Session.Spaces.Any(space=>space.Id==spaceId && ManagedSpaceIntent.ReservesOrdinaryRenderer(space.Preferences));
     }
 
     internal IDisposable? TryBlockSpaceRenderers(Guid spaceId)
     {
         save.Dispatcher.VerifyAccess();
-        if (disposed || stale || !Session.Spaces.Any(space=>space.Id==spaceId) ||
+        if (disposed || stale || IsManagedSpaceReserved(spaceId) || !Session.Spaces.Any(space=>space.Id==spaceId) ||
             !rendererLeases.Add(spaceId)) return null;
         return new RendererLease(this,spaceId);
     }

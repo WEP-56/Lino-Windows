@@ -1,0 +1,139 @@
+using System.IO;
+using System.Reflection;
+using System.Windows.Controls;
+using System.Windows.Threading;
+using Lino.Core;
+using Lino.Core.Privacy;
+using Lino.Engine.WindowsSmoke;
+using Lino.Windows;
+using Lino.Windows.Engine;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.Wpf;
+
+namespace Lino.Windows.WindowSessionsSmoke;
+
+internal static class ManagedSpaceIntentSmoke
+{
+    private const BindingFlags Internal=BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic;
+
+    internal static async Task RunAsync(string existingFixtureRoot)
+    {
+        using var proxy=new ProxyFixture("Ordinary unreserved Space marker");
+        string database=Path.Combine(existingFixtureRoot,"managed-intent-smoke.db");
+        string restoredAddress=ProxyFixture.Origin+"/route?intent=restore";
+        string externalAddress=ProxyFixture.Origin+"/route?intent=external";
+        string allowedAddress=ProxyFixture.Origin+"/route?intent=ordinary";
+        string cachedAddress=ProxyFixture.Origin+"/route?intent=cached-navigation";
+        Guid reservedId,ordinaryId,unknownId;
+        using(var seed=new BrowserStore(database))
+        {
+            var settings=seed.LoadSettings();
+            settings.OnboardingComplete=true;
+            seed.SaveSettings(settings);
+            var data=seed.LoadSession();
+            var reserved=data.Spaces.Single();
+            reservedId=reserved.Id;
+            reserved.Name="Synthetic reserved Space";
+            reserved.Preferences[ManagedSpaceIntent.Preference]=ManagedSpaceIntent.ReservedV1;
+            reserved.Preferences[ProxyEndpoint.Preference]=proxy.Endpoint;
+            reserved.Tabs.Add(new TabState { Url=restoredAddress });
+            reserved.SelectedTabId=reserved.Tabs.Single().Id;
+            var ordinary=new SpaceState { Name="Synthetic ordinary Space",Preferences={ [ProxyEndpoint.Preference]=proxy.Endpoint }};
+            var unknown=new SpaceState { Name="Synthetic future reservation",Preferences={ [ManagedSpaceIntent.Preference]="future-value",
+                [ProxyEndpoint.Preference]=proxy.Endpoint },Tabs={ new TabState { Url=restoredAddress }}};
+            unknown.SelectedTabId=unknown.Tabs.Single().Id;
+            ordinaryId=ordinary.Id;
+            unknownId=unknown.Id;
+            data.Spaces.AddRange([ordinary,unknown]);
+            seed.SaveSession(data);
+            var duplicate=seed.DuplicateSpace(data,reservedId,"Copy does not inherit a reservation");
+            Check(!ManagedSpaceIntent.ReservesOrdinaryRenderer(duplicate.Preferences),"duplicating a reserved fixture Space does not copy managed intent");
+        }
+
+        var profileType=typeof(MainWindow).Assembly.GetType("Lino.Windows.BrowserProfile",throwOnError:true)!;
+        using var profile=(IDisposable)profileType.GetConstructor(Internal,null,[typeof(string),typeof(BrowserSettings)],null)!.Invoke([database,null]);
+        var window=(MainWindow)typeof(MainWindow).GetConstructor(Internal,null,[profileType],null)!.Invoke([profile]);
+        var surface=(TabSurface)window.FindName("Surface");
+        var grid=(Grid)surface.Content;
+        surface.ConfigureProfileRoot(Path.Combine(existingFixtureRoot,"managed-intent-webview"));
+        var session=(BrowserSession)profileType.GetProperty("Session",Internal)!.GetValue(profile)!;
+        var reservedState=session.Spaces.Single(space=>space.Id==reservedId);
+        var unknownState=session.Spaces.Single(space=>space.Id==unknownId);
+        var ordinaryState=session.Spaces.Single(space=>space.Id==ordinaryId);
+        var requested=profileType.GetMethod("HasRequestedSpaceEnvironment",Internal)!;
+        var popup=typeof(MainWindow).GetMethod("CreatePopupTarget",Internal)!;
+        var external=typeof(MainWindow).GetMethod("OpenExternalAddress",Internal)!;
+        var switchSpace=typeof(MainWindow).GetMethod("SwitchSpace",Internal)!;
+        bool Requested(Guid id)=>(bool)requested.Invoke(profile,[id])!;
+
+        try
+        {
+            window.Show();
+            await Dispatcher.Yield(DispatcherPriority.ContextIdle);
+            Check(session.SelectedSpaceId==reservedId &&
+                reservedState.Preferences[ManagedSpaceIntent.Preference]==ManagedSpaceIntent.ReservedV1 &&
+                unknownState.Preferences[ManagedSpaceIntent.Preference]=="future-value",
+                "managed reservation and unrecognized value survive a fresh browser profile load");
+            Check(!Requested(reservedId) && grid.Children.Count==0 && proxy.RequestCount==0,
+                "ordinary window restoration did not construct a renderer for the reserved saved tab");
+            external.Invoke(window,[externalAddress]);
+            Check(await (Task<string?>)popup.Invoke(window,[reservedId.ToString()])! is null &&
+                !await surface.ShowAsync(reservedId.ToString(),reservedState.Tabs.Single().Id.ToString(),null) &&
+                reservedState.Tabs.Count==1 && !Requested(reservedId) && grid.Children.Count==0 && proxy.RequestCount==0,
+                "external activation, popup and direct TabSurface admission cannot open the reserved Space");
+            switchSpace.Invoke(window,[unknownState]);
+            Check(!await surface.ShowAsync(unknownId.ToString(),unknownState.Tabs.Single().Id.ToString(),restoredAddress) &&
+                !Requested(unknownId) && proxy.RequestCount==0,
+                "unknown managed intent also fails closed before native setup or traffic");
+
+            var page=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            void Observe(TabPageState state)
+            {
+                if (state.SpaceId!=ordinaryId.ToString() || state.IsLoading) return;
+                if (state.Error!=null) page.TrySetException(new InvalidOperationException(state.Error));
+                else if (state.Url==allowedAddress && state.Title=="Ordinary unreserved Space marker") page.TrySetResult();
+            }
+            surface.PageChanged+=Observe;
+            try
+            {
+                switchSpace.Invoke(window,[ordinaryState]);
+                external.Invoke(window,[allowedAddress]);
+                await page.Task.WaitAsync(TimeSpan.FromSeconds(20));
+            }
+            finally { surface.PageChanged-=Observe; }
+            Check(Requested(ordinaryId) && proxy.Received(allowedAddress) && !proxy.Received(restoredAddress) &&
+                !proxy.Received(externalAddress),"an unrelated unreserved Space still opens normally and reaches its owned test proxy");
+
+            // Synthetic in-memory-only reservation after controller creation:
+            // this proves the same entry gate rejects a previously cached view.
+            var core=grid.Children.OfType<WebView2>().Single(view=>view.IsVisible).CoreWebView2;
+            var canceled=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            void Starting(object? sender,CoreWebView2NavigationStartingEventArgs args)
+            {
+                if (args.Uri==cachedAddress) canceled.TrySetResult(args.Cancel);
+            }
+            core.NavigationStarting+=Starting;
+            ordinaryState.Preferences[ManagedSpaceIntent.Preference]=ManagedSpaceIntent.ReservedV1;
+            try
+            {
+                Check(!await surface.ShowAsync(ordinaryId.ToString(),ordinaryState.Tabs.Single().Id.ToString(),cachedAddress),
+                    "ordinary renderer admission also rejects a previously cached tab");
+                surface.Navigate(cachedAddress);
+                Check(await canceled.Task.WaitAsync(TimeSpan.FromSeconds(5)) && !proxy.Received(cachedAddress),
+                    "native navigation from a cached renderer is canceled before contacting the proxy");
+            }
+            finally
+            {
+                ordinaryState.Preferences.Remove(ManagedSpaceIntent.Preference);
+                core.NavigationStarting-=Starting;
+            }
+        }
+        finally { window.Close(); }
+    }
+
+    private static void Check(bool condition,string message)
+    {
+        if (!condition) throw new InvalidOperationException(message);
+        Console.WriteLine("PASS "+message);
+    }
+}

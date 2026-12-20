@@ -360,7 +360,8 @@ public sealed partial class TabSurface : ContentControl, IDisposable
     {
         core.NavigationStarting += (_, e) =>
         {
-            if (!IsWebAddress(e.Uri) || managedOnly && (managedStopping || managedSession?.AdmitNavigation(page.View,e.Uri)!=true))
+            if (!IsWebAddress(e.Uri) || IsSpaceRendererBlocked?.Invoke(page.SpaceId)==true ||
+                managedOnly && (managedStopping || managedSession?.AdmitNavigation(page.View,e.Uri)!=true))
             { e.Cancel = true; return; }
             ApplyAutofillSettings(page,core);
             ApplyTrackingLevel(page,core);
