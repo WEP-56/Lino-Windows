@@ -51,6 +51,9 @@ jobs:
           - label: Space storage isolation
             project: Lino.Engine.WindowsSmoke
             option: --space-isolation
+          - label: Exclusive browser profile ownership
+            project: Lino.Engine.WindowsSmoke
+            option: --exclusive-webview-udf
           - label: Temporary Space windows
             project: Lino.WindowSessions.WindowsSmoke
             option: ''

@@ -18,10 +18,13 @@ static class Program
     [STAThread]
     static int Main(string[] args)
     {
+        if(args is [ExclusiveWebViewUdfSmoke.ChildSwitch,var udfRoot])
+            return ExclusiveWebViewUdfSmoke.RunChild(udfRoot);
         bool singBox=args is ["--disposable-sing-box-fixture",_];
-        if (!singBox && args is not ([] or ["--proxy-only"] or ["--permissions-only"] or ["--pip-probe"] or [SpaceIsolationSmoke.Switch]))
+        if (!singBox && args is not ([] or ["--proxy-only"] or ["--permissions-only"] or ["--pip-probe"] or
+            [SpaceIsolationSmoke.Switch] or [ExclusiveWebViewUdfSmoke.Switch]))
         {
-            Console.Error.WriteLine("Expected no arguments, --proxy-only, --permissions-only, --pip-probe, --space-isolation, or --disposable-sing-box-fixture <pinned zip>.");
+            Console.Error.WriteLine("Expected no arguments, --proxy-only, --permissions-only, --pip-probe, --space-isolation, --exclusive-webview-udf, or --disposable-sing-box-fixture <pinned zip>.");
             return 2;
         }
         var folder = Path.Combine(Path.GetTempPath(),"Lino-Native-Smoke-"+Guid.NewGuid().ToString("N"));
@@ -36,6 +39,7 @@ static class Program
             try {
                 if (args is ["--pip-probe"]) rc=await CheckPictureInPicture(surface,fixture);
                 else if (args is [SpaceIsolationSmoke.Switch]) await SpaceIsolationSmoke.Run(surface,fixture).WaitAsync(TimeSpan.FromSeconds(90));
+                else if (args is [ExclusiveWebViewUdfSmoke.Switch]) await ExclusiveWebViewUdfSmoke.RunAsync();
                 else if (singBox) await SingBoxLiveFixture.RunAsync(surface,fixture,args[1]);
                 else await Check(surface,fixture,args.FirstOrDefault()).WaitAsync(TimeSpan.FromSeconds(120));
             }
