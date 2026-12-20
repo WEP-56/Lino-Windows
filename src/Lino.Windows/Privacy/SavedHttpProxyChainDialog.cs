@@ -38,6 +38,7 @@ internal static class SavedHttpProxyChainDialog
             notice.Text="";
             Refresh();
         });
+        remove.IsEnabled=false;
         list.SelectionChanged+=(_,_)=>remove.IsEnabled=list.SelectedIndex>=0;
         body.Children.Add(remove);
         ComboBox Picker(string label)
@@ -104,7 +105,6 @@ internal static class SavedHttpProxyChainDialog
                 ?$"{p.Name} · {a.Name} → {b.Name}"
                 :$"{p.Name} · {L("Unavailable","不可用")}").ToArray();
             list.SelectedIndex=-1;
-            remove.IsEnabled=false;
         }
     }
 }
