@@ -1,4 +1,6 @@
 using System.IO;
+using System.Net;
+using System.Net.Sockets;
 using System.Windows;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.Wpf;
@@ -12,7 +14,7 @@ namespace Lino.Windows.Engine;
 /// </summary>
 internal sealed class ManagedWebViewStartupProbe : IDisposable
 {
-    private const string ProbeUri="http://lino-webview-startup.invalid/deny-only";
+    private const string ProbePath="/lino-managed-deny-only";
     private readonly WebView2 controller;
     private readonly CoreWebView2 core;
     private readonly PinnedWebViewPeerGrant grant;
@@ -56,13 +58,20 @@ internal sealed class ManagedWebViewStartupProbe : IDisposable
         using var deadline=CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(12));
         var token=deadline.Token;
+        using var origin=new Socket(AddressFamily.InterNetwork,SocketType.Stream,ProtocolType.Tcp);
+        origin.ExclusiveAddressUse=true;
+        origin.Bind(new IPEndPoint(IPAddress.Loopback,0));
+        origin.Listen(1);
+        string probeUri=$"http://127.0.0.1:{((IPEndPoint)origin.LocalEndPoint!).Port}{ProbePath}";
+        using var originStop=CancellationTokenSource.CreateLinkedTokenSource(token);
+        var direct=origin.AcceptAsync(originStop.Token).AsTask();
         var complete=new TaskCompletionSource<CoreWebView2NavigationCompletedEventArgs>(
             TaskCreationOptions.RunContinuationsAsynchronously);
         ulong? navigationId=null;
 
         void OnStarting(object? sender,CoreWebView2NavigationStartingEventArgs args)
         {
-            if(navigationId is not null || args.IsRedirected || args.Uri!=ProbeUri)
+            if(navigationId is not null || args.IsRedirected || args.Uri!=probeUri)
             {
                 args.Cancel=true;
                 return;
@@ -83,10 +92,14 @@ internal sealed class ManagedWebViewStartupProbe : IDisposable
             try
             {
                 token.ThrowIfCancellationRequested();
-                core.Navigate(ProbeUri);
+                core.Navigate(probeUri);
+                if(await Task.WhenAny(complete.Task,direct).WaitAsync(token)==direct)
+                    await RequireNoDirectConnectionAsync(cancel:false);
                 var result=await complete.Task.WaitAsync(token);
                 if(result.IsSuccess || result.WebErrorStatus==CoreWebView2WebErrorStatus.OperationCanceled)
                     throw new InvalidOperationException("The exact deny-only startup navigation did not fail at the proxy.");
+                if(await Task.WhenAny(observed.Task,direct).WaitAsync(token)==direct)
+                    await RequireNoDirectConnectionAsync(cancel:false);
                 await observed.Task.WaitAsync(token);
                 verified=true;
             }
@@ -99,6 +112,9 @@ internal sealed class ManagedWebViewStartupProbe : IDisposable
                 catch(Exception) when(!verified) { } // Retain the original failure.
             }
 
+            await RequireNoDirectConnectionAsync(cancel:true);
+            if(origin.Poll(0,SelectMode.SelectRead))
+                throw new InvalidOperationException("The managed runtime attempted a direct startup origin connection.");
             token.ThrowIfCancellationRequested();
             assertNoUpstream?.Invoke();
             grant.Arm();
@@ -106,7 +122,21 @@ internal sealed class ManagedWebViewStartupProbe : IDisposable
         catch
         {
             grant.Revoke();
+            originStop.Cancel();
+            try {using var unexpected=await direct;}
+            catch(Exception) { } // Preserve the original startup failure.
             throw;
+        }
+
+        async Task RequireNoDirectConnectionAsync(bool cancel)
+        {
+            if(cancel) originStop.Cancel();
+            try
+            {
+                using var unexpected=await direct;
+                throw new InvalidOperationException("The managed runtime bypassed the deny-only proxy for its loopback probe.");
+            }
+            catch(OperationCanceledException) when(cancel && !token.IsCancellationRequested) { }
         }
     }
 

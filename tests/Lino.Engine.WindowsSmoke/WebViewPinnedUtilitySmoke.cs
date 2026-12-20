@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO;
+using System.Net;
 using System.Net.Sockets;
 using System.Windows;
 using Lino.Windows.Engine;
@@ -67,7 +68,16 @@ internal static class WebViewPinnedUtilitySmoke
             session=await ManagedTemporaryProxySession.StartAsync(anchor,folder,archivePath,profile,token,
                 AssertNoUpstream,ObserveForeign);
 
-            // A real unrelated process is denied even while the exact Utility is armed.
+            AssertNoUpstream();
+            var core=await session.AttachAsync(view,token);
+            AssertNoUpstream();
+            if(session.AdmitNavigation(anchor,authority+path))
+                throw new InvalidOperationException("The dedicated startup anchor cannot enable transport.");
+            Volatile.Write(ref markerWindow,1);
+            if(!session.AdmitNavigation(view,authority+path))
+                throw new InvalidOperationException("The exact real tab did not admit its synthetic navigation.");
+
+            // A real unrelated process is denied even after the exact Utility's transport is enabled.
             Process probe;
             lock(gate)
             {
@@ -80,7 +90,8 @@ internal static class WebViewPinnedUtilitySmoke
                 {
                     _=probe.SafeHandle;
                     await foreignSeen.Task.WaitAsync(token);
-                    AssertNoUpstream();
+                    if(Volatile.Read(ref markerCount)!=0)
+                        throw new InvalidOperationException("An unrelated peer unexpectedly reached the owned marker.");
                     await probe.StandardInput.WriteLineAsync("done".AsMemory(),token);
                     await probe.StandardInput.FlushAsync(token);
                     await probe.WaitForExitAsync(token);
@@ -97,9 +108,6 @@ internal static class WebViewPinnedUtilitySmoke
                 }
             }
 
-            AssertNoUpstream();
-            Volatile.Write(ref markerWindow,1);
-            var core=await session.AttachAsync(view,token);
             var markerNavigation=WebViewFrontendGateSmoke.NavigateAsync(core,authority+path,marker,token);
             if(await Task.WhenAny(markerNavigation,server)==server) await server;
             if(!await markerNavigation)
@@ -115,6 +123,9 @@ internal static class WebViewPinnedUtilitySmoke
             if(await WebViewFrontendGateSmoke.NavigateAsync(core,authority+"/expired-"+Guid.NewGuid().ToString("N"),"expired",token) ||
                 Volatile.Read(ref upstreamCount)!=expiredBaseline || upstream.Pending())
                 throw new InvalidOperationException("The retired test grant must not reach the owned upstream.");
+            await RequireNoDirectLoopbackAsync(core,token);
+            if(Volatile.Read(ref upstreamCount)!=expiredBaseline || upstream.Pending())
+                throw new InvalidOperationException("The post-stop local fallback check reached the owned upstream.");
         }
         catch(Exception ex) {firstFailure=ex;throw;}
         finally
@@ -146,6 +157,30 @@ internal static class WebViewPinnedUtilitySmoke
             if(Volatile.Read(ref upstreamCount)!=0 || upstream.Pending())
                 throw new InvalidOperationException("A denied probe unexpectedly reached the upstream.");
         }
+    }
+
+    private static async Task RequireNoDirectLoopbackAsync(Microsoft.Web.WebView2.Core.CoreWebView2 core,CancellationToken token)
+    {
+        using var local=new TcpListener(IPAddress.Loopback,0) {ExclusiveAddressUse=true};
+        local.Start();
+        using var acceptStop=CancellationTokenSource.CreateLinkedTokenSource(token);
+        var accept=local.AcceptTcpClientAsync(acceptStop.Token).AsTask();
+        var uri=$"http://{local.LocalEndpoint}/managed-no-direct";
+        var navigation=WebViewFrontendGateSmoke.NavigateAsync(core,uri,"no-direct",token);
+        try
+        {
+            if(await Task.WhenAny(accept,navigation).WaitAsync(token)==accept || accept.IsCompletedSuccessfully)
+                throw new InvalidOperationException("The stopped route bypassed its proxy for the owned loopback check.");
+            if(await navigation) throw new InvalidOperationException("The stopped route unexpectedly navigated locally.");
+        }
+        finally
+        {
+            acceptStop.Cancel();
+            try {using var unexpected=await accept;}
+            catch(OperationCanceledException) when(acceptStop.IsCancellationRequested) { }
+        }
+        if(accept.IsCompletedSuccessfully || local.Pending())
+            throw new InvalidOperationException("The stopped route reached the owned loopback origin directly.");
     }
 
     private static async Task ServeMarkerAsync(TcpListener upstream,string path,string marker,

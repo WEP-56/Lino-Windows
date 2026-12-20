@@ -23,6 +23,23 @@ internal static class ManagedSingBoxConfig
         return Serialize(ingressPort,[CreateOutbound(profile,ingressPort,UpstreamTag)],UpstreamTag);
     }
 
+    internal static byte[] BuildForTemporaryBrowser(SavedProxyProfile profile,int ingressPort)
+    {
+        ValidateIngressPort(ingressPort);
+        // Match the request's destination, never the chosen upstream server.
+        // No resolve/sniff rule: this is not a claim about names the upstream
+        // proxy resolves on its side, and does not perform local DNS lookups.
+        RejectRule[] blocked=[
+            new("reject",Domain:["localhost","localhost.","localhost.localdomain","localhost.localdomain."],
+                DomainSuffix:["localhost","localhost."]),
+            new("reject",IpCidr:[
+                "0.0.0.0/8","10.0.0.0/8","100.64.0.0/10","127.0.0.0/8","169.254.0.0/16",
+                "172.16.0.0/12","192.168.0.0/16","::/128","::1/128","::ffff:0:0/96","fc00::/7","fe80::/10"
+            ])
+        ];
+        return Serialize(ingressPort,[CreateOutbound(profile,ingressPort,UpstreamTag)],UpstreamTag,blocked);
+    }
+
     internal static byte[] Build(SavedProxyProfile firstHop,SavedProxyProfile secondHop,int ingressPort)
     {
         ValidateIngressPort(ingressPort);
@@ -67,9 +84,9 @@ internal static class ManagedSingBoxConfig
         };
     }
 
-    private static byte[] Serialize(int ingressPort,Outbound[] outbounds,string finalTag) =>
+    private static byte[] Serialize(int ingressPort,Outbound[] outbounds,string finalTag,RejectRule[]? rules=null) =>
         JsonSerializer.SerializeToUtf8Bytes(new Config(
-            new Log("warn"),[new("http","browser","127.0.0.1",ingressPort)],outbounds,new(finalTag)),Options);
+            new Log("warn"),[new("http","browser","127.0.0.1",ingressPort)],outbounds,new(finalTag,rules)),Options);
 
     private sealed record Config(Log Log,Inbound[] Inbounds,Outbound[] Outbounds,Route Route);
     private sealed record Log(string Level);
@@ -77,5 +94,6 @@ internal static class ManagedSingBoxConfig
     private sealed record Outbound(string Type,string Tag,string Server,int ServerPort,
         Tls? Tls=null,string? Version=null,string? Network=null,string? Detour=null);
     private sealed record Tls(bool Enabled);
-    private sealed record Route(string Final);
+    private sealed record Route(string Final,RejectRule[]? Rules);
+    private sealed record RejectRule(string Action,string[]? Domain=null,string[]? DomainSuffix=null,string[]? IpCidr=null);
 }

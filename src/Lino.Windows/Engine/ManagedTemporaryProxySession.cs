@@ -19,7 +19,8 @@ internal sealed class ManagedTemporaryProxySession : IAsyncDisposable
     private readonly Process process;
     private readonly ManagedWebViewRetirement lifetime;
     private readonly OwnedLoopbackRelay relay;
-    private readonly HashSet<WebView2> tabs=new();
+    private readonly HashSet<WebView2> tabs=new(),verifiedTabs=new();
+    private int transportEnabled;
     private CoreWebView2Environment? environment;
     private ManagedWebViewStartupProbe? startup;
     private uint browserId;
@@ -33,7 +34,7 @@ internal sealed class ManagedTemporaryProxySession : IAsyncDisposable
         this.folder=folder;
         process=child.Process;
         relay=new OwnedLoopbackRelay(process,port,
-            pid=>Volatile.Read(ref startup)?.Allows(pid)==true,
+            pid=>Volatile.Read(ref transportEnabled)==1 && !lifetime!.IsStopping && Volatile.Read(ref startup)?.Allows(pid)==true,
             async (pid,recheck,inspection)=>{
                 await anchor.Dispatcher.InvokeAsync(()=>{
                     if(inspection.IsCancellationRequested || lifetime!.IsStopping) return;
@@ -47,6 +48,7 @@ internal sealed class ManagedTemporaryProxySession : IAsyncDisposable
     internal static string FreshTemporaryFolder()=>
         Path.Combine(Path.GetTempPath(),FolderPrefix+Guid.NewGuid().ToString("N"));
 
+    // Takes ownership of the anchor on entry on its owning Dispatcher.
     // Optional callbacks exist solely for native fixture assertions. They receive
     // no transferable grant, payload or browser/controller replacement API.
     internal static async Task<ManagedTemporaryProxySession> StartAsync(WebView2 anchor,string freshFolder,
@@ -54,31 +56,35 @@ internal sealed class ManagedTemporaryProxySession : IAsyncDisposable
         Action? assertNoUpstreamFixture=null,Action<int,Func<int?>,CancellationToken>? observeDeniedFixture=null)
     {
         anchor.Dispatcher.VerifyAccess();
-        if(!anchor.IsLoaded || PresentationSource.FromVisual(anchor) is null || anchor.CoreWebView2 is not null ||
-            anchor.Source is not null)
-            throw new InvalidOperationException("A fresh realized, blank WebView2 anchor is required.");
-        string folder=ValidateFreshFolder(freshFolder);
-        var profile=SavedProxyProfiles.Create(selected.Name,selected.Endpoint,[],selected.Id);
-        WebViewIsolation.RequireCompatibleConfiguration(fixedProxy:true);
-        int port;
-        // The child binds its own ingress. This reservation is not a trust
-        // check; readiness below and every forwarded socket verify the exact owner.
-        using(var reserve=new Socket(AddressFamily.InterNetwork,SocketType.Stream,ProtocolType.Tcp))
-        {
-            reserve.ExclusiveAddressUse=true;
-            reserve.Bind(new IPEndPoint(IPAddress.Loopback,0));
-            port=((IPEndPoint)reserve.LocalEndPoint!).Port;
-        }
-        using var deadline=CancellationTokenSource.CreateLinkedTokenSource(caller);
-        deadline.CancelAfter(TimeSpan.FromSeconds(35));
-        var token=deadline.Token;
-        var child=await Task.Run(()=>PinnedSingBoxChild.StartAsync(archivePath,profile,port,token),token);
+        PinnedSingBoxChild? child=null;
         ManagedTemporaryProxySession? session=null;
+        bool anchorAdopted=false;
         try
         {
+            if(!anchor.IsLoaded || PresentationSource.FromVisual(anchor) is null || anchor.CoreWebView2 is not null ||
+                anchor.Source is not null)
+                throw new InvalidOperationException("A fresh realized, blank WebView2 anchor is required.");
+            string folder=ValidateFreshFolder(freshFolder);
+            var profile=SavedProxyProfiles.Create(selected.Name,selected.Endpoint,[],selected.Id);
+            WebViewIsolation.RequireCompatibleConfiguration(fixedProxy:true);
+            int port;
+            // The reservation is not a trust check: verify the child at
+            // readiness and on each connection before forwarding anything.
+            using(var reserve=new Socket(AddressFamily.InterNetwork,SocketType.Stream,ProtocolType.Tcp))
+            {
+                reserve.ExclusiveAddressUse=true;
+                reserve.Bind(new IPEndPoint(IPAddress.Loopback,0));
+                port=((IPEndPoint)reserve.LocalEndPoint!).Port;
+            }
+            using var deadline=CancellationTokenSource.CreateLinkedTokenSource(caller);
+            deadline.CancelAfter(TimeSpan.FromSeconds(35));
+            var token=deadline.Token;
+            child=await Task.Run(()=>PinnedSingBoxChild.StartAsync(archivePath,profile,port,token),token);
             await WaitForOwnedIngressAsync(child.Process,port,token);
             token.ThrowIfCancellationRequested();
             session=new ManagedTemporaryProxySession(anchor,folder,child,port,observeDeniedFixture);
+            session.lifetime.OwnController(anchor);
+            anchorAdopted=true;
             using var stop=token.Register(session.StopAdmission);
             await session.InitializeAsync(token,assertNoUpstreamFixture);
             token.ThrowIfCancellationRequested();
@@ -89,8 +95,12 @@ internal sealed class ManagedTemporaryProxySession : IAsyncDisposable
         {
             try
             {
-                if(session is null) await child.DisposeAsync();
-                else await session.DisposeAsync();
+                try
+                {
+                    if(session is not null) await session.DisposeAsync();
+                    else if(child is not null) await child.DisposeAsync();
+                }
+                finally {if(!anchorAdopted) anchor.Dispose();}
             }
             catch(Exception cleanup)
             {throw new AggregateException("Managed startup failed and cleanup also failed.",error,cleanup);}
@@ -102,13 +112,14 @@ internal sealed class ManagedTemporaryProxySession : IAsyncDisposable
     {
         process.Exited+=OnChildExited;
         process.EnableRaisingEvents=true;
-        lifetime.OwnController(anchor);
 
         // Do not borrow a persisted UDF and do not change user/system settings.
         ValidateFreshFolder(folder);
         var options=new CoreWebView2EnvironmentOptions {
             ExclusiveUserDataFolderAccess=true,
-            AdditionalBrowserArguments=$"--proxy-server=http://127.0.0.1:{relay.Port}"
+            // Chromium manual proxy defaults bypass loopback/link-local/unspecified hosts.
+            // Subtract implicit exceptions; the native smoke must prove no direct HTTP fallback.
+            AdditionalBrowserArguments=$"--proxy-server=http://127.0.0.1:{relay.Port} --proxy-bypass-list=<-loopback>"
         };
         environment=await lifetime.BeginNative<CoreWebView2Environment>(
             ()=>CoreWebView2Environment.CreateAsync(null,folder,options)).WaitAsync(token);
@@ -149,6 +160,7 @@ internal sealed class ManagedTemporaryProxySession : IAsyncDisposable
             RequireCore(core);
             if(core.Source is not (null or "" or "about:blank"))
                 throw new InvalidOperationException("The managed tab must still be blank at handoff.");
+            verifiedTabs.Add(view);
             return core;
         }
         catch
@@ -162,7 +174,17 @@ internal sealed class ManagedTemporaryProxySession : IAsyncDisposable
     {
         anchor.Dispatcher.VerifyAccess();
         if(ReferenceEquals(view,anchor) || !tabs.Remove(view)) return false;
+        verifiedTabs.Remove(view);
         return lifetime.ReleaseController(view);
+    }
+
+    internal bool AdmitNavigation(WebView2 view,string address)
+    {
+        anchor.Dispatcher.VerifyAccess();
+        if(!verifiedTabs.Contains(view) || !Uri.TryCreate(address,UriKind.Absolute,out var uri) ||
+            (uri.Scheme!=Uri.UriSchemeHttp && uri.Scheme!=Uri.UriSchemeHttps) || !CanNavigate()) return false;
+        Volatile.Write(ref transportEnabled,1);
+        return !lifetime.IsStopping;
     }
 
     // Fixture checks the live reserved address, not a writable relay API.
@@ -183,7 +205,7 @@ internal sealed class ManagedTemporaryProxySession : IAsyncDisposable
         process.Exited-=OnChildExited;
         bool retired=false;
         try {retired=await lifetime.RetireAsync();}
-        finally {tabs.Clear();startup?.Dispose();}
+        finally {verifiedTabs.Clear();tabs.Clear();startup?.Dispose();}
         if(!retired)
             throw new InvalidOperationException("Managed WebView retirement was uncertain; the deny-only front remains reserved.");
         if(Directory.Exists(folder) && (File.GetAttributes(folder)&FileAttributes.ReparsePoint)==0)

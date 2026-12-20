@@ -34,7 +34,7 @@ internal sealed class PinnedSingBoxChild : IAsyncDisposable
         if (!OperatingSystem.IsWindows() || RuntimeInformation.ProcessArchitecture != Architecture.X64)
             throw new PlatformNotSupportedException("The pinned sing-box release requires Windows x64.");
         token.ThrowIfCancellationRequested();
-        byte[] config=ManagedSingBoxConfig.Build(profile,ingressPort);
+        byte[] config=ManagedSingBoxConfig.BuildForTemporaryBrowser(profile,ingressPort);
         var child=new PinnedSingBoxChild(CreatePrivateDirectory());
         try
         {
