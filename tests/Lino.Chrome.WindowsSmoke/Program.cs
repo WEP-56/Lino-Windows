@@ -313,7 +313,7 @@ static partial class Program
         // contacting a website. All tested operations use the same real controls.
         const BindingFlags internals=BindingFlags.NonPublic|BindingFlags.Instance;
         object Field(string name)=>typeof(MainWindow).GetField(name,internals)!.GetValue(w)!;
-        object? Call(string name,params object[] args)=>typeof(MainWindow).GetMethod(name,internals)!.Invoke(w,args);
+        object? Call(string name,params object[] args)=>typeof(MainWindow).GetMethod(name,internals | BindingFlags.DeclaredOnly)!.Invoke(w,args);
         var session=(BrowserSession)Field("session");
         var cursor=(WindowSessions.View)Field("cursor");
         var profile=Field("profile");
