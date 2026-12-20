@@ -109,11 +109,11 @@ internal static class CanonicalManagedProfileSmoke
         {
             bool exactTargetUdf=SamePath(target.Folder,browserFolder);
             bool exactTargetName=string.Equals(target.RequiredProfileName,profileName,StringComparison.OrdinalIgnoreCase);
-            bool owns=target.OwnsReservedPersistentSpace(id), current=target.IsReservationCurrent();
+            bool owns=target.OwnsReservedPersistentSpace(id), bindingCurrent=target.IsReservationCurrent();
             Console.WriteLine($"Canonical reserved target: exactTargetUdf={exactTargetUdf}, expectedNameMatch={exactTargetName}, " +
-                $"inPrivate={target.InPrivate}, deleteOnRetirement={target.DeleteOnRetirement}, exactRoute={route==selected}, owns={owns}, current={current}.");
+                $"inPrivate={target.InPrivate}, deleteOnRetirement={target.DeleteOnRetirement}, exactRoute={route==selected}, owns={owns}, current={bindingCurrent}.");
             if (route!=selected || !exactTargetUdf || !exactTargetName || target.InPrivate || target.DeleteOnRetirement ||
-                !owns || !current)
+                !owns || !bindingCurrent)
                 throw new InvalidOperationException("Production did not reserve the exact canonical normal profile and saved binding.");
             bool duplicateDenied=false;
             try
