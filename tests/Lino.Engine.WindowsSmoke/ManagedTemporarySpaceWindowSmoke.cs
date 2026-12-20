@@ -1,0 +1,225 @@
+using System.IO;
+using System.Net;
+using System.Net.Sockets;
+using System.Reflection;
+using System.Text;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Threading;
+using Lino.Core;
+using Lino.Core.Privacy;
+using Lino.Windows;
+using Lino.Windows.Engine;
+using Lino.Windows.Privacy;
+using Microsoft.Web.WebView2.Wpf;
+
+namespace Lino.Engine.WindowsSmoke;
+
+internal static class ManagedTemporarySpaceWindowSmoke
+{
+    private const BindingFlags Hidden=BindingFlags.NonPublic|BindingFlags.Instance;
+
+    internal static async Task RunAsync(string archivePath)
+    {
+        using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(75));
+        var token=deadline.Token;
+        using var upstream=new MarkerUpstream();
+        using var stopServer=CancellationTokenSource.CreateLinkedTokenSource(token);
+        var server=upstream.ServeAsync(stopServer.Token);
+        var resources=new ResourceDictionary
+        {
+            Source=new Uri("pack://application:,,,/LinoBrowser;component/Visual/Chrome.xaml")
+        };
+        Application.Current.Resources.MergedDictionaries.Add(resources);
+        MainWindow? owner=null, managed=null;
+        bool managedClosed=false;
+        var settings=new BrowserSettings { OnboardingComplete=true };
+        var proxy=new SavedProxyProfile(Guid.NewGuid(),"Disposable managed Space upstream",$"http://{upstream.Listener.LocalEndpoint}");
+        settings.SavedProxies.Add(proxy);
+        using var ownerProfile=new BrowserProfile(":memory:",settings);
+        try
+        {
+            owner=new MainWindow(ownerProfile);
+            owner.Show();
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            if (!owner.IsLoaded) throw new InvalidOperationException("The managed Space test owner did not load.");
+            // Exercise an enabled parent preference without starting a real
+            // same-account pipe. The child must force-disable its independent copy.
+            settings.AgentEnabled=true;
+            var parentSpace=ownerProfile.Session.Spaces.Single();
+            settings.AgentWorkspaceId=parentSpace.Id;
+            int originalTabCount=parentSpace.Tabs.Count;
+            managed=await owner.OpenManagedTemporarySpaceAsync(
+                new ManagedTemporarySpaceDialog.Selection(proxy,archivePath),token)
+                ?? throw new InvalidOperationException("The staged managed Temporary Space did not open.");
+            managed.Closed+=(_,_)=>managedClosed=true;
+            if (!managed.IsLoaded || !managed.IsPrivateWindow || ReadField<BrowserSettings>(managed,"settings").AgentEnabled ||
+                managed.IsLocalAgentListening)
+                throw new InvalidOperationException("The managed child must be a loaded private window with Agent disabled.");
+            var exposed=(IEnumerable<MainWindow>)typeof(MainWindow)
+                .GetMethod("PublicAgentWindows",BindingFlags.Static|BindingFlags.NonPublic)!.Invoke(null,null)!;
+            var publicWindows=exposed.ToArray();
+            if (!publicWindows.Contains(owner) || publicWindows.Contains(managed))
+                throw new InvalidOperationException("The same-account Agent window selector exposed a managed private Space.");
+            upstream.RequireNoStartupTraffic();
+
+            int front=managed.ManagedTemporaryPortForFixture
+                ?? throw new InvalidOperationException("No reserved frontend for the managed window.");
+            RequirePortHeld(front);
+            var surface=(TabSurface)managed.FindName("Surface");
+            var title=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            void OnPage(TabPageState page)
+            {
+                if(page.Url!=upstream.Address || page.IsLoading) return;
+                if(page.Error is {Length:>0})
+                    title.TrySetException(new InvalidOperationException("Managed first tab failed: "+page.Error));
+                else if(page.Title==upstream.Title)
+                    title.TrySetResult();
+            }
+            surface.PageChanged+=OnPage;
+            try
+            {
+                upstream.AllowMarker();
+                // Cross the real MainWindow tab path. Direct surface navigation
+                // would not exercise the app's layout, profile and history wiring.
+                typeof(MainWindow).GetMethod("OpenUrl",Hidden)!.Invoke(managed,[upstream.Address,null]);
+                await title.Task.WaitAsync(token);
+            }
+            finally { surface.PageChanged-=OnPage; }
+            var visible=((Grid)surface.Content).Children.OfType<WebView2>()
+                .Single(view=>view.IsVisible && view.CoreWebView2?.Source==upstream.Address);
+            if (visible.CoreWebView2?.Profile.IsInPrivateModeEnabled!=true || upstream.Markers!=1)
+                throw new InvalidOperationException("The first user tab did not use its real private WebView/managed upstream.");
+            var privateProfile=ReadField<BrowserProfile>(managed,"profile");
+            var privateSpace=privateProfile.Session.Spaces.Single();
+            if (privateProfile.Store.GetHistory(privateSpace.Id).Count!=0 ||
+                ownerProfile.Store.GetHistory(parentSpace.Id).Count!=0 ||
+                parentSpace.Tabs.Count!=originalTabCount || !settings.AgentEnabled ||
+                settings.SavedProxies.Single()!=proxy)
+                throw new InvalidOperationException("Managed history, tab state or settings leaked out of the temporary window.");
+
+            upstream.DenyFurtherConnections();
+            managed.Close();
+            Task retirement=managed.ManagedTemporaryRetirement;
+            if(!retirement.IsCompleted) RequirePortHeld(front);
+            await retirement.WaitAsync(token);
+            await RequirePortClosedAsync(front,token);
+            if(upstream.LateConnections!=0 || upstream.Listener.Pending())
+                throw new InvalidOperationException("The retired Temporary Space still reached upstream.");
+            Console.WriteLine("PASS managed MainWindow first tab used the private pinned proxy, leaked no history/Agent access, and retired its reserved front");
+        }
+        finally
+        {
+            try
+            {
+                if(managed is not null)
+                {
+                    if(!managedClosed) managed.Close();
+                    await managed.ManagedTemporaryRetirement.WaitAsync(TimeSpan.FromSeconds(20));
+                }
+            }
+            finally
+            {
+                settings.AgentEnabled=false;
+                try { owner?.Close(); }
+                finally
+                {
+                    stopServer.Cancel();
+                    try { await WebViewFrontendGateSmoke.DrainServerAsync(server,stopServer.Token); }
+                    finally { Application.Current.Resources.MergedDictionaries.Remove(resources); }
+                }
+            }
+        }
+    }
+
+    private static T ReadField<T>(MainWindow window,string name)=>(T)typeof(MainWindow)
+        .GetField(name,Hidden)!.GetValue(window)!;
+
+    private static void RequirePortHeld(int port)
+    {
+        using var socket=new Socket(AddressFamily.InterNetwork,SocketType.Stream,ProtocolType.Tcp)
+        { ExclusiveAddressUse=true };
+        try { socket.Bind(new IPEndPoint(IPAddress.Loopback,port)); }
+        catch(SocketException error) when(error.SocketErrorCode is SocketError.AddressAlreadyInUse or SocketError.AccessDenied) { return; }
+        throw new InvalidOperationException("The browser's managed port was not reserved.");
+    }
+
+    private static async Task RequirePortClosedAsync(int port,CancellationToken token)
+    {
+        using var socket=new Socket(AddressFamily.InterNetwork,SocketType.Stream,ProtocolType.Tcp);
+        try { await socket.ConnectAsync(new IPEndPoint(IPAddress.Loopback,port),token); }
+        catch(SocketException error) when(error.SocketErrorCode==SocketError.ConnectionRefused) { return; }
+        throw new InvalidOperationException("Known browser retirement did not close the managed listener.");
+    }
+
+    private sealed class MarkerUpstream : IDisposable
+    {
+        private int _phase, _accepted, _markers, _late;
+        private readonly string _host, _path;
+        internal TcpListener Listener { get; }=new(IPAddress.Loopback,0) { ExclusiveAddressUse=true };
+        internal string Address=> $"http://{_host}{_path}";
+        internal string Title { get; }=Guid.NewGuid().ToString("N");
+        internal int Markers=>Volatile.Read(ref _markers);
+        internal int LateConnections=>Volatile.Read(ref _late);
+
+        internal MarkerUpstream()
+        {
+            _host=$"lino-managed-{Title}.invalid";
+            _path="/first-user-tab-"+Title;
+            Listener.Start();
+        }
+
+        internal void RequireNoStartupTraffic()
+        {
+            if (Volatile.Read(ref _accepted)!=0 || Listener.Pending())
+                throw new InvalidOperationException("The managed window reached upstream before opening a user tab.");
+        }
+        internal void AllowMarker()=>Volatile.Write(ref _phase,1);
+        internal void DenyFurtherConnections()=>Volatile.Write(ref _phase,2);
+        public void Dispose()=>Listener.Dispose();
+
+        internal async Task ServeAsync(CancellationToken token)
+        {
+            for(int i=0;i<24;i++)
+            {
+                using var peer=await Listener.AcceptTcpClientAsync(token).ConfigureAwait(false);
+                Interlocked.Increment(ref _accepted);
+                int phase=Volatile.Read(ref _phase);
+                if(phase==2) { Interlocked.Increment(ref _late); continue; }
+                if(phase==0) continue;
+                using var requestBudget=CancellationTokenSource.CreateLinkedTokenSource(token);
+                requestBudget.CancelAfter(TimeSpan.FromSeconds(3));
+                var requestToken=requestBudget.Token;
+                using var stream=peer.GetStream();
+                try
+                {
+                    string header=await WebViewFrontendGateSmoke.ReadHeaderAsync(stream,requestToken);
+                    if(Matches(header,"CONNECT "+_host+":80"))
+                    {
+                        // Terminate the exact synthetic name locally, never dial
+                        // a target, resolve DNS or forward anything elsewhere.
+                        await stream.WriteAsync("HTTP/1.1 200 Connection Established\r\n\r\n"u8.ToArray(),requestToken);
+                        header=await WebViewFrontendGateSmoke.ReadHeaderAsync(stream,requestToken);
+                    }
+                    else if(!Matches(header,"GET "+Address)) continue;
+                    if(!Matches(header,"GET "+_path) && !Matches(header,"GET "+Address)) continue;
+                    if(Volatile.Read(ref _phase)!=1) { Interlocked.Increment(ref _late); continue; }
+                    if(Interlocked.Increment(ref _markers)!=1)
+                        throw new InvalidOperationException("Duplicate managed first-tab marker request.");
+                    string body=$"<html><title>{Title}</title><link rel=\"icon\" href=\"data:,\"></html>";
+                    var response=Encoding.ASCII.GetBytes(
+                        $"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n{body}");
+                    await stream.WriteAsync(response,requestToken);
+                    await stream.ReadAsync(new byte[1].AsMemory(),requestToken);
+                }
+                catch(IOException) { } // Closed partial request or non-marker runtime housekeeping.
+                catch(OperationCanceledException) when(!token.IsCancellationRequested) { }
+            }
+            throw new InvalidOperationException("The managed-window upstream exceeded its fixture connection budget.");
+        }
+
+        private static bool Matches(string header,string exactLine)=>
+            header.StartsWith(exactLine+" HTTP/1.1\r\n",StringComparison.Ordinal) ||
+            header.StartsWith(exactLine+" HTTP/1.0\r\n",StringComparison.Ordinal);
+    }
+}

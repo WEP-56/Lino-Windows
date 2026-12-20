@@ -27,7 +27,8 @@ public sealed partial class TabSurface : ContentControl, IDisposable
     readonly Dictionary<string, Task<CoreWebView2Environment>> environments = new(StringComparer.Ordinal);
     readonly Dictionary<string, List<Task>> pendingNativeWork = new(StringComparer.Ordinal);
     Page? selected;
-    bool disposed;
+    bool disposed, managedOnly, managedStopping;
+    ManagedTemporaryProxySession? managedSession;
 
     sealed class Page(string spaceId, string tabId, bool privateMode)
     {
@@ -45,7 +46,7 @@ public sealed partial class TabSurface : ContentControl, IDisposable
         public bool Loading, CanBack, CanForward, Closed, NativeInvalid, Wired, IsPopup;
         public EventHandler<CoreWebView2WebResourceRequestedEventArgs>? ResourceHandler;
         public readonly FaviconReadState Favicon = new();
-        public bool ContentExitRequested;
+        public bool ContentExitRequested, ManagedAttachStarted;
         public CoreWebView2? Core => Closed || NativeInvalid || !Wired ? null : View.CoreWebView2;
     }
 
@@ -87,6 +88,30 @@ public sealed partial class TabSurface : ContentControl, IDisposable
         profileRoot = Path.GetFullPath(directory);
     }
 
+    internal void RequireManagedTemporarySession()
+    {
+        VerifyAccess();
+        if (disposed || managedOnly || pages.Count!=0 || environments.Count!=0)
+            throw new InvalidOperationException("An unused surface is required for a managed Temporary Space.");
+        managedOnly=true;
+    }
+
+    internal void InstallManagedTemporarySession(ManagedTemporaryProxySession scope)
+    {
+        VerifyAccess();
+        if (disposed || !managedOnly || managedStopping || managedSession!=null || !scope.CanNavigate())
+            throw new InvalidOperationException("The managed Temporary Space is not ready.");
+        managedSession=scope;
+    }
+
+    internal void StopManagedAdmission()
+    {
+        VerifyAccess();
+        if (!managedOnly) return;
+        managedStopping=true;
+        managedSession?.StopAdmission();
+    }
+
     public TabSurface()
     {
         Focusable = false;
@@ -102,7 +127,8 @@ public sealed partial class TabSurface : ContentControl, IDisposable
         ObjectDisposedException.ThrowIf(disposed, this);
         ArgumentException.ThrowIfNullOrWhiteSpace(spaceId);
         ArgumentException.ThrowIfNullOrWhiteSpace(tabId);
-        if (IsSpaceRendererBlocked?.Invoke(spaceId)==true) return false;
+        if (IsSpaceRendererBlocked?.Invoke(spaceId)==true ||
+            managedOnly && (managedStopping || managedSession?.CanNavigate()!=true)) return false;
         if (pages.TryGetValue(tabId, out var page) && page.SpaceId != spaceId)
             throw new InvalidOperationException("A tab cannot share a renderer across Spaces.");
         if (page == null)
@@ -133,20 +159,36 @@ public sealed partial class TabSurface : ContentControl, IDisposable
     {
         try
         {
-            var env = await GetEnvironmentAsync(page.SpaceId).WaitAsync(page.Lifetime.Token);
+            CoreWebView2 core;
+            if (managedOnly)
+            {
+                if (!page.PrivateMode || managedSession is not { } scope) throw new InvalidOperationException("Managed private route unavailable.");
+                await WaitUntilLoadedAsync(page.View,page.Lifetime.Token);
+                if (page.Closed || managedStopping) return;
+                page.ManagedAttachStarted=true;
+                // The session owns raw setup even when ReleaseTab removes the
+                // tab immediately. Window-wide shutdown leaves disposal to it.
+                core=await scope.AttachAsync(page.View,CancellationToken.None);
+            }
+            else
+            {
+                var env = await GetEnvironmentAsync(page.SpaceId).WaitAsync(page.Lifetime.Token);
+                if (page.Closed) return;
+                var options = env.CreateCoreWebView2ControllerOptions();
+                options.IsInPrivateModeEnabled = page.PrivateMode;
+                var ensure = page.View.EnsureCoreWebView2Async(env, options);
+                TrackNativeWork(page.SpaceId, ensure);
+                await ensure.WaitAsync(page.Lifetime.Token);
+                if (page.Closed) return;
+                core=page.View.CoreWebView2;
+            }
             if (page.Closed) return;
-            var options = env.CreateCoreWebView2ControllerOptions();
-            options.IsInPrivateModeEnabled = page.PrivateMode;
-            var ensure = page.View.EnsureCoreWebView2Async(env, options);
-            TrackNativeWork(page.SpaceId, ensure);
-            await ensure.WaitAsync(page.Lifetime.Token);
-            if (page.Closed) return;
-            var core = page.View.CoreWebView2;
             // Controller options express the requested profile, not a proof of
             // the profile that was opened. Never wire or navigate a mismatch.
             if (core.Profile.IsInPrivateModeEnabled != page.PrivateMode)
             {
-                page.View.Dispose();
+                if (managedOnly) StopManagedAdmission();
+                else page.View.Dispose();
                 throw new InvalidOperationException("WebView2 opened an unexpected profile mode. Lino cannot start an isolated tab.");
             }
             if (DefaultDownloadDirectory != null) core.Profile.DefaultDownloadFolderPath = DefaultDownloadDirectory;
@@ -173,8 +215,19 @@ public sealed partial class TabSurface : ContentControl, IDisposable
         }
     }
 
+    internal static async Task WaitUntilLoadedAsync(WebView2 view,CancellationToken token)
+    {
+        if (view.IsLoaded) return;
+        var loaded=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void OnLoaded(object sender,RoutedEventArgs args)=>loaded.TrySetResult();
+        view.Loaded+=OnLoaded;
+        try { await loaded.Task.WaitAsync(token); }
+        finally { view.Loaded-=OnLoaded; }
+    }
+
     async Task<CoreWebView2Environment> GetEnvironmentAsync(string spaceId)
     {
+        if (managedOnly) throw new InvalidOperationException("A managed Temporary Space cannot use the ordinary browser environment.");
         if (!environments.TryGetValue(spaceId, out var create))
         {
             var rawProxy = ProxyForSpace?.Invoke(spaceId);
@@ -307,7 +360,8 @@ public sealed partial class TabSurface : ContentControl, IDisposable
     {
         core.NavigationStarting += (_, e) =>
         {
-            if (!IsWebAddress(e.Uri)) { e.Cancel = true; return; }
+            if (!IsWebAddress(e.Uri) || managedOnly && (managedStopping || managedSession?.AdmitNavigation(page.View,e.Uri)!=true))
+            { e.Cancel = true; return; }
             ApplyAutofillSettings(page,core);
             ApplyTrackingLevel(page,core);
             page.Error = null;
@@ -496,18 +550,30 @@ public sealed partial class TabSurface : ContentControl, IDisposable
     {
         if (!pages.Remove(tabId,out var page)) return;
         page.Closed = true;
+        if (managedOnly) DisposePageView(page);
         MediaTabClosed?.Invoke(page.TabId);
         ForgetMedia(page);
         page.Lifetime.Cancel();
         page.Lifetime.Dispose();
         if (selected == page) selected = null;
         host.Children.Remove(page.View);
-        page.View.Dispose();
+        if (!managedOnly) DisposePageView(page);
         if (pages.Count==0) mediaPoll?.Stop();
+    }
+
+    private void DisposePageView(Page page)
+    {
+        if (page.ManagedAttachStarted && managedSession is { } scope)
+        {
+            // Retirement disposes its owned views after the raw attach settles.
+            if (managedStopping || scope.ReleaseTab(page.View)) return;
+        }
+        page.View.Dispose();
     }
 
     public void Dispose()
     {
+        StopManagedAdmission();
         disposed = true;
         mediaPoll?.Stop();
         foreach (var id in pages.Keys.ToArray()) CloseTab(id);

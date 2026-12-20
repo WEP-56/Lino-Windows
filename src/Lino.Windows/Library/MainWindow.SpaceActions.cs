@@ -1,4 +1,8 @@
 using System.Windows;
+using System.Windows.Controls;
+using Lino.Windows.Engine;
+using Lino.Windows.Privacy;
+using Microsoft.Web.WebView2.Wpf;
 using Lino.Core;
 using Microsoft.Data.Sqlite;
 
@@ -6,6 +10,80 @@ namespace Lino.Windows;
 
 public partial class MainWindow
 {
+    private bool managedWindowClosed;
+    private CancellationTokenSource? managedLifetime;
+    private Task<ManagedTemporaryProxySession>? managedStartup;
+    internal Task ManagedTemporaryRetirement { get; private set; }=Task.CompletedTask;
+    internal int? ManagedTemporaryPortForFixture => managedStartup is { IsCompletedSuccessfully:true } startup
+        ? startup.Result.HeldPortForFixture : null;
+
+    // Staged off: no menu/shortcut calls this until native integration passes.
+    internal async Task<MainWindow?> OpenManagedTemporarySpaceAsync(ManagedTemporarySpaceDialog.Selection selection,
+        CancellationToken cancellationToken)
+    {
+        VerifyAccess();
+        bool SelectionIsLive()=>settings.SavedProxies.Count(p=>p.Id==selection.Profile.Id)==1 &&
+            settings.SavedProxies.Contains(selection.Profile);
+        if (privateMode || !ready || !SelectionIsLive() || cancellationToken.IsCancellationRequested) return null;
+        var window=new MainWindow(new BrowserSettings{ Theme=settings.Theme, Language=settings.Language },null,null,
+            temporarySpace:true,managedTemporary:true);
+        var lifetime=CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        window.managedLifetime=lifetime;
+        var token=lifetime.Token;
+        window.ShellGrid.IsEnabled=false;
+        var anchor=new WebView2
+        {
+            Focusable=false, IsHitTestVisible=false, Width=1, Height=1,
+            HorizontalAlignment=HorizontalAlignment.Left, VerticalAlignment=VerticalAlignment.Top
+        };
+        bool anchorTransferred=false;
+        try
+        {
+            Panel.SetZIndex(anchor,-1);
+            window.ShellGrid.Children.Add(anchor);
+            window.Show();
+            await TabSurface.WaitUntilLoadedAsync(anchor,token);
+            token.ThrowIfCancellationRequested();
+            if (!ready || !SelectionIsLive()) throw new InvalidOperationException("The selected saved route changed.");
+            string folder=ManagedTemporaryProxySession.FreshTemporaryFolder();
+            anchorTransferred=true;
+            window.managedStartup=ManagedTemporaryProxySession.StartAsync(anchor,folder,selection.ArchivePath,selection.Profile,token);
+            var scope=await window.managedStartup;
+            token.ThrowIfCancellationRequested();
+            if (!ready || !SelectionIsLive()) throw new InvalidOperationException("The selected saved route changed.");
+            window.Surface.InstallManagedTemporarySession(scope);
+            window.ShellGrid.IsEnabled=true;
+            window.CompleteWindowStartup();
+            return window;
+        }
+        catch
+        {
+            try { if (!anchorTransferred) anchor.Dispose(); }
+            finally
+            {
+                try { if (!window.managedWindowClosed) window.Close(); }
+                finally { await window.ManagedTemporaryRetirement; }
+            }
+            throw;
+        }
+    }
+
+    private async Task RetireManagedTemporaryWindowAsync()
+    {
+        try
+        {
+            if (managedStartup is { } startup)
+            {
+                ManagedTemporaryProxySession scope;
+                try { scope=await startup; }
+                catch { return; } // StartAsync owns and reports failed-start cleanup.
+                scope.StopAdmission();
+                await scope.DisposeAsync();
+            }
+        }
+        finally { managedLifetime?.Dispose(); }
+    }
+
     private void NewTemporarySpace()
     {
         if (privateMode) return;

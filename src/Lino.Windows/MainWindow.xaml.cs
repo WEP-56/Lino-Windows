@@ -18,7 +18,7 @@ namespace Lino.Windows;
 public partial class MainWindow : Window
 {
     private readonly BrowserStore store;
-    private readonly bool privateMode, temporarySpaceWindow;
+    private readonly bool privateMode, temporarySpaceWindow, managedTemporaryWindow;
     private readonly string? temporaryWebProfile;
     private readonly BrowserSession session;
     private readonly BrowserSettings settings;
@@ -40,10 +40,14 @@ public partial class MainWindow : Window
     internal MainWindow(BrowserProfile sharedProfile) : this(null,null,sharedProfile) { }
     private MainWindow(BrowserSettings privateDefaults,IReadOnlyDictionary<string,string>? privateSpacePreferences=null) :
         this(privateDefaults,privateSpacePreferences,null) { }
-    private MainWindow(BrowserSettings? privateDefaults,IReadOnlyDictionary<string,string>? privateSpacePreferences,BrowserProfile? sharedProfile,bool temporarySpace=false)
+    private MainWindow(BrowserSettings? privateDefaults,IReadOnlyDictionary<string,string>? privateSpacePreferences,BrowserProfile? sharedProfile,
+        bool temporarySpace=false,bool managedTemporary=false)
     {
         privateMode=privateDefaults!=null;
         temporarySpaceWindow=privateMode&&temporarySpace;
+        managedTemporaryWindow=managedTemporary;
+        if (managedTemporaryWindow && (!temporarySpaceWindow || privateSpacePreferences!=null))
+            throw new ArgumentException("A managed window requires a fresh private Temporary Space.");
         InitializeComponent();
         Width = Math.Min(Width, SystemParameters.WorkArea.Width);
         Height = Math.Min(Height, SystemParameters.WorkArea.Height);
@@ -51,8 +55,12 @@ public partial class MainWindow : Window
             var isolated=System.Text.Json.JsonSerializer.Deserialize<BrowserSettings>(System.Text.Json.JsonSerializer.Serialize(privateDefaults))!;
             isolated.AgentEnabled=false;isolated.OnboardingComplete=true;isolated.HomeShortcuts.Clear();
             profile=new BrowserProfile(":memory:",isolated);
-            temporaryWebProfile=Path.Combine(Path.GetTempPath(),"LinoBrowser-Private-"+Guid.NewGuid().ToString("N"));
-            Surface.ConfigureProfileRoot(temporaryWebProfile);
+            if (managedTemporaryWindow) Surface.RequireManagedTemporarySession();
+            else
+            {
+                temporaryWebProfile=Path.Combine(Path.GetTempPath(),"LinoBrowser-Private-"+Guid.NewGuid().ToString("N"));
+                Surface.ConfigureProfileRoot(temporaryWebProfile);
+            }
         }else profile=sharedProfile??throw new ArgumentNullException(nameof(sharedProfile));
         store=profile.Store;
         settings=profile.Settings;
@@ -109,12 +117,7 @@ public partial class MainWindow : Window
                 HandleShortcut(e.Key==Key.System?e.SystemKey:e.Key, Keyboard.Modifiers)) e.Handled=true;
         };
         SourceInitialized += (_,_)=>InitNativeFrame();
-        Loaded += (_,_) => {
-            ready=true;
-            if(IsActive||profile.Windows.Foreground==null)FocusProfile();
-            ApplyPreferences();Render();_=ShowActive();
-            if(!settings.OnboardingComplete)Dispatcher.BeginInvoke(ShowWelcome,DispatcherPriority.ContextIdle);
-        };
+        Loaded += (_,_) => { if (!managedTemporaryWindow) CompleteWindowStartup(); };
         Activated+=(_,_)=>{if(ready)FocusProfile();};
         profile.Changed+=OnProfileChanged;
         SizeChanged += (_,_)=>{ if(ready) { ClampRail(); UpdatePopupPosition(); } };
@@ -123,15 +126,36 @@ public partial class MainWindow : Window
         SystemEvents.UserPreferenceChanged += SystemPreferencesChanged;
         Closed+=(_,_)=>{
             ready=false;
-            profile.Changed-=OnProfileChanged;
-            if(profile.LastFocused==this)profile.LastFocused=null;
-            profile.Windows.Close(cursor);
-            SystemEvents.UserPreferenceChanged-=SystemPreferencesChanged;
-            CloseLauncher();
-            Surface.Dispose();
-            if(privateMode)profile.Dispose();else profile.Flush();
-            if(temporaryWebProfile!=null)CleanPrivateFiles(temporaryWebProfile);
+            try
+            {
+                if (managedTemporaryWindow)
+                {
+                    managedWindowClosed=true;
+                    try { Surface.StopManagedAdmission(); }
+                    finally { managedLifetime?.Cancel(); }
+                }
+                profile.Changed-=OnProfileChanged;
+                if(profile.LastFocused==this)profile.LastFocused=null;
+                profile.Windows.Close(cursor);
+                SystemEvents.UserPreferenceChanged-=SystemPreferencesChanged;
+                CloseLauncher();
+                Surface.Dispose();
+                if(privateMode)profile.Dispose();else profile.Flush();
+                if(temporaryWebProfile!=null)CleanPrivateFiles(temporaryWebProfile);
+            }
+            finally
+            {
+                if (managedTemporaryWindow) ManagedTemporaryRetirement=RetireManagedTemporaryWindowAsync();
+            }
         };
+    }
+
+    private void CompleteWindowStartup()
+    {
+        ready=true;
+        if(IsActive||profile.Windows.Foreground==null)FocusProfile();
+        ApplyPreferences();Render();_=ShowActive();
+        if(!settings.OnboardingComplete)Dispatcher.BeginInvoke(ShowWelcome,DispatcherPriority.ContextIdle);
     }
 
     private static void CleanPrivateFiles(string path){
@@ -146,6 +170,7 @@ public partial class MainWindow : Window
     }
     internal bool IsPrivateWindow=>privateMode;
     internal void OpenExternalAddress(string url){
+        if (managedTemporaryWindow) return;
         if(!ready){RoutedEventHandler? cb=null;cb=(_,_)=>{Loaded-=cb;OpenExternalAddress(url);};Loaded+=cb;return;}
         OpenUrl(url);
     }
@@ -434,6 +459,7 @@ public partial class MainWindow : Window
     }
     private async Task ShowActive(bool retry=false)
     {
+        if (managedTemporaryWindow&&!ready) return;
         var t=Active;
         if(t!=null&&!privateMode&&profile.IsSpaceRendererBlocked(Space.Id))return;
         if(videoFullscreen&&shownTab!=t?.Id)SetFrameFullscreen(false,contentOwned:true);
@@ -496,6 +522,7 @@ public partial class MainWindow : Window
         profile.Windows.Select(cursor,Space.Id,t.Id);EndAddressEdit();Persist();Render();_=ShowActive();
     }
     private void OpenUrl(string url,SpaceState? owner=null){
+        if (managedTemporaryWindow&&!ready) return;
         if(AddressBar.Resolve(url,settings,Space) is not { } uri)return;
         owner??=Space;var t=new TabState{Id=Guid.NewGuid(),Url=uri.AbsoluteUri,Title=HostTitle(uri.AbsoluteUri)};
         owner.Tabs.Insert(0,t);profile.Windows.Select(cursor,owner.Id,t.Id);ProfileChanged();_=ShowActive();
