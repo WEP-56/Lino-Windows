@@ -26,29 +26,24 @@ internal static class WebViewPinnedUtilitySmoke
         string authority="http://"+WebViewFrontendGateSmoke.HostName;
         var window=new Window {Width=360,Height=240,ShowInTaskbar=false,ShowActivated=false};
         using var view=new WebView2();
-        var observed=new TaskCompletionSource<Process>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var observed=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var foreignSeen=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         object gate=new();
-        Process? browser=null, utility=null, foreign=null;
+        Process? foreign=null;
+        PinnedWebViewPeerGrant? grant=null;
         BrowserProcessExitWatch? exit=null;
         CoreWebView2? core=null;
-        bool observing=false, armed=false;
+        bool observing=false;
         int upstreamCount=0, housekeeping=0, markerWindow=0, markerCount=0;
         var responseSent=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        bool IsUtility(int pid)=>core!.Environment.GetProcessInfos().Count(p=>p.ProcessId==pid &&
-            p.Kind==CoreWebView2ProcessKind.Utility)==1;
-        bool BrowserLive()=>browser is not null && !browser.HasExited && core!.BrowserProcessId==(uint)browser.Id;
-
         var relay=new OwnedLoopbackRelay(child,backendPort,pid=>{
-            lock(gate)
-                return armed && utility is not null && utility.Id==pid && !utility.HasExited &&
-                    browser is not null && !browser.HasExited;
+            lock(gate) return grant?.Allows(pid)==true;
         }, async (pid,recheck,inspection)=>{
             await window.Dispatcher.InvokeAsync(()=>{
                 lock(gate)
                 {
-                    if(inspection.IsCancellationRequested || !BrowserLive()) return;
+                    if(inspection.IsCancellationRequested || grant?.BrowserStillAnchored()!=true) return;
                     if(foreign is not null && !foreign.HasExited && foreign.Id==pid)
                     {
                         bool Absent()=>!core!.Environment.GetProcessInfos().Any(p=>p.ProcessId==pid);
@@ -56,17 +51,8 @@ internal static class WebViewPinnedUtilitySmoke
                             foreignSeen.TrySetResult();
                         return;
                     }
-                    if(!observing || observed.Task.IsCompleted || pid==browser!.Id || !IsUtility(pid)) return;
-                    Process candidate=Process.GetProcessById(pid);
-                    bool retained=false;
-                    try
-                    {
-                        _=candidate.SafeHandle;
-                        if(!candidate.HasExited && recheck()==pid && IsUtility(pid) &&
-                            !candidate.HasExited && BrowserLive() && !inspection.IsCancellationRequested)
-                            retained=observed.TrySetResult(candidate);
-                    }
-                    finally {if(!retained) candidate.Dispose();}
+                    if(observing && !observed.Task.IsCompleted && grant.TryPinObservedUtility(pid,recheck,inspection))
+                        observed.TrySetResult();
                 }
             },System.Windows.Threading.DispatcherPriority.Normal,inspection).Task.ConfigureAwait(false);
         });
@@ -78,13 +64,6 @@ internal static class WebViewPinnedUtilitySmoke
                 if(Interlocked.Increment(ref markerCount)!=1)
                     throw new InvalidOperationException("Duplicate synthetic marker request.");
             },responseSent,stopServer.Token);
-
-        void Revalidate(object? sender,object args)
-        {
-            lock(gate)
-                if(armed && (utility is null || utility.HasExited || !BrowserLive() || !IsUtility(utility.Id)))
-                    armed=false; // No substitute and no rearm.
-        }
 
         bool opening=false;
         int expiredBaseline=-1;
@@ -106,23 +85,19 @@ internal static class WebViewPinnedUtilitySmoke
             exit=new BrowserProcessExitWatch(core.Environment,core.BrowserProcessId);
             RequireFolder(core.Environment,folder);
             if(!core.Profile.IsInPrivateModeEnabled) throw new InvalidOperationException("Expected isolated InPrivate fixture.");
-            browser=Process.GetProcessById(checked((int)core.BrowserProcessId));
-            _=browser.SafeHandle;
-            lock(gate) observing=true;
+            lock(gate)
+            {
+                grant=new PinnedWebViewPeerGrant(core,window.Dispatcher,relay.Deny);
+                observing=true;
+            }
             string first=authority+"/unarmed-"+Guid.NewGuid().ToString("N");
             if(await WebViewFrontendGateSmoke.NavigateAsync(core,first,"cannot-arrive",token))
                 throw new InvalidOperationException("Unarmed WebView2 navigation must fail.");
-            utility=await observed.Task.WaitAsync(token);
+            await observed.Task.WaitAsync(token);
             lock(gate) observing=false;
             AssertNoUpstream();
             // Verify the exact live process again immediately before arming.
-            lock(gate)
-            {
-                if(!BrowserLive() || utility.HasExited || !IsUtility(utility.Id))
-                    throw new InvalidOperationException("The observed Utility is no longer eligible.");
-                core.Environment.ProcessInfosChanged+=Revalidate;
-                armed=true;
-            }
+            grant.Arm();
 
             // A real unrelated process is denied even while the exact Utility is armed.
             Process probe;
@@ -163,8 +138,7 @@ internal static class WebViewPinnedUtilitySmoke
             await responseSent.Task.WaitAsync(token);
             if(Volatile.Read(ref markerCount)!=1)
                 throw new InvalidOperationException("The exact armed Utility did not receive exactly one owned marker.");
-            lock(gate) armed=false;
-            relay.Deny();
+            grant.Revoke();
             Volatile.Write(ref markerWindow,0);
             expiredBaseline=Volatile.Read(ref upstreamCount);
             if(await WebViewFrontendGateSmoke.NavigateAsync(core,authority+"/expired-"+Guid.NewGuid().ToString("N"),"expired",token) ||
@@ -174,9 +148,8 @@ internal static class WebViewPinnedUtilitySmoke
         catch(Exception ex) {firstFailure=ex;throw;}
         finally
         {
-            lock(gate) {armed=false;observing=false;}
+            lock(gate) observing=false;
             relay.Deny();
-            if(core is not null) core.Environment.ProcessInfosChanged-=Revalidate;
             try
             {
                 try {view.Dispose();} finally {window.Close();}
@@ -195,9 +168,8 @@ internal static class WebViewPinnedUtilitySmoke
             finally
             {
                 stopServer.Cancel();
-                if(observed.Task.IsCompletedSuccessfully) observed.Task.Result.Dispose();
+                grant?.Dispose();
                 exit?.Dispose();
-                browser?.Dispose();
                 try {await WebViewFrontendGateSmoke.DrainServerAsync(server,stopServer.Token);}
                 catch(Exception) when(firstFailure is not null)
                 {Console.Error.WriteLine("The marker server also failed; see the original test error.");}
