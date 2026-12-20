@@ -40,10 +40,14 @@ public partial class MainWindow
                 windows.Any(window=>window.Surface.HasLiveDownload ||
                     (window!=this && window.Surface.PreventsPeerRetirement(key)))) return null;
 
-            using (var watch=Surface.WatchSoleRendererRetirement(key,tab.Id.ToString()))
+            var owned=rendererSpaces.Where(pair=>pair.Value==spaceId).Select(pair=>pair.Key).ToHashSet();
+            var targets=Space.Tabs.Where(candidate=>owned.Contains(candidate.Id)).OrderBy(candidate=>candidate==tab).ToArray();
+            if (targets.Length!=owned.Count) return null;
+            var urls=targets.ToDictionary(target=>target.Id.ToString(),target=>target.Url,StringComparer.Ordinal);
+            using (var watch=Surface.WatchSpaceRendererRetirement(key,tab.Id.ToString(),urls))
             {
                 if (watch==null) return null;
-                ReleaseRenderer(tab.Id);
+                foreach (var target in targets) ReleaseRenderer(target.Id);
                 using var timeout=CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 timeout.CancelAfter(TimeSpan.FromSeconds(10));
                 await watch.WaitForNormalExitAsync(timeout.Token);
@@ -78,7 +82,7 @@ public partial class MainWindow
             Application.Current.Windows.OfType<MainWindow>().Count(window=>window.profile==profile&&!window.privateMode)==1;
         if (!CanContinue() || !SavedProxyProfiles.IsFixedBindingChange(old,draft,oldCatalog)) return false;
 
-        bool committed=false,conflict=false;
+        bool committed=false;
         try
         {
             using var lease=await TryRetireCurrentSpaceRendererAsync(spaceId,cancellationToken);
@@ -87,21 +91,15 @@ public partial class MainWindow
             committed=true;
             return true;
         }
-        catch (BrowserStateConflictException)
-        {
-            conflict=true; // A different disk revision means stale settings cannot be reused safely.
-            return false;
-        }
-        catch (SqliteException)
+        catch (Exception ex) when (ex is BrowserStateConflictException or SqliteException)
         {
             return false;
         }
         finally
         {
-            // A failed attempt never changes the live binding. Restore only a
-            // still-current tab with the unchanged, valid fixed route, never System.
-            if (!rendererSpaces.ContainsKey(tab.Id) && StillCurrent() &&
-                (committed || !conflict && InputsUnchanged()))
+            // Reopen only after exact retirement and successful commit. Other
+            // tabs keep their catalog entries and reopen normally when selected.
+            if (committed && !rendererSpaces.ContainsKey(tab.Id) && StillCurrent())
                 _=ShowActive();
         }
     }

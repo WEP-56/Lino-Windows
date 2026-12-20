@@ -229,21 +229,31 @@ public sealed partial class TabSurface : ContentControl, IDisposable
     }
 
     // Caller holds the profile lease and has checked for work in its peer windows.
-    internal BrowserProcessExitWatch? WatchSoleRendererRetirement(string spaceId, string tabId)
+    internal BrowserProcessExitWatch? WatchSpaceRendererRetirement(string spaceId, string tabId,
+        IReadOnlyDictionary<string,string> ownedUrls)
     {
         VerifyAccess();
         if (disposed || IsSpaceRendererBlocked?.Invoke(spaceId)!=true ||
             HasPendingNativeWork(spaceId) || HasLiveDownload ||
-            selected is not { Core: { } core, Loading:false, Error:null, IsPopup:false, PrivateMode:false } page ||
-            page.SpaceId!=spaceId || page.TabId!=tabId || pages.Values.Count(p=>p.SpaceId==spaceId)!=1 ||
-            core.ContainsFullScreenElement || !environments.TryGetValue(spaceId,out var create) ||
-            !create.IsCompletedSuccessfully) return null;
+            selected is not { Core: { } core } active || active.SpaceId!=spaceId || active.TabId!=tabId ||
+            !environments.TryGetValue(spaceId,out var create) || !create.IsCompletedSuccessfully) return null;
 
         var environment=core.Environment;
         var pid=core.BrowserProcessId;
         var expected=NormalizedPath(SpaceProfileFolder(spaceId));
-        if (pid==0 || !string.Equals(expected,NormalizedPath(environment.UserDataFolder),StringComparison.OrdinalIgnoreCase) ||
-            !string.Equals(expected,NormalizedPath(create.Result.UserDataFolder),StringComparison.OrdinalIgnoreCase)) return null;
+        if (pid==0 || !string.Equals(expected,NormalizedPath(create.Result.UserDataFolder),StringComparison.OrdinalIgnoreCase))
+            return null;
+        var candidates=pages.Values.Where(page=>page.SpaceId==spaceId).ToArray();
+        if (candidates.Length!=ownedUrls.Count) return null;
+        foreach (var page in candidates)
+        {
+            if (!ownedUrls.TryGetValue(page.TabId,out var url) ||
+                page is not { Core: { } renderer, Loading:false, Error:null, PendingUrl:null, IsPopup:false, PrivateMode:false } ||
+                renderer.BrowserProcessId!=pid || renderer.Source!=url || renderer.ContainsFullScreenElement ||
+                renderer.IsDocumentPlayingAudio || media.GetValueOrDefault(page)?.Playing==true ||
+                !string.Equals(expected,NormalizedPath(renderer.Environment.UserDataFolder),StringComparison.OrdinalIgnoreCase))
+                return null;
+        }
 
         var watch=new BrowserProcessExitWatch(environment,pid);
         environments.Remove(spaceId);

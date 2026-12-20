@@ -144,8 +144,8 @@ internal static class SpacePrivacyDialog
             var apply=ToolWindow.Button(L("Apply now","立即应用"),async () =>
             {
                 if (Candidate() is not { } draft || MessageBox.Show(dialog,
-                    L("Reload this Space's selected tab using the new fixed proxy? Back and forward history will reset, and unsaved input on the web page may be lost. Other settings will not change.",
-                      "使用新的固定代理重新打开此空间的当前标签页？此标签页的前进和后退记录会重置，网页上尚未保存的输入也可能丢失。其他设置不变。"),
+                    L("Apply the new fixed proxy to this Space? Its open pages will lose back and forward history, and unsaved page input may be lost. The selected tab reopens now; other tabs reopen when selected.",
+                      "要为此空间应用新的固定代理吗？此空间已打开网页的前进和后退记录会重置，未保存的网页输入也可能丢失。当前标签页会立即重新打开，其余标签页在选中时重新打开。"),
                     L("Apply fixed proxy now","立即应用固定代理"),MessageBoxButton.YesNo,MessageBoxImage.Question,
                     MessageBoxResult.No)!=MessageBoxResult.Yes) return;
                 applying=true;sheet.IsEnabled=false;
@@ -154,8 +154,8 @@ internal static class SpacePrivacyDialog
                 try { success=await applyFixedRoute(space.Id,old,draft,catalog,CancellationToken.None); }
                 finally { applying=false;sheet.IsEnabled=true; }
                 if (success) { quitOnSave=false; dialog.DialogResult=true; }
-                else error.Text=L("The route was not changed. Close other browser windows or use Save and quit.",
-                    "代理未更改。请关闭其他浏览器窗口，或使用“保存并退出”。");
+                else error.Text=L("The route was not changed. Reopen affected tabs if needed, or use Save and quit.",
+                    "代理未更改。如果有标签页需要恢复，请手动重新打开，或使用“保存并退出”。");
             });
             void RefreshApply()=>apply.IsEnabled=Candidate()!=null;
             dialog.Closing+=(_,args)=> { if (applying) args.Cancel=true; };

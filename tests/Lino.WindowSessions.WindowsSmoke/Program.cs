@@ -217,6 +217,11 @@ internal static class Program
         string key=space.Id.ToString(),tabId=tab.Id.ToString();
         Task<IDisposable?> Retire(CancellationToken token)=>(Task<IDisposable?>)retire.Invoke(window,[space.Id,token])!;
         CoreWebView2? VisibleCore()=>grid.Children.OfType<WebView2>().SingleOrDefault(view=>view.IsVisible)?.CoreWebView2;
+        int RendererCount(string folder)=>grid.Children.OfType<WebView2>().Count(view=>view.CoreWebView2 is { } core &&
+            string.Equals(core.Environment.UserDataFolder,folder,StringComparison.OrdinalIgnoreCase));
+        const string routeATitle="Apply route A",routeBTitle="Apply route B";
+        string peerUrl=origin+"/route?phase=background-tab";
+        var peer=new TabState{Url=peerUrl,SavedUrl=peerUrl,Kind=TabKind.Pinned,Title="Background tab probe"};
 
         async Task<CoreWebView2> OpenReadyAsync(string phase, string address="about:blank", string? title=null)
         {
@@ -231,7 +236,8 @@ internal static class Program
             while (true)
             {
                 if (VisibleCore() is { } core && core.BrowserProcessId!=0 && core.Source==address &&
-                    (bool)hasDocument.Invoke(surface,[key,tabId,address])! && (title==null || core.DocumentTitle==title))
+                    (bool)hasDocument.Invoke(surface,[key,cursor.SelectedTab(space.Id)?.ToString(),address])! &&
+                    (title==null || core.DocumentTitle==title))
                 {
                     Console.WriteLine($"Renderer retirement fixture: {phase}, ready PID {core.BrowserProcessId}.");
                     return core;
@@ -245,6 +251,7 @@ internal static class Program
         }
 
         session.Spaces.Add(space);
+        windows.Focus(cursor);
         windows.Select(cursor,space.Id,tab.Id);
         try
         {
@@ -285,26 +292,50 @@ internal static class Program
             await WaitForPageAsync("after canceled Apply now",afterCancel,"Apply route A");
             Check(routeA.Received(afterCancel) && routeB.RequestCount==0 && tab.Url==afterCancel,
                 "pre-canceled Apply now still sends a fresh request only through owned proxy A");
+            space.Tabs.Add(peer);
+            windows.Select(cursor,space.Id,peer.Id);
+            var peerBefore=await OpenReadyAsync("initialize background tab",peerUrl,routeATitle);
+            string peerTitle=peer.Title;
+            Check(peerBefore.BrowserProcessId==reopenedPid && routeA.Received(peerUrl) && !routeB.Received(peerUrl),
+                "second real tab loads its own URL through A in the same old native browser");
+            windows.Select(cursor,space.Id,tab.Id);
+            await OpenReadyAsync("reselect original active tab",afterCancel,routeATitle);
+            Check(RendererCount(folder)==2,"both old same-Space renderers are initialized before product Apply now");
+
             int oldRequests=routeA.RequestCount;
             Console.WriteLine("Fixed-route product fixture: both owned loopback proxies remain available while applying the new binding.");
             Check(await Apply(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(13)),
-                "product Apply now retires the renderer and commits the fixed-only route");
+                "product Apply now retires both old renderers and commits the fixed-only route");
             var saved=((BrowserStore)Field(window,"store")).LoadSession().Spaces.Single(item=>item.Id==space.Id);
+            var savedPeer=saved.Tabs.Single(item=>item.Id==peer.Id);
             Check(space.Preferences[ProxyEndpoint.Preference]==newRoute &&
                 saved.Preferences[ProxyEndpoint.Preference]==newRoute &&
-                space.Tabs.Single()==tab && saved.Tabs.Single().Id==tab.Id && cursor.SelectedTab(space.Id)==tab.Id,
-                "product Apply now publishes the new durable route and keeps the existing tab identity");
+                space.Tabs.SequenceEqual([tab,peer]) &&
+                saved.Tabs.Select(item=>item.Id).SequenceEqual([tab.Id,peer.Id]) &&
+                saved.Tabs[0].Url==afterCancel && savedPeer.Url==peerUrl &&
+                savedPeer.Title==peerTitle && savedPeer.Kind==TabKind.Pinned && savedPeer.SavedUrl==peerUrl &&
+                cursor.SelectedTab(space.Id)==tab.Id && saved.SelectedTabId==tab.Id,
+                "product Apply now publishes the new route and keeps both logical IDs, URLs, pinned metadata, and active selection");
             var switched=await OpenReadyAsync("Apply now",afterCancel,"Apply route B");
             Check(string.Equals(switched.Environment.UserDataFolder,folder,StringComparison.OrdinalIgnoreCase),
                 "product Apply now restores the selected tab in the same durable folder");
+            Check(RendererCount(folder)==1 && !routeB.Received(peerUrl),
+                "only the selected tab reopens immediately; the other renderer is lazy");
             string afterSwitch=origin+"/route?phase=committed";
             surface.Navigate(afterSwitch);
             await WaitForPageAsync("committed fixed traffic",afterSwitch,"Apply route B");
             Check(routeB.Received(afterSwitch) && !routeA.Received(afterSwitch) && routeA.RequestCount==oldRequests,
                 "after Apply now all new synthetic requests use owned proxy B, with no new traffic on A");
+            windows.Select(cursor,space.Id,peer.Id);
+            var peerAfter=await OpenReadyAsync("lazy background tab on new route",peerUrl,routeBTitle);
+            Check(routeB.Received(peerUrl) && routeA.RequestCount==oldRequests && peer.Url==peerUrl &&
+                peerAfter.BrowserProcessId==switched.BrowserProcessId &&
+                string.Equals(peerAfter.Environment.UserDataFolder,folder,StringComparison.OrdinalIgnoreCase),
+                "selecting the preserved second tab lazily loads its original URL in the same profile through proxy B only");
         }
         finally
         {
+            Call(window,"ReleaseRenderer",peer.Id);
             Call(window,"ReleaseRenderer",tab.Id);
             windows.Select(cursor,previousSpace,null);
             session.Spaces.Remove(space);
