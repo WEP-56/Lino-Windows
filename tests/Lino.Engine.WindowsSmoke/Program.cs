@@ -223,6 +223,7 @@ static class Program
         {
             await CheckProxyRoutes();
             await ProxyProfileTransitionSmoke.RunAsync(s.ProfileRoot);
+            await DirectSocks5Smoke.RunAsync(s);
             return;
         }
         if (mode=="--permissions-only")
