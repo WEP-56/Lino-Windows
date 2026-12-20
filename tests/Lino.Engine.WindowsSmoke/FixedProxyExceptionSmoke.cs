@@ -71,12 +71,14 @@ internal static class FixedProxyExceptionSmoke
             string arguments=FixedProxyExceptions.BrowserArguments(fixedEndpoint,
                 hosts is null?null:FixedProxyExceptions.Bind(fixedEndpoint,hosts));
             // Test-only name resolution; real browser direct/proxy selection still
-            // happens before this mapping. No system hosts/DNS editing or external origin.
+            // happens before this mapping. The catch-all must exclude the literal
+            // proxy address, or it can block the synthetic proxy itself.
+            // No system hosts/DNS editing or external origin.
             var options=new CoreWebView2EnvironmentOptions
             {
                 AdditionalBrowserArguments=arguments+
                     $" --host-resolver-rules=\"MAP {accepted} 127.0.0.1,MAP {child} 127.0.0.1,"+
-                    $"MAP {similar} 127.0.0.1,MAP {fallback} 127.0.0.1,MAP * ~NOTFOUND\" --disable-background-networking"
+                    $"MAP {similar} 127.0.0.1,MAP {fallback} 127.0.0.1,EXCLUDE 127.0.0.1,MAP * ^NOTFOUND\" --disable-background-networking"
             };
             string folder=Path.Combine(root,"fixed-exceptions-"+label);
             var env=await CoreWebView2Environment.CreateAsync(null,folder,options);
@@ -94,33 +96,45 @@ internal static class FixedProxyExceptionSmoke
             return core;
         }
 
+        async Task Expect(CoreWebView2 core,Uri request,bool succeeded,string? expectedTitle,
+            bool expectProxy,bool expectDirect)
+        {
+            var navigation=await Visit(core,request);
+            var title=navigation.Success && expectedTitle is not null ? await core.ExecuteScriptAsync("document.title") : null;
+            int proxyHits=proxied.Count(path=>path==request.AbsolutePath);
+            int directHits=direct.Count(path=>path==request.AbsolutePath);
+            string label=request.AbsolutePath;
+            Console.WriteLine($"Fixed proxy fixture {label}: success={navigation.Success}; status={navigation.Error}; "+
+                $"titleMatch={expectedTitle is null || title==System.Text.Json.JsonSerializer.Serialize(expectedTitle)}; "+
+                $"proxyHits={proxyHits}; directHits={directHits}");
+            Need(navigation.Success==succeeded &&
+                (expectedTitle is null || title==System.Text.Json.JsonSerializer.Serialize(expectedTitle)) &&
+                (proxyHits>0)==expectProxy && (directHits>0)==expectDirect,
+                $"Fixed proxy fixture {label} did not reach the expected WebView and wire outcome.");
+        }
+
         var baseline=await Open("default",endpoint,null);
-        Need(await Visit(baseline,requests[0]) && baseline.DocumentTitle=="proxy-default" &&
-            proxied.Contains("/default") && !direct.Contains("/default"),"Default ordinary fixed route unexpectedly went direct.");
+        await Expect(baseline,requests[0],true,"proxy-default",expectProxy:true,expectDirect:false);
 
         var enabled=await Open("explicit",endpoint,accepted);
-        Need(await Visit(enabled,requests[1]) && enabled.DocumentTitle=="direct-accepted" &&
-            direct.Contains("/accepted") && !proxied.Contains("/accepted"),"Explicit exact domain did not connect directly.");
-        Need(await Visit(enabled,requests[2]) && enabled.DocumentTitle=="proxy-child" &&
-            await Visit(enabled,requests[3]) && enabled.DocumentTitle=="proxy-similar" &&
-            proxied.Contains("/child") && proxied.Contains("/similar") && !direct.Contains("/child") && !direct.Contains("/similar"),
-            "A subdomain or similar suffix inherited the direct exception.");
+        await Expect(enabled,requests[1],true,"direct-accepted",expectProxy:false,expectDirect:true);
+        await Expect(enabled,requests[2],true,"proxy-child",expectProxy:true,expectDirect:false);
+        await Expect(enabled,requests[3],true,"proxy-similar",expectProxy:true,expectDirect:false);
 
         var dead=await Open("no-fallback",deadEndpoint,accepted);
-        Need(!await Visit(dead,requests[4]) && !direct.Contains("/unlisted"),
-            "Proxy failure unexpectedly sent an unmatched request to the direct origin.");
+        await Expect(dead,requests[4],false,null,expectProxy:false,expectDirect:false);
         Need(origin.Errors.IsEmpty && proxy.Errors.IsEmpty,"Owned HTTP exception fixture reported a handler error.");
         Console.WriteLine("PASS ordinary fixed route has no new implicit exceptions, one explicit exact match, and no unmatched direct fallback");
     }
 
-    private static async Task<bool> Visit(CoreWebView2 core,Uri target)
+    private static async Task<(bool Success,CoreWebView2WebErrorStatus Error)> Visit(CoreWebView2 core,Uri target)
     {
-        var completion=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var completion=new TaskCompletionSource<(bool,CoreWebView2WebErrorStatus)>(TaskCreationOptions.RunContinuationsAsynchronously);
         ulong? id=null;
         void Starting(object? _,CoreWebView2NavigationStartingEventArgs e)
         {if(Uri.TryCreate(e.Uri,UriKind.Absolute,out var uri) && uri==target) id=e.NavigationId;}
         void Completed(object? _,CoreWebView2NavigationCompletedEventArgs e)
-        {if(id==e.NavigationId) completion.TrySetResult(e.IsSuccess);}
+        {if(id==e.NavigationId) completion.TrySetResult((e.IsSuccess,e.WebErrorStatus));}
         core.NavigationStarting+=Starting;
         core.NavigationCompleted+=Completed;
         try {core.Navigate(target.AbsoluteUri);return await completion.Task.WaitAsync(TimeSpan.FromSeconds(9));}
