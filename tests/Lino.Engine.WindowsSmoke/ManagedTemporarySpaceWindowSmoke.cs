@@ -56,6 +56,7 @@ internal static partial class ManagedTemporarySpaceWindowSmoke
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
             if (!owner.IsLoaded) throw new InvalidOperationException("The managed Space test owner did not load.");
             await CheckManagedMenuAsync(owner,expected:true,token);
+            await CheckManagedChainChooserAsync(owner,expectedEnabled:true);
             // Exercise an enabled parent preference without starting a real
             // same-account pipe. The child must force-disable its independent copy.
             settings.AgentEnabled=true;

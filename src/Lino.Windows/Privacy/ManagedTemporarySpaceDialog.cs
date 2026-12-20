@@ -16,7 +16,7 @@ internal static class ManagedTemporarySpaceDialog
 
     // Enable only after the real window-to-pinned-child HTTPS path is verified.
     private static readonly bool SessionHttpsAuthenticationEnabled=false;
-    private static readonly bool SessionHttpChainEnabled=false;
+    private static readonly bool SessionHttpChainEnabled=true;
 
     // Only collects a draft. The launcher must revalidate the live catalog and
     // verify the archive before starting any process or opening a window.
