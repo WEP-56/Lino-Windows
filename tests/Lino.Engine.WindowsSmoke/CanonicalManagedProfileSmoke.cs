@@ -3,6 +3,7 @@ using System.IO;
 using System.Net;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using System.Windows;
 using Lino.Core;
 using Lino.Core.Privacy;
@@ -82,10 +83,21 @@ internal static class CanonicalManagedProfileSmoke
         await using (var before=new ExclusivePersistentSpaceSmoke.View())
         {
             await before.OpenAsync(udf,origin.Url+"probe?canonical-owned-fixture",token);
-            browserFolder=before.Core.Environment.UserDataFolder;
-            profileName=before.Core.Profile.ProfileName;
-            if (before.Core.Profile.IsInPrivateModeEnabled || profileName!="Default" || !SamePath(browserFolder,udf))
-                throw new InvalidOperationException("The normal exclusive fixture did not open the canonical Default profile.");
+            var core=before.Core;
+            browserFolder=core.Environment.UserDataFolder;
+            profileName=core.Profile.ProfileName;
+            var defaultOptions=core.Environment.CreateCoreWebView2ControllerOptions();
+            bool exactUdf=SamePath(browserFolder,udf);
+            string? nativeProfilePath=core.Profile.ProfilePath;
+            bool profileUnderUdf=!string.IsNullOrWhiteSpace(nativeProfilePath) && Path.IsPathFullyQualified(nativeProfilePath) && IsDescendant(nativeProfilePath,udf);
+            bool nameMatches=string.Equals(profileName,"Default",StringComparison.OrdinalIgnoreCase);
+            string? profileLeaf=string.IsNullOrWhiteSpace(nativeProfilePath) ? null : Path.GetFileName(Path.TrimEndingDirectorySeparator(nativeProfilePath));
+            Console.WriteLine($"Canonical native profile: name={JsonSerializer.Serialize(profileName)}, " +
+                $"fresh option name={JsonSerializer.Serialize(defaultOptions.ProfileName)}, profile leaf={JsonSerializer.Serialize(profileLeaf)}, " +
+                $"inPrivate={core.Profile.IsInPrivateModeEnabled}, exactUdf={exactUdf}, profileUnderUdf={profileUnderUdf}, " +
+                $"expectedNameMatch={nameMatches}, nativePidPresent={core.BrowserProcessId!=0}.");
+            if (core.Profile.IsInPrivateModeEnabled || !nameMatches || !exactUdf || !profileUnderUdf)
+                throw new InvalidOperationException("The normal exclusive fixture did not open the canonical Default profile (see native profile diagnostics).");
         } // Exact ordinary browser retirement before taking the ownership lease.
 
         var profile=app.Profile; // The unmodified production App.Profile provider.
@@ -95,9 +107,13 @@ internal static class CanonicalManagedProfileSmoke
         var (target,route)=ManagedWebViewProfileTarget.ReservePersistent(id);
         try
         {
-            if (route!=selected || !SamePath(target.Folder,browserFolder) ||
-                target.RequiredProfileName!=profileName || target.InPrivate || target.DeleteOnRetirement ||
-                !target.OwnsReservedPersistentSpace(id) || !target.IsReservationCurrent())
+            bool exactTargetUdf=SamePath(target.Folder,browserFolder);
+            bool exactTargetName=string.Equals(target.RequiredProfileName,profileName,StringComparison.OrdinalIgnoreCase);
+            bool owns=target.OwnsReservedPersistentSpace(id), current=target.IsReservationCurrent();
+            Console.WriteLine($"Canonical reserved target: exactTargetUdf={exactTargetUdf}, expectedNameMatch={exactTargetName}, " +
+                $"inPrivate={target.InPrivate}, deleteOnRetirement={target.DeleteOnRetirement}, exactRoute={route==selected}, owns={owns}, current={current}.");
+            if (route!=selected || !exactTargetUdf || !exactTargetName || target.InPrivate || target.DeleteOnRetirement ||
+                !owns || !current)
                 throw new InvalidOperationException("Production did not reserve the exact canonical normal profile and saved binding.");
             bool duplicateDenied=false;
             try
@@ -155,6 +171,13 @@ internal static class CanonicalManagedProfileSmoke
             throw new Win32Exception(Marshal.GetLastWin32Error(),"Could not exclusively create the hosted fixture sibling.");
         Directory.Move(staging,root);
         return root; // Leave cleanup to the freshly hosted VM's disposal.
+    }
+
+    private static bool IsDescendant(string path,string root)
+    {
+        string relative=Path.GetRelativePath(Path.GetFullPath(root),Path.GetFullPath(path));
+        return relative!="." && relative!=".." && !Path.IsPathRooted(relative) &&
+            !relative.StartsWith(".."+Path.DirectorySeparatorChar,StringComparison.Ordinal);
     }
 
     private static bool SamePath(string left,string right) =>
