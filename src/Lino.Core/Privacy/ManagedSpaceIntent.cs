@@ -1,11 +1,15 @@
 namespace Lino.Core.Privacy;
 
+/// <summary>A validated route read, not an authorization to open a browser.</summary>
+public sealed record ManagedStartupRoute(SavedProxyProfile First,SavedProxyProfile? Second=null);
+
 /// <summary>A durable reservation, not an instruction to start a managed route.</summary>
 public static class ManagedSpaceIntent
 {
     public const string Preference="network.managedIntent";
     public const string ReservedV1="reserved-v1";
     private const string Version="reserved-v2";
+    private const string HttpChainVersion="reserved-v3";
 
     // Even an unknown or damaged value is reserved. Only absence permits an
     // ordinary browser; unrecognized configuration cannot open a direct route.
@@ -21,6 +25,31 @@ public static class ManagedSpaceIntent
         return $"{Version}|{route.Id:N}|{endpoint}";
     }
 
+    internal static string EncodeHttpChain(SavedProxyProfile first,SavedProxyProfile second)
+    {
+        string a=ProxyEndpoint.Normalize(first.Endpoint),b=ProxyEndpoint.Normalize(second.Endpoint);
+        if(!SavedHttpProxyChains.TryResolveFrozenHops(new(first.Id,a),new(second.Id,b),[first,second],out _,out _))
+            throw new FormatException("Two distinct saved HTTP proxy endpoints are required.");
+        return $"{HttpChainVersion}|{first.Id:N}|{a}|{second.Id:N}|{b}";
+    }
+
+    public static ManagedStartupRoute? ResolveExactStartupRoute(IReadOnlyDictionary<string,string> preferences,
+        IReadOnlyList<SavedProxyProfile> catalog,bool allowChain=false)
+    {
+        if(ResolveExactSavedRoute(preferences,catalog) is {} single) return new(single);
+        if(!allowChain || !preferences.TryGetValue(Preference,out var raw) || raw is null || raw.Length>720 ||
+            preferences.ContainsKey(ProxyEndpoint.Preference) || preferences.ContainsKey(FixedProxyExceptions.Preference) ||
+            preferences.ContainsKey(BrowserTimeDisplay.Preference) ||
+            !preferences.TryGetValue(SavedProxyProfiles.Preference,out var binding) ||
+            !Guid.TryParse(binding,out var bound) ||
+            raw.Split('|',5) is not [HttpChainVersion,var aId,var aEndpoint,var bId,var bEndpoint] ||
+            !Guid.TryParseExact(aId,"N",out var firstId) || !Guid.TryParseExact(bId,"N",out var secondId) ||
+            firstId!=bound || !SavedHttpProxyChains.TryResolveFrozenHops(new(firstId,aEndpoint),new(secondId,bEndpoint),
+                catalog,out var first,out var second) || raw!=EncodeHttpChain(first,second))
+            return null;
+        return new(first,second);
+    }
+
     /// <summary>Return the saved route only when it still matches the frozen
     /// V2 binding. Null never clears the reservation or permits a fallback.</summary>
     public static SavedProxyProfile? ResolveExactSavedRoute(IReadOnlyDictionary<string,string> preferences,
@@ -28,7 +57,7 @@ public static class ManagedSpaceIntent
     {
         if (!preferences.TryGetValue(Preference,out var raw) || raw is null || raw.Length>384 ||
             preferences.ContainsKey(ProxyEndpoint.Preference) ||
-            preferences.ContainsKey(FixedProxyExceptions.Preference) ||
+            preferences.ContainsKey(FixedProxyExceptions.Preference) || preferences.ContainsKey(BrowserTimeDisplay.Preference) ||
             !preferences.TryGetValue(SavedProxyProfiles.Preference,out var binding) ||
             !Guid.TryParse(binding,out var boundId)) return null;
 

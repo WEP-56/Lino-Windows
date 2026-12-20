@@ -21,11 +21,11 @@ internal sealed class ManagedWebViewProfileTarget
     private readonly string? fixtureRoot;
     private readonly BrowserProfile? persistentProfile;
     private readonly Guid persistentSpace;
-    private readonly SavedProxyProfile? persistentRoute;
+    private readonly ManagedStartupRoute? persistentRoute;
     private bool hasPersistentLease;
 
     private ManagedWebViewProfileTarget(string folder,string? fixtureRoot=null,BrowserProfile? profile=null,
-        Guid space=default,SavedProxyProfile? route=null)
+        Guid space=default,ManagedStartupRoute? route=null)
     {
         Folder=Normalize(folder);
         this.fixtureRoot=fixtureRoot;
@@ -57,11 +57,18 @@ internal sealed class ManagedWebViewProfileTarget
 
     internal static (ManagedWebViewProfileTarget Target,SavedProxyProfile Route) ReservePersistent(Guid spaceId)
     {
+        var reserved=ReservePersistentPlan(spaceId,allowChain:false);
+        return (reserved.Target,reserved.Route.First);
+    }
+
+    internal static (ManagedWebViewProfileTarget Target,ManagedStartupRoute Route) ReservePersistentPlan(Guid spaceId,
+        bool allowChain)
+    {
         if(spaceId==Guid.Empty || Application.Current is not App app)
             throw new InvalidOperationException("A reserved Space in the running browser is required.");
         app.Dispatcher.VerifyAccess();
         var profile=app.Profile;
-        var route=ResolveReservation(profile,spaceId)
+        var route=ResolveReservation(profile,spaceId,allowChain)
             ?? throw new InvalidOperationException("The reserved Space no longer has its exact saved HTTP route.");
         string local=Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         if(!Path.IsPathFullyQualified(local))
@@ -82,7 +89,7 @@ internal sealed class ManagedWebViewProfileTarget
         if(persistentProfile is null) return true;
         return Application.Current is App app && app.Dispatcher.CheckAccess() && hasPersistentLease &&
             ReferenceEquals(app.Profile,persistentProfile) &&
-            ResolveReservation(persistentProfile,persistentSpace) is { } route && route==persistentRoute;
+            ResolveReservation(persistentProfile,persistentSpace,persistentRoute?.Second is not null) is { } route && route==persistentRoute;
     }
 
     internal void ReleasePersistentLease()
@@ -95,13 +102,13 @@ internal sealed class ManagedWebViewProfileTarget
 
     internal bool OwnsReservedPersistentSpace(Guid spaceId)=>hasPersistentLease && persistentSpace==spaceId;
 
-    private static SavedProxyProfile? ResolveReservation(BrowserProfile profile,Guid spaceId)
+    private static ManagedStartupRoute? ResolveReservation(BrowserProfile profile,Guid spaceId,bool allowChain)
     {
         if(!profile.IsCurrentForManagedStartup || profile.HasRequestedSpaceEnvironment(spaceId) ||
            profile.HasPendingNativeSpaceWork(spaceId)) return null;
         try
         {
-            return profile.Store.ReadManagedStartupRoute(profile.Session,profile.Settings,spaceId);
+            return profile.Store.ReadManagedStartupRoutePlan(profile.Session,profile.Settings,spaceId,allowChain);
         }
         catch(Exception error) when(error is SqliteException or IOException or UnauthorizedAccessException or
             InvalidOperationException or FormatException or JsonException or InvalidCastException or OverflowException)

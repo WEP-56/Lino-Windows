@@ -193,13 +193,16 @@ public sealed class BrowserStore : IDisposable
     /// This is a read, not a grant or an instruction to launch. Null must not
     /// clear intent or allow an ordinary route.</summary>
     public SavedProxyProfile? ReadManagedStartupRoute(BrowserSession expectedSession,BrowserSettings expectedSettings,
-        Guid spaceId)
+        Guid spaceId) => ReadManagedStartupRoutePlan(expectedSession,expectedSettings,spaceId)?.First;
+
+    public ManagedStartupRoute? ReadManagedStartupRoutePlan(BrowserSession expectedSession,
+        BrowserSettings expectedSettings,Guid spaceId,bool allowChain=false)
     {
         if (spaceId==Guid.Empty) return null;
         var candidates=expectedSession.Spaces.Where(space=>space.Id==spaceId).Take(2).ToArray();
         if (candidates.Length!=1 || string.IsNullOrWhiteSpace(candidates[0].Name)) return null;
         var expected=candidates[0];
-        var expectedRoute=ManagedSpaceIntent.ResolveExactSavedRoute(expected.Preferences,expectedSettings.SavedProxies);
+        var expectedRoute=ManagedSpaceIntent.ResolveExactStartupRoute(expected.Preferences,expectedSettings.SavedProxies,allowChain);
         if (expectedRoute is null) return null;
         string expectedMarker=expected.Preferences[ManagedSpaceIntent.Preference];
 
@@ -212,7 +215,7 @@ public sealed class BrowserStore : IDisposable
             if (current is null || settings is null || current.Id!=spaceId || current.Name!=expected.Name ||
                 !current.Preferences.TryGetValue(ManagedSpaceIntent.Preference,out var marker) ||
                 !string.Equals(marker,expectedMarker,StringComparison.Ordinal)) return null;
-            var route=ManagedSpaceIntent.ResolveExactSavedRoute(current.Preferences,settings.SavedProxies);
+            var route=ManagedSpaceIntent.ResolveExactStartupRoute(current.Preferences,settings.SavedProxies,allowChain);
             tx.Commit();
             return route==expectedRoute ? route : null;
         }
@@ -225,6 +228,18 @@ public sealed class BrowserStore : IDisposable
         Guid spaceId,SavedProxyProfile expectedRoute) =>
         SaveManagedIntentOnRestart(expectedSession,expectedSettings,spaceId,expectedRoute,disable:false,capturedIntent:null);
 
+    /// <summary>Reserve an exact named HTTP pair, with the currently bound normal route as its entry.
+    /// The on-disk marker freezes both nodes independently of later preset edits.</summary>
+    public void ReserveManagedHttpChainOnRestart(BrowserSession expectedSession,BrowserSettings expectedSettings,
+        Guid spaceId,SavedHttpProxyChain chain)
+    {
+        if(!SavedHttpProxyChains.TryResolve(chain,expectedSettings.SavedProxies,expectedSettings.SavedHttpChains ?? [],
+            out var entry,out var exit))
+            throw new InvalidOperationException("The exact saved HTTP pair is required.");
+        SaveManagedIntentOnRestart(expectedSession,expectedSettings,spaceId,entry,disable:false,capturedIntent:null,
+            chain:chain,expectedExit:exit);
+    }
+
     /// <summary>Release the exact captured reservation on disk for the next
     /// launch and explicitly bind an existing fixed saved route. Never falls
     /// back to System or publishes changes to the running session.</summary>
@@ -233,7 +248,8 @@ public sealed class BrowserStore : IDisposable
         SaveManagedIntentOnRestart(expectedSession,expectedSettings,spaceId,ordinaryRoute,disable:true,capturedIntent:capturedIntent);
 
     private void SaveManagedIntentOnRestart(BrowserSession expectedSession,BrowserSettings expectedSettings,
-        Guid spaceId,SavedProxyProfile expectedRoute,bool disable,string? capturedIntent)
+        Guid spaceId,SavedProxyProfile expectedRoute,bool disable,string? capturedIntent,SavedHttpProxyChain? chain=null,
+        SavedProxyProfile? expectedExit=null)
     {
         if (spaceId==Guid.Empty) throw new ArgumentException("An existing Space is required.",nameof(spaceId));
         string? marker=null;
@@ -242,11 +258,12 @@ public sealed class BrowserStore : IDisposable
             if (expectedRoute.Id==Guid.Empty) throw new ArgumentException("An explicit saved fixed route is required.",nameof(expectedRoute));
             _=ProxyEndpoint.Normalize(expectedRoute.Endpoint);
         }
-        else marker=ManagedSpaceIntent.EncodeBinding(expectedRoute);
+        else marker=expectedExit is null ? ManagedSpaceIntent.EncodeBinding(expectedRoute)
+            : ManagedSpaceIntent.EncodeHttpChain(expectedRoute,expectedExit);
 
         var expectedSpace=expectedSession.Spaces.SingleOrDefault(space=>space.Id==spaceId)
             ?? throw new InvalidOperationException("The selected persistent Space no longer exists.");
-        RequireCandidate(expectedSpace,expectedSettings.SavedProxies);
+        RequireCandidate(expectedSpace,expectedSettings);
         lock (gate)
         {
             using var tx=db.BeginTransaction();
@@ -256,7 +273,7 @@ public sealed class BrowserStore : IDisposable
             var current=ReadSpaceRow(spaceId,tx) ?? throw new BrowserStateConflictException();
             if (current.Id!=spaceId || current.Name!=expectedSpace.Name) throw new BrowserStateConflictException();
             var settings=ReadSettingsRow(tx) ?? throw new BrowserStateConflictException();
-            RequireCandidate(current,settings.SavedProxies);
+            RequireCandidate(current,settings);
 
             if (disable)
             {
@@ -272,9 +289,13 @@ public sealed class BrowserStore : IDisposable
             tx.Commit();
         }
 
-        void RequireCandidate(SpaceState space,IReadOnlyList<SavedProxyProfile> catalog)
+        void RequireCandidate(SpaceState space,BrowserSettings settingsSnapshot)
         {
-            var matches=catalog.Where(profile=>profile.Id==expectedRoute.Id).ToArray();
+            if(chain is not null && (!SavedHttpProxyChains.TryResolve(chain,settingsSnapshot.SavedProxies,
+                settingsSnapshot.SavedHttpChains ?? [],out var first,out var second) ||
+                first!=expectedRoute || second!=expectedExit))
+                throw new InvalidOperationException("The exact saved HTTP pair changed.");
+            var matches=settingsSnapshot.SavedProxies.Where(profile=>profile.Id==expectedRoute.Id).ToArray();
             if (string.IsNullOrWhiteSpace(space.Name) || matches.Length!=1 || matches[0]!=expectedRoute)
                 throw new InvalidOperationException("The named Space and exact saved fixed route are required.");
             if (disable)
@@ -286,6 +307,7 @@ public sealed class BrowserStore : IDisposable
             else if (ManagedSpaceIntent.ReservesOrdinaryRenderer(space.Preferences) ||
                 space.Preferences.ContainsKey(ProxyEndpoint.Preference) ||
                 space.Preferences.ContainsKey(FixedProxyExceptions.Preference) ||
+                space.Preferences.ContainsKey(BrowserTimeDisplay.Preference) ||
                 !space.Preferences.TryGetValue(SavedProxyProfiles.Preference,out var binding) ||
                 !Guid.TryParse(binding,out var routeId) || routeId!=expectedRoute.Id)
                 throw new InvalidOperationException("The Space must have an unreserved, exact saved single HTTP binding.");

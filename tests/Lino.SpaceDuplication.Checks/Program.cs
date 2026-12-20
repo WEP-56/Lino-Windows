@@ -360,6 +360,120 @@ try {
             "restart releases only the captured reservations onto their explicitly chosen fixed routes while retaining tabs and history");
     }
 
+    string chainPath=Path.Combine(root,"Managed-v3.db");
+    Guid chainSpace;
+    var entry=new SavedProxyProfile(Guid.NewGuid(),"Entrypoint","http://127.0.0.1:20801");
+    var exit=new SavedProxyProfile(Guid.NewGuid(),"Exit","http://127.0.0.1:20802");
+    var chain=SavedHttpProxyChains.Create("Ordered fixture",entry,exit,[entry,exit],[]);
+    bool RejectsV3(Action action)
+    {
+        try {action();return false;}
+        catch(InvalidOperationException) {return true;}
+    }
+    bool ConflictsV3(Action action)
+    {
+        try {action();return false;}
+        catch(BrowserStateConflictException) {return true;}
+    }
+    using(var v3=new BrowserStore(chainPath))
+    {
+        var session=v3.LoadSession();
+        var settings=v3.LoadSettings();
+        var chosen=session.Spaces.Single();
+        chainSpace=chosen.Id;
+        chosen.Preferences[SavedProxyProfiles.Preference]=exit.Id.ToString("D");
+        v3.SaveSession(session);
+        settings.SavedProxies=[entry,exit];
+        settings.SavedHttpChains=[chain];
+        v3.SaveSettings(settings);
+        Check(RejectsV3(()=>v3.ReserveManagedHttpChainOnRestart(session,settings,chainSpace,chain)),
+            "V3 only reserves a named pair whose entry is the exact ordinary saved binding");
+        chosen.Preferences[SavedProxyProfiles.Preference]=entry.Id.ToString("D");
+        chosen.Preferences[FixedProxyExceptions.Preference]="malformed still excluded";
+        v3.SaveSession(session);
+        Check(RejectsV3(()=>v3.ReserveManagedHttpChainOnRestart(session,settings,chainSpace,chain)),
+            "ordinary direct exceptions are incompatible with V3");
+        chosen.Preferences.Remove(FixedProxyExceptions.Preference);
+        chosen.Preferences[BrowserTimeDisplay.Preference]="malformed still excluded";
+        v3.SaveSession(session);
+        Check(RejectsV3(()=>v3.ReserveManagedHttpChainOnRestart(session,settings,chainSpace,chain)),
+            "ordinary explicit time zone state is incompatible with V3");
+        chosen.Preferences.Remove(BrowserTimeDisplay.Preference);
+        v3.SaveSession(session);
+
+        var staleSession=v3.LoadSession();
+        var staleSettings=v3.LoadSettings();
+        using(var writer=new BrowserStore(chainPath))
+        {
+            var externalSettings=writer.LoadSettings();
+            externalSettings.Theme="Dark";
+            writer.SaveSettings(externalSettings);
+            Check(ConflictsV3(()=>v3.ReserveManagedHttpChainOnRestart(session,staleSettings,chainSpace,chain)),
+                "V3 reservation rejects a stale settings revision");
+            var externalSession=writer.LoadSession();
+            externalSession.Spaces.Single().Icon="new";
+            writer.SaveSession(externalSession);
+            Check(ConflictsV3(()=>v3.ReserveManagedHttpChainOnRestart(staleSession,writer.LoadSettings(),chainSpace,chain)),
+                "V3 reservation rejects a stale session revision");
+        }
+        var live=v3.LoadSession();
+        var catalog=v3.LoadSettings();
+        v3.ReserveManagedHttpChainOnRestart(live,catalog,chainSpace,chain);
+        Check(!ManagedSpaceIntent.ReservesOrdinaryRenderer(live.Spaces.Single().Preferences) &&
+            ConflictsV3(()=>v3.SaveSession(live)),
+            "V3 reservation remains restart-only and stale live state cannot erase it");
+    }
+    using(var v3=new BrowserStore(chainPath))
+    {
+        var session=v3.LoadSession();
+        var settings=v3.LoadSettings();
+        var prefs=session.Spaces.Single().Preferences;
+        string marker=prefs[ManagedSpaceIntent.Preference];
+        var plan=new ManagedStartupRoute(entry,exit);
+        Check(marker==$"reserved-v3|{entry.Id:N}|{entry.Endpoint}|{exit.Id:N}|{exit.Endpoint}" &&
+            v3.ReadManagedStartupRoute(session,settings,chainSpace) is null &&
+            v3.ReadManagedStartupRoutePlan(session,settings,chainSpace) is null &&
+            v3.ReadManagedStartupRoutePlan(session,settings,chainSpace,allowChain:true)==plan,
+            "V3 freezes ordered IDs and canonical endpoints; existing V2 callers remain held");
+        bool Held(IReadOnlyDictionary<string,string> changedPrefs,IReadOnlyList<SavedProxyProfile> nodes) =>
+            ManagedSpaceIntent.ReservesOrdinaryRenderer(changedPrefs) &&
+            ManagedSpaceIntent.ResolveExactStartupRoute(changedPrefs,nodes,allowChain:true) is null;
+        Check(Held(prefs,[entry]) && Held(prefs,[exit]) &&
+            Held(prefs,[entry,exit with { Id=Guid.NewGuid() }]) &&
+            Held(prefs,[entry with { Id=Guid.NewGuid() },exit]) &&
+            Held(prefs,[entry with {Endpoint="http://127.0.0.1:20803"},exit]) &&
+            Held(prefs,[entry,exit with {Endpoint="http://127.0.0.1:20803"}]) &&
+            Held(prefs,[entry,exit,exit]) &&
+            Held(prefs,[entry,exit,exit with { Id=Guid.NewGuid() }]) &&
+            Held(prefs,[entry,exit,entry with { Id=Guid.NewGuid() }]),
+            "Deleting, duplicating, editing or recreating either hop leaves V3 held without dropping to a shorter route");
+        Check(Held(new Dictionary<string,string>(prefs) { [SavedProxyProfiles.Preference]=exit.Id.ToString("D") },[entry,exit]) &&
+            Held(new Dictionary<string,string>(prefs)
+            { [ManagedSpaceIntent.Preference]=$"reserved-v3|{exit.Id:N}|{exit.Endpoint}|{entry.Id:N}|{entry.Endpoint}" },[entry,exit]) &&
+            Held(new Dictionary<string,string>(prefs) { [FixedProxyExceptions.Preference]="damaged" },[entry,exit]) &&
+            Held(new Dictionary<string,string>(prefs) { [BrowserTimeDisplay.Preference]="damaged" },[entry,exit]),
+            "Swapped/unbound hops and ordinary route exceptions cannot activate a reserved V3 profile");
+        using(var writer=new BrowserStore(chainPath))
+        {
+            var external=writer.LoadSettings();
+            external.SavedHttpChains.Clear();
+            writer.SaveSettings(external);
+            Check(v3.ReadManagedStartupRoutePlan(session,settings,chainSpace,allowChain:true) is null &&
+                v3.ReadManagedStartupRoutePlan(session,v3.LoadSettings(),chainSpace,allowChain:true)==plan,
+                "Restarted V3 uses its frozen invocation, not the mutable named draft; stale revision still blocks");
+            external.SavedProxies.Remove(exit);
+            writer.SaveSettings(external);
+            Check(v3.ReadManagedStartupRoutePlan(session,v3.LoadSettings(),chainSpace,allowChain:true) is null,
+                "Durable missing second hop denies V3 after reload");
+        }
+        // Explicit recovery still binds the chosen ordinary route and cannot select System.
+        v3.DisableManagedSpaceOnRestart(session,v3.LoadSettings(),chainSpace,marker,entry);
+        var recovered=v3.LoadSession().Spaces.Single();
+        Check(!ManagedSpaceIntent.ReservesOrdinaryRenderer(recovered.Preferences) &&
+            SavedProxyProfiles.Resolve(recovered.Preferences,[entry])==entry.Endpoint,
+            "V3 recovery preserves the Space and restores only the explicitly chosen fixed route");
+    }
+
     using (var reopened = new BrowserStore(path)) {
         var session=reopened.LoadSession();
         var source=session.Spaces.Single(s=>s.Id==originalId);

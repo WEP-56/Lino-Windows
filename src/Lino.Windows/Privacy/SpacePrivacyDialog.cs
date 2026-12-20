@@ -67,6 +67,23 @@ internal static class SpacePrivacyDialog
             MinHeight=30,Margin=new Thickness(0,6,0,0) };
         AutomationProperties.SetName(language,L("Website language","网站语言"));
         body.Children.Add(language);
+        bool allowsTimeDisplay = !ManagedSpaceIntent.ReservesOrdinaryRenderer(prefs);
+        var timeOptions = new[] { (Tag: "", Label: L("Follow system","跟随系统")) }.Concat(BrowserTimeDisplay.Choices).ToArray();
+        var savedTimeDisplay = prefs.GetValueOrDefault(BrowserTimeDisplay.Preference);
+        var timeLabel = L("Website time display","网页时间显示");
+        var timeDisplay = new ComboBox { ItemsSource=timeOptions.Select(option=>option.Label).ToArray(),
+            SelectedIndex=Math.Max(0,Array.FindIndex(timeOptions,option=>option.Tag==savedTimeDisplay)),
+            MinHeight=30,Margin=new Thickness(0,6,0,0) };
+        AutomationProperties.SetName(timeDisplay,timeLabel);
+        if (allowsTimeDisplay)
+        {
+            Section(timeLabel);
+            var timeHint=ToolWindow.Label(L("Choose the time zone for top-level pages in this Space. This does not change Windows time. Unavailable in managed and private Spaces.",
+                "设置此空间顶层网页显示的时区，不改变 Windows 系统时间。托管和私密空间不可用。"),12.5,muted:true);
+            timeHint.TextWrapping=TextWrapping.Wrap;
+            body.Children.Add(timeHint);
+            body.Children.Add(timeDisplay);
+        }
         Section(L("Browser proxy","浏览器代理"));
         body.Children.Add(ToolWindow.Label(L("Select a saved endpoint, set one for this Space, or follow Windows settings. Credentials are not stored here.",
             "可选用已保存的代理、给此空间单独设置，或跟随 Windows。此处不存储代理账号密码。"),12.5,muted:true));
@@ -146,6 +163,14 @@ internal static class SpacePrivacyDialog
             string? chosenLanguage = language.SelectedIndex > 0 ? languageOptions[language.SelectedIndex].Tag : null;
             if (chosenLanguage is null) draft.Remove(BrowserLanguage.Preference);
             else draft[BrowserLanguage.Preference] = chosenLanguage;
+            if (allowsTimeDisplay)
+            {
+                if (timeDisplay.SelectedIndex > 0) draft[BrowserTimeDisplay.Preference]=timeOptions[timeDisplay.SelectedIndex].Tag;
+                else draft.Remove(BrowserTimeDisplay.Preference);
+            }
+            bool timeDisplayChanged=allowsTimeDisplay &&
+                (prefs.ContainsKey(BrowserTimeDisplay.Preference)!=draft.ContainsKey(BrowserTimeDisplay.Preference) ||
+                 !string.Equals(savedTimeDisplay,draft.GetValueOrDefault(BrowserTimeDisplay.Preference),StringComparison.Ordinal));
             bool proxyChanged = oldRoute!=newRoute ||
                 prefs.GetValueOrDefault(FixedProxyExceptions.Preference)!=draft.GetValueOrDefault(FixedProxyExceptions.Preference) || spaces.Any(s=>s.Id!=space.Id &&
                 SavedProxyProfiles.EffectiveRoute(s.Preferences,profiles)!=SavedProxyProfiles.EffectiveRoute(s.Preferences,routes.Profiles));
@@ -154,7 +179,7 @@ internal static class SpacePrivacyDialog
             // its first use. Keep the existing policies for shared catalog
             // changes, language changes and all attempted environments.
             quitOnSave = (proxyChanged && (catalogChanged || requiresProxyRestart(space.Id))) ||
-                !string.Equals(BrowserLanguage.Resolve(prefs),chosenLanguage,StringComparison.Ordinal);
+                !string.Equals(BrowserLanguage.Resolve(prefs),chosenLanguage,StringComparison.Ordinal) || timeDisplayChanged;
             if (quitOnSave && MessageBox.Show(dialog,
                 L("Apply the new Space settings on the next start? Lino will save and quit now to close the old browser environment. Active downloads can be interrupted.",
                   "要在下次启动时应用新的空间设置吗？Lino 将保存并退出，关闭旧的浏览环境。正在进行的下载可能中断。"),
@@ -177,7 +202,7 @@ internal static class SpacePrivacyDialog
             var catalog=profiles.ToArray();
             var originalToggles=toggles.ToDictionary(pair=>pair.Key,pair=>pair.Value.IsChecked);
             var originalStrict=strictTracking.IsChecked;
-            int originalLanguage=language.SelectedIndex;
+            int originalLanguage=language.SelectedIndex,originalTimeDisplay=timeDisplay.SelectedIndex;
             string originalSites=allow.Text;
             bool applying=false;
 
@@ -185,7 +210,7 @@ internal static class SpacePrivacyDialog
             {
                 if (applying || !string.IsNullOrWhiteSpace(exceptionText.Text) ||
                     !catalog.SequenceEqual(routes.Profiles) || originalSites!=allow.Text ||
-                    originalLanguage!=language.SelectedIndex || originalStrict!=strictTracking.IsChecked ||
+                    originalLanguage!=language.SelectedIndex || originalTimeDisplay!=timeDisplay.SelectedIndex || originalStrict!=strictTracking.IsChecked ||
                     toggles.Any(pair=>originalToggles[pair.Key]!=pair.Value.IsChecked)) return null;
                 try
                 {

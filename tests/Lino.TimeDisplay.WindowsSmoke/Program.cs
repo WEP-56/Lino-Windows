@@ -7,7 +7,7 @@ using Microsoft.Win32;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.Wpf;
 
-internal static class Program
+internal static partial class Program
 {
     private const string Tokyo = "Asia/Tokyo", NewYork = "America/New_York";
     private const string SetTimezone = "Emulation.setTimezoneOverride";
@@ -41,6 +41,8 @@ internal static class Program
             try
             {
                 await RunAsync(panel, deadline.Token);
+                panel.Children.Clear();
+                await CheckOrdinarySpacesAsync(panel, deadline.Token);
                 Console.WriteLine("PASS: native first-script A/B, winter/summer, fresh controller, selection validation and default.");
                 result = 0;
             }

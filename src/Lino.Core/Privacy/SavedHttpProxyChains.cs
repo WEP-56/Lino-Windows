@@ -28,14 +28,20 @@ public static class SavedHttpProxyChains
                 UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator) ||
             chains.Count(c=>c is not null && c.Id==chain.Id)!=1 || !chains.Contains(chain) ||
             chains.Count(c=>c is not null && string.Equals(c.Name,name,StringComparison.OrdinalIgnoreCase))!=1 ||
-            chains.Count(c=>c is not null && c.First==chain.First && c.Second==chain.Second)!=1 ||
-            chain.First is null || chain.Second is null || chain.First.Id==chain.Second.Id ||
-            chain.First.Endpoint==chain.Second.Endpoint) return false;
-        var a=Find(chain.First,catalog);
-        var b=Find(chain.Second,catalog);
+            chains.Count(c=>c is not null && c.First==chain.First && c.Second==chain.Second)!=1) return false;
+        return TryResolveFrozenHops(chain.First,chain.Second,catalog,out first,out second);
+    }
+
+    internal static bool TryResolveFrozenHops(SavedHttpProxyHop? entry,SavedHttpProxyHop? exit,
+        IReadOnlyList<SavedProxyProfile> catalog,out SavedProxyProfile first,out SavedProxyProfile second)
+    {
+        first=second=null!;
+        if(entry is null || exit is null || entry.Id==exit.Id || entry.Endpoint==exit.Endpoint) return false;
+        var a=Find(entry,catalog);
+        var b=Find(exit,catalog);
         if(a is null || b is null) return false;
-        var firstAuthority=Authority(chain.First.Endpoint);
-        var secondAuthority=Authority(chain.Second.Endpoint);
+        var firstAuthority=Authority(entry.Endpoint);
+        var secondAuthority=Authority(exit.Endpoint);
         if(firstAuthority is null || secondAuthority is null || firstAuthority==secondAuthority) return false;
         first=a; second=b; return true;
     }

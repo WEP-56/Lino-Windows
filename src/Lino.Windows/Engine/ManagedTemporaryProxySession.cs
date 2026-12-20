@@ -55,15 +55,15 @@ internal sealed class ManagedTemporaryProxySession : IAsyncDisposable
         Action? assertNoUpstreamFixture=null,Action<int,Func<int?>,CancellationToken>? observeDeniedFixture=null,
         Func<Socket,CancellationToken,Task>? assertBackendRejectsPlainFixture=null,
         ManagedUpstreamCredentials? credentials=null,SavedProxyProfile? secondHop=null) =>
-        StartOwnedAsync(anchor,()=>(ManagedWebViewProfileTarget.Temporary(freshFolder),selected),archivePath,caller,
-            assertNoUpstreamFixture,observeDeniedFixture,assertBackendRejectsPlainFixture,credentials,secondHop);
+        StartOwnedAsync(anchor,()=>(ManagedWebViewProfileTarget.Temporary(freshFolder),new ManagedStartupRoute(selected,secondHop)),
+            archivePath,caller,assertNoUpstreamFixture,observeDeniedFixture,assertBackendRejectsPlainFixture,credentials);
 
-    // Staged engine entry only: caller cannot pick profile paths, upstream
-    // routes, credentials, a second hop or a fixture hook for a durable Space.
+    // A caller can allow V3, but cannot inject hops, credentials, a path for
+    // the profile, or a fixture hook. All product callers still allow only V2.
     internal static Task<ManagedTemporaryProxySession> StartReservedPersistentAsync(WebView2 anchor,Guid spaceId,
-        string archivePath,CancellationToken caller) =>
-        StartOwnedAsync(anchor,()=>ManagedWebViewProfileTarget.ReservePersistent(spaceId),
-            archivePath,caller,null,null,null,null,null);
+        string archivePath,CancellationToken caller,bool allowChain=false) =>
+        StartOwnedAsync(anchor,()=>ManagedWebViewProfileTarget.ReservePersistentPlan(spaceId,allowChain),
+            archivePath,caller,null,null,null,null);
 
     internal static Task<ManagedTemporaryProxySession> StartPersistentFixtureAsync(WebView2 anchor,ManagedWebViewProfileTarget target,
         string archivePath,SavedProxyProfile selected,CancellationToken caller,Action assertNoUpstreamFixture) =>
@@ -71,14 +71,14 @@ internal sealed class ManagedTemporaryProxySession : IAsyncDisposable
             var endpoint=new Uri(ProxyEndpoint.Normalize(selected.Endpoint));
             if (!target.IsPersistentFixture || endpoint.Scheme!=Uri.UriSchemeHttp || endpoint.Host!="127.0.0.1")
                 throw new InvalidOperationException("The normal managed fixture is limited to its synthetic profile and IPv4 loopback HTTP upstream.");
-            return (target,selected);
-        },archivePath,caller,assertNoUpstreamFixture,null,null,null,null);
+            return (target,new ManagedStartupRoute(selected));
+        },archivePath,caller,assertNoUpstreamFixture,null,null,null);
 
     private static async Task<ManagedTemporaryProxySession> StartOwnedAsync(WebView2 anchor,
-        Func<(ManagedWebViewProfileTarget Target,SavedProxyProfile Route)> launchSpec,string archivePath,CancellationToken caller,
+        Func<(ManagedWebViewProfileTarget Target,ManagedStartupRoute Route)> launchSpec,string archivePath,CancellationToken caller,
         Action? assertNoUpstreamFixture,Action<int,Func<int?>,CancellationToken>? observeDeniedFixture,
         Func<Socket,CancellationToken,Task>? assertBackendRejectsPlainFixture,
-        ManagedUpstreamCredentials? credentials,SavedProxyProfile? secondHop)
+        ManagedUpstreamCredentials? credentials)
     {
         anchor.Dispatcher.VerifyAccess();
         PinnedSingBoxChild? child=null;
@@ -93,7 +93,8 @@ internal sealed class ManagedTemporaryProxySession : IAsyncDisposable
             var launch=launchSpec();
             target=launch.Target;
             target.RequireStartPath();
-            var selected=launch.Route;
+            var selected=launch.Route.First;
+            var secondHop=launch.Route.Second;
             var profile=SavedProxyProfiles.Create(selected.Name,selected.Endpoint,[],selected.Id);
             if(secondHop is not null)
             {

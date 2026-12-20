@@ -1,0 +1,156 @@
+using System.IO;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using System.Text.Json;
+using System.Windows.Controls;
+using Lino.Core;
+using Lino.Core.Privacy;
+using Lino.Windows.Engine;
+using Microsoft.Web.WebView2.Wpf;
+
+internal static partial class Program
+{
+    private static async Task CheckOrdinarySpacesAsync(Grid host, CancellationToken token)
+    {
+        Console.WriteLine("Phase: verify persisted ordinary Space settings through production TabSurface.");
+        var root = Directory.CreateTempSubdirectory("Lino-OrdinaryTimeDisplay-");
+        var db = Path.Combine(root.FullName, "Synthetic.sqlite");
+        var a = new SpaceState { Name = "Synthetic Tokyo", Preferences = new() { [BrowserTimeDisplay.Preference] = Tokyo } };
+        var b = new SpaceState { Name = "Synthetic New York", Preferences = new() { [BrowserTimeDisplay.Preference] = NewYork } };
+        var normal = new SpaceState { Name = "Synthetic default" };
+        var invalid = new SpaceState { Name = "Synthetic invalid", Preferences = new() { [BrowserTimeDisplay.Preference] = InvalidZone } };
+        using (var write = new BrowserStore(db))
+        {
+            var seed = write.LoadSession();
+            seed.Spaces = [a, b, normal, invalid];
+            seed.SelectedSpaceId = a.Id;
+            write.SaveSession(seed);
+        }
+        using var read = new BrowserStore(db);
+        var prefs = read.LoadSession().Spaces.ToDictionary(s => s.Id.ToString(), s => s.Preferences);
+        Require(prefs[a.Id.ToString()][BrowserTimeDisplay.Preference] == Tokyo &&
+            prefs[b.Id.ToString()][BrowserTimeDisplay.Preference] == NewYork &&
+            !prefs[normal.Id.ToString()].ContainsKey(BrowserTimeDisplay.Preference), "Time-display preferences did not reopen independently.");
+
+        using var origin = new TcpListener(IPAddress.Loopback, 0);
+        origin.Server.ExclusiveAddressUse = true;
+        origin.Start();
+        int port = ((IPEndPoint)origin.LocalEndpoint).Port;
+        string blocked = "/blocked-" + Guid.NewGuid().ToString("N");
+        int blockedHits = 0;
+        using var serverStop = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var serving = ServeAsync(serverStop.Token);
+        using var surface = new TabSurface
+        {
+            ProfileRoot = Path.Combine(root.FullName, "Profiles"),
+            TimeDisplayZoneForSpace = id => prefs[id].GetValueOrDefault(BrowserTimeDisplay.Preference)
+        };
+        host.Children.Add(surface);
+        string? invalidError = null;
+        var invalidTab = Guid.NewGuid().ToString();
+        surface.PageChanged += state => { if (state.TabId == invalidTab) invalidError = state.Error; };
+        try
+        {
+            var baseline = await OpenAsync(normal);
+            var tokyo = await OpenAsync(a);
+            Require(tokyo == new Sample(Tokyo, -540, -540), "Production Tokyo Space first-script values differed.");
+            Require(await OpenAsync(b) == new Sample(NewYork, 300, 240), "Production New York Space first-script values differed.");
+            Require(await surface.ShowAsync(invalid.Id.ToString(), invalidTab, Url(blocked)).WaitAsync(token) &&
+                invalidError?.Contains("selected website time zone", StringComparison.Ordinal) == true,
+                "Production did not report invalid startup time display before navigation.");
+            surface.CloseTab(invalidTab);
+            Require(await OpenAsync(a) == tokyo, "Production Tokyo Space changed after visiting the other synthetic Spaces.");
+            Require(await OpenAsync(normal) == baseline, "Production default Space inherited a custom display value.");
+            Require(Volatile.Read(ref blockedHits) == 0, "Invalid production time zone opened its pending URL.");
+            Console.WriteLine("PASS ordinary Spaces: settings persisted, exact first script in A/B and reopen, default unaffected, invalid navigation blocked.");
+        }
+        finally
+        {
+            host.Children.Remove(surface);
+            serverStop.Cancel();
+            try { await serving; }
+            catch (OperationCanceledException) when (serverStop.IsCancellationRequested) { }
+        }
+
+        string Url(string path) => $"http://127.0.0.1:{port}{path}";
+
+        async Task<Sample> OpenAsync(SpaceState space)
+        {
+            string nonce = "/sample-" + Guid.NewGuid().ToString("N");
+            string tab = Guid.NewGuid().ToString(), url = Url(nonce);
+            Require(await surface.ShowAsync(space.Id.ToString(), tab, url).WaitAsync(token), "Ordinary renderer admission failed.");
+            var view = ((Panel)surface.Content).Children.OfType<WebView2>().Single();
+            var core = view.CoreWebView2 ?? throw new FixtureFailure("Ordinary synthetic controller was not created.");
+            using var perPage = CancellationTokenSource.CreateLinkedTokenSource(token);
+            perPage.CancelAfter(TimeSpan.FromSeconds(10));
+            try
+            {
+                while (true)
+                {
+                    if (core.Source == url)
+                    {
+                        using var data = JsonDocument.Parse(await core.ExecuteScriptAsync("globalThis.linoTimeDisplay")
+                            .WaitAsync(perPage.Token));
+                        var value = data.RootElement;
+                        if (value.ValueKind == JsonValueKind.Object && value.GetProperty("nonce").GetString() == nonce)
+                            return new(value.GetProperty("zone").GetString()!,
+                                value.GetProperty("winter").GetInt32(), value.GetProperty("summer").GetInt32());
+                    }
+                    await Task.Delay(50, perPage.Token);
+                }
+            }
+            finally { surface.CloseTab(tab); }
+        }
+
+        async Task ServeAsync(CancellationToken stop)
+        {
+            while (true)
+            {
+                using var client = await origin.AcceptTcpClientAsync(stop).ConfigureAwait(false);
+                using var bounded = CancellationTokenSource.CreateLinkedTokenSource(stop);
+                bounded.CancelAfter(TimeSpan.FromSeconds(3));
+                using var stream = client.GetStream();
+                try
+                {
+                    string? path = await ReadPathAsync(stream,bounded.Token).ConfigureAwait(false);
+                    if (path == blocked) Interlocked.Increment(ref blockedHits);
+                    bool sample = path is { Length: 40 } && path.StartsWith("/sample-", StringComparison.Ordinal) &&
+                        Guid.TryParseExact(path[8..], "N", out _);
+                    string body = sample ? $$"""
+                        <!doctype html><script>
+                        globalThis.linoTimeDisplay = Object.freeze({
+                          nonce:"{{path}}", zone:Intl.DateTimeFormat().resolvedOptions().timeZone,
+                          winter:new Date("2025-01-15T12:00:00Z").getTimezoneOffset(),
+                          summer:new Date("2025-07-15T12:00:00Z").getTimezoneOffset()
+                        });
+                        </script><p>Synthetic time display</p>
+                        """ : "";
+                    string header = "HTTP/1.1 " + (sample ? "200 OK" : "404 Not Found") +
+                        "\r\nContent-Type: text/html; charset=utf-8\r\nContent-Security-Policy: default-src 'none'; script-src 'unsafe-inline'" +
+                        $"\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: {Encoding.UTF8.GetByteCount(body)}\r\n\r\n";
+                    await stream.WriteAsync(Encoding.UTF8.GetBytes(header + body), bounded.Token).ConfigureAwait(false);
+                }
+                catch (IOException) { /* Browser may close speculative connections early. */ }
+                catch (OperationCanceledException) when (!stop.IsCancellationRequested) { /* Bounded speculative connection. */ }
+            }
+        }
+    }
+
+    private static async Task<string?> ReadPathAsync(Stream stream, CancellationToken token)
+    {
+        var header = new byte[8192];
+        int received = 0;
+        while (received < header.Length)
+        {
+            int bytes = await stream.ReadAsync(header.AsMemory(received), token).ConfigureAwait(false);
+            if (bytes == 0) return null;
+            received += bytes;
+            string text = Encoding.ASCII.GetString(header, 0, received);
+            if (!text.Contains("\r\n\r\n", StringComparison.Ordinal)) continue;
+            var request = text[..text.IndexOf("\r\n", StringComparison.Ordinal)].Split(' ');
+            return request is ["GET", var path, "HTTP/1.1"] ? path : null;
+        }
+        return null;
+    }
+}

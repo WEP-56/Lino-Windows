@@ -72,6 +72,7 @@ public sealed partial class TabSurface : ContentControl, IDisposable
     internal Action<string,Task>? NativeSpaceWorkStarted { get; set; }
     internal Func<string,bool>? IsSpaceRendererBlocked { get; set; }
     public Func<string,string?>? LanguageForSpace { get; set; }
+    public Func<string,string?>? TimeDisplayZoneForSpace { get; set; }
     public Func<string,string,string,bool>? BlockRequest { get; set; }
     public Func<string,string,string,ResourceKind,bool>? TypedBlockRequest { get; set; }
     public Func<string,CoreWebView2TrackingPreventionLevel?>? TrackingLevel { get; set; }
@@ -228,6 +229,13 @@ public sealed partial class TabSurface : ContentControl, IDisposable
                 if (managedOnly) StopManagedAdmission();
                 else page.View.Dispose();
                 throw new InvalidOperationException("WebView2 opened an unexpected profile mode. Lino cannot start an isolated tab.");
+            }
+            if (!managedOnly && !page.PrivateMode && TimeDisplayZoneForSpace?.Invoke(page.SpaceId) is { } zone)
+            {
+                var apply = WebsiteTimeDisplay.ApplyAsync(core, zone, page.Lifetime.Token);
+                TrackNativeWork(page.SpaceId, apply);
+                await apply;
+                if (page.Closed || IsSpaceRendererBlocked?.Invoke(page.SpaceId)==true) return;
             }
             if (DefaultDownloadDirectory != null) core.Profile.DefaultDownloadFolderPath = DefaultDownloadDirectory;
             core.Settings.AreHostObjectsAllowed = false;

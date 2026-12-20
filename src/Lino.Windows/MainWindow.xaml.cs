@@ -76,6 +76,7 @@ public partial class MainWindow : Window
                 first.Preferences=new Dictionary<string,string>(privateSpacePreferences);
                 first.Preferences.Remove(ManagedSpaceIntent.Preference);
                 first.Preferences.Remove(FixedProxyExceptions.Preference);
+                first.Preferences.Remove(BrowserTimeDisplay.Preference);
             }
         }
         Mark.Data = Geometry.Parse(LinoMark.Data);
@@ -114,6 +115,10 @@ public partial class MainWindow : Window
         }
         Surface.LanguageForSpace = raw => Guid.TryParse(raw,out var id) && session.Spaces.FirstOrDefault(s=>s.Id==id) is { } space
             ? BrowserLanguage.Resolve(space.Preferences) : null;
+        Surface.TimeDisplayZoneForSpace = raw => !privateMode && Guid.TryParse(raw,out var id) &&
+            session.Spaces.FirstOrDefault(s=>s.Id==id) is { } space &&
+            space.Preferences.TryGetValue(BrowserTimeDisplay.Preference,out var zone)
+                ? zone ?? throw new FormatException("Invalid page time-zone setting.") : null;
         Surface.TrackingLevel = raw => Guid.TryParse(raw,out var id) && session.Spaces.FirstOrDefault(s=>s.Id==id) is { } target
             ? (BrowserPrivacy.PrefersStrictTracking(target.Preferences) ? CoreWebView2TrackingPreventionLevel.Strict
                 : CoreWebView2TrackingPreventionLevel.Balanced)
