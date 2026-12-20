@@ -242,6 +242,79 @@ try {
             }),"legacy, unknown, empty and malformed marker values continue to block ordinary access without allowing managed startup");
     }
 
+    using (var recovery=new BrowserStore(intentPath)) {
+        var expected=recovery.LoadSession();
+        var settings=recovery.LoadSettings();
+        var known=expected.Spaces.Single(space=>space.Id==intentId);
+        var unknown=expected.Spaces.Single(space=>space.Id==unknownId);
+        string knownMarker=known.Preferences[ManagedSpaceIntent.Preference];
+
+        bool Failure(Action action)
+        {
+            try { action();return false; }
+            catch(Exception ex) when(ex is ArgumentException or InvalidOperationException or FormatException) { return true; }
+        }
+        bool Conflict(Action action)
+        {
+            try { action();return false; }
+            catch(BrowserStateConflictException) { return true; }
+        }
+        Check(Failure(()=>recovery.DisableManagedSpaceOnRestart(expected,settings,unknownId,knownMarker,otherRoute)) &&
+            Failure(()=>recovery.DisableManagedSpaceOnRestart(expected,settings,unrelatedId,null,otherRoute)) &&
+            Failure(()=>recovery.DisableManagedSpaceOnRestart(expected,settings,intentId,knownMarker,otherRoute with { Endpoint="System" })),
+            "disable rejects a mismatched capture, missing marker, and implicit System");
+        unknown.Preferences[ManagedSpaceIntent.Preference]="fabricated-capture";
+        Check(Failure(()=>recovery.DisableManagedSpaceOnRestart(expected,settings,unknownId,"fabricated-capture",otherRoute)) &&
+            recovery.LoadSession().Spaces.Single(space=>space.Id==unknownId).Preferences[ManagedSpaceIntent.Preference]=="future-intent",
+            "disable also checks exact raw marker on disk, not only a caller's live snapshot");
+        unknown.Preferences[ManagedSpaceIntent.Preference]="future-intent";
+
+        var newSettings=recovery.LoadSettings();newSettings.ShowSidebar=!newSettings.ShowSidebar;
+        recovery.SaveSettings(newSettings);
+        Check(Conflict(()=>recovery.DisableManagedSpaceOnRestart(expected,settings,intentId,knownMarker,otherRoute)),
+            "disable requires the captured settings revision even if its chosen route still exists");
+        var newSession=recovery.LoadSession();recovery.SaveSession(newSession);
+        Check(Conflict(()=>recovery.DisableManagedSpaceOnRestart(expected,newSettings,intentId,knownMarker,otherRoute)),
+            "disable requires the captured session revision");
+        var ambiguous=recovery.LoadSettings();
+        ambiguous.SavedProxies.Add(otherRoute);
+        recovery.SaveSettings(ambiguous);
+        Check(Failure(()=>recovery.DisableManagedSpaceOnRestart(newSession,ambiguous,intentId,knownMarker,otherRoute)),
+            "disable refuses an ambiguous chosen saved fixed route");
+        ambiguous.SavedProxies.RemoveAt(ambiguous.SavedProxies.Count-1);
+        recovery.SaveSettings(ambiguous);
+
+        var knownLive=newSession.Spaces.Single(space=>space.Id==intentId);
+        recovery.DisableManagedSpaceOnRestart(newSession,ambiguous,intentId,knownMarker,otherRoute);
+        Check(knownLive.Preferences[ManagedSpaceIntent.Preference]==knownMarker &&
+            knownLive.Preferences[SavedProxyProfiles.Preference]==route.Id.ToString("D") &&
+            Conflict(()=>recovery.SaveSession(newSession)),
+            "disabling a known reservation does not publish a direct route into the current session");
+        var unknownLive=recovery.LoadSession();
+        var capturedUnknown=unknownLive.Spaces.Single(space=>space.Id==unknownId);
+        var explicitOrdinary=ambiguous.SavedProxies.Single(record=>record.Id==route.Id);
+        recovery.DisableManagedSpaceOnRestart(unknownLive,ambiguous,unknownId,capturedUnknown.Preferences[ManagedSpaceIntent.Preference],explicitOrdinary);
+        Check(capturedUnknown.Preferences[ManagedSpaceIntent.Preference]=="future-intent" &&
+            Conflict(()=>recovery.SaveSession(unknownLive)),
+            "explicit exact clearance of an unknown marker also waits for restart");
+    }
+    using (var recovered=new BrowserStore(intentPath)) {
+        var session=recovered.LoadSession();
+        var settings=recovered.LoadSettings();
+        var known=session.Spaces.Single(space=>space.Id==intentId);
+        var unknown=session.Spaces.Single(space=>space.Id==unknownId);
+        var unrelated=session.Spaces.Single(space=>space.Id==unrelatedId);
+        Check(!ManagedSpaceIntent.ReservesOrdinaryRenderer(known.Preferences) &&
+            !ManagedSpaceIntent.ReservesOrdinaryRenderer(unknown.Preferences) &&
+            SavedProxyProfiles.Resolve(known.Preferences,settings.SavedProxies)==otherRoute.Endpoint &&
+            SavedProxyProfiles.Resolve(unknown.Preferences,settings.SavedProxies)=="http://127.0.0.1:19829" &&
+            known.Tabs.Single().Id==tabId && known.Preferences[BrowserPrivacy.Ads]=="false" &&
+            recovered.GetHistory(intentId).Count==1 &&
+            unrelated.Preferences.Single().Value==otherRoute.Id.ToString() &&
+            session.SelectedSpaceId==intentId,
+            "restart releases only the captured reservations onto their explicitly chosen fixed routes while retaining tabs and history");
+    }
+
     using (var reopened = new BrowserStore(path)) {
         var session=reopened.LoadSession();
         var source=session.Spaces.Single(s=>s.Id==originalId);

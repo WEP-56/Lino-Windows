@@ -191,10 +191,27 @@ public sealed class BrowserStore : IDisposable
     /// next launch. Deliberately does not publish to the live session or advance
     /// its revision; a stale live writer must not erase the reservation.</summary>
     public void ReserveManagedSpaceOnRestart(BrowserSession expectedSession,BrowserSettings expectedSettings,
-        Guid spaceId,SavedProxyProfile expectedRoute)
+        Guid spaceId,SavedProxyProfile expectedRoute) =>
+        SaveManagedIntentOnRestart(expectedSession,expectedSettings,spaceId,expectedRoute,disable:false,capturedIntent:null);
+
+    /// <summary>Release the exact captured reservation on disk for the next
+    /// launch and explicitly bind an existing fixed saved route. Never falls
+    /// back to System or publishes changes to the running session.</summary>
+    public void DisableManagedSpaceOnRestart(BrowserSession expectedSession,BrowserSettings expectedSettings,
+        Guid spaceId,string? capturedIntent,SavedProxyProfile ordinaryRoute) =>
+        SaveManagedIntentOnRestart(expectedSession,expectedSettings,spaceId,ordinaryRoute,disable:true,capturedIntent:capturedIntent);
+
+    private void SaveManagedIntentOnRestart(BrowserSession expectedSession,BrowserSettings expectedSettings,
+        Guid spaceId,SavedProxyProfile expectedRoute,bool disable,string? capturedIntent)
     {
         if (spaceId==Guid.Empty) throw new ArgumentException("An existing Space is required.",nameof(spaceId));
-        string marker=ManagedSpaceIntent.EncodeBinding(expectedRoute);
+        string? marker=null;
+        if (disable)
+        {
+            if (expectedRoute.Id==Guid.Empty) throw new ArgumentException("An explicit saved fixed route is required.",nameof(expectedRoute));
+            _=ProxyEndpoint.Normalize(expectedRoute.Endpoint);
+        }
+        else marker=ManagedSpaceIntent.EncodeBinding(expectedRoute);
 
         var expectedSpace=expectedSession.Spaces.SingleOrDefault(space=>space.Id==spaceId)
             ?? throw new InvalidOperationException("The selected persistent Space no longer exists.");
@@ -213,7 +230,13 @@ public sealed class BrowserStore : IDisposable
                 ? Decode<BrowserSettings>(saved) : throw new BrowserStateConflictException();
             RequireCandidate(current,settings.SavedProxies);
 
-            current.Preferences.Add(ManagedSpaceIntent.Preference,marker);
+            if (disable)
+            {
+                current.Preferences[SavedProxyProfiles.Preference]=expectedRoute.Id.ToString("D");
+                current.Preferences.Remove(ProxyEndpoint.Preference);
+                current.Preferences.Remove(ManagedSpaceIntent.Preference);
+            }
+            else current.Preferences.Add(ManagedSpaceIntent.Preference,marker!);
             NextRevision(SessionRevision,expectedSession.Revision,tx);
             Exec("UPDATE spaces SET value=$value WHERE key=$id",tx,
                 ("$value",JsonSerializer.Serialize(current)),("$id",Key(spaceId)));
@@ -223,8 +246,15 @@ public sealed class BrowserStore : IDisposable
         void RequireCandidate(SpaceState space,IReadOnlyList<SavedProxyProfile> catalog)
         {
             var matches=catalog.Where(profile=>profile.Id==expectedRoute.Id).ToArray();
-            if (string.IsNullOrWhiteSpace(space.Name) || ManagedSpaceIntent.ReservesOrdinaryRenderer(space.Preferences) ||
-                matches.Length!=1 || matches[0]!=expectedRoute ||
+            if (string.IsNullOrWhiteSpace(space.Name) || matches.Length!=1 || matches[0]!=expectedRoute)
+                throw new InvalidOperationException("The named Space and exact saved fixed route are required.");
+            if (disable)
+            {
+                if (!space.Preferences.TryGetValue(ManagedSpaceIntent.Preference,out var actualIntent) ||
+                    !string.Equals(actualIntent,capturedIntent,StringComparison.Ordinal))
+                    throw new InvalidOperationException("The exact captured managed reservation is required.");
+            }
+            else if (ManagedSpaceIntent.ReservesOrdinaryRenderer(space.Preferences) ||
                 space.Preferences.ContainsKey(ProxyEndpoint.Preference) ||
                 !space.Preferences.TryGetValue(SavedProxyProfiles.Preference,out var binding) ||
                 !Guid.TryParse(binding,out var routeId) || routeId!=expectedRoute.Id)
