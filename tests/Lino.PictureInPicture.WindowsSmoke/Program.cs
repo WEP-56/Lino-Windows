@@ -64,36 +64,39 @@ internal static class Program
         core.NavigationStarting += (_, e) => { if (e.Uri != Page) e.Cancel = true; };
         core.NewWindowRequested += (_, e) => e.Handled = true;
         var loaded = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var focused = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var clean = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var clicked = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         core.NavigationCompleted += (_, e) => loaded.TrySetResult(e.IsSuccess);
+        core.WebMessageReceived += (_, e) =>
+        {
+            if (e.Source != Page || core.Source != Page) return;
+            switch (e.TryGetWebMessageAsString())
+            {
+                case "focused": focused.TrySetResult(true); break;
+                case "clean": clean.TrySetResult(true); break;
+                case "clicked": clicked.TrySetResult(true); break;
+            }
+        };
         core.Navigate(Page);
         if (!await loaded.Task.WaitAsync(TimeSpan.FromSeconds(15))) throw new InvalidOperationException("Synthetic video page did not load.");
-        await Until(core, "clip.readyState >= 2 && clip.videoWidth > 0");
-        if (!await Eval(core, "document.pictureInPictureEnabled && typeof clip.requestPictureInPicture === 'function'"))
-            throw new FixtureUnsupported("Evergreen WebView2 does not expose video PiP in this environment");
-
         var hwnd = new WindowInteropHelper(owner).Handle;
         owner.Activate();
         view.Focus();
-        // Focus the exact test element without calling click() or creating activation.
-        if (core.Source != Page) throw new FixtureUnsupported("the owned test document is not active");
-        await core.ExecuteScriptAsync("probe.focus()");
-        const string focused = "document.hasFocus() && document.activeElement === probe";
-        if (!await WaitFor(core, focused) || !OwnedDesktop.IsForeground(hwnd))
+        // Observe the known page's own timer, not ExecuteScriptAsync: the host
+        // must not introduce fresh activation (including while waiting for input).
+        if (!await Observe(focused.Task, 6) || !OwnedDesktop.IsForeground(hwnd))
             throw new FixtureUnsupported("could not focus the button in the exact owned foreground window");
         Console.WriteLine("PiP phase: owned test button focused");
-
-        // WebView2 may report transient activation around host focus. Observe its
-        // natural expiry; do not consume, reset, or manufacture activation.
-        if (!await WaitFor(core, "!navigator.userActivation.isActive && fixture.clicks === 0", attempts: 100))
+        if (!await Observe(clean.Task, 11))
             throw new FixtureUnsupported("fixture activation did not naturally expire before input");
-        if (!await Eval(core, focused + " && !navigator.userActivation.isActive && fixture.clicks === 0") ||
-            !OwnedDesktop.IsForeground(hwnd) || core.Source != Page)
-            throw new FixtureUnsupported("owned focus or document changed while waiting for activation expiry");
-        Console.WriteLine("PiP phase: confirmed clean pre-input activation state");
+        if (!OwnedDesktop.IsForeground(hwnd) || core.Source != Page)
+            throw new FixtureUnsupported("owned foreground or document changed before input");
+        Console.WriteLine("PiP phase: page confirmed clean pre-input activation state");
 
         OwnedDesktop.Tap(hwnd, 0x0D); // Return on the owned, already focused page button.
         Console.WriteLine("PiP phase: Return sent to the exact owned foreground window");
-        if (!await WaitFor(core, "fixture.done !== ''"))
+        if (!await Observe(clicked.Task, 6))
             throw new FixtureUnsupported("owned native input did not reach the test button");
         if (await Eval(core, "fixture.done === 'no-activation'"))
             throw new FixtureUnsupported("owned native input did not create trusted document activation");
@@ -113,9 +116,15 @@ internal static class Program
     private static async Task<bool> Eval(CoreWebView2 core, string expression) =>
         JsonSerializer.Deserialize<bool>(await core.ExecuteScriptAsync(expression));
 
-    private static async Task<bool> WaitFor(CoreWebView2 core, string expression, int attempts = 50)
+    private static async Task<bool> Observe(Task<bool> signal, int seconds)
     {
-        for (int attempt = 0; attempt < attempts; attempt++)
+        try { return await signal.WaitAsync(TimeSpan.FromSeconds(seconds)); }
+        catch (TimeoutException) { return false; }
+    }
+
+    private static async Task<bool> WaitFor(CoreWebView2 core, string expression)
+    {
+        for (int attempt = 0; attempt < 50; attempt++)
         {
             if (await Eval(core, expression)) return true;
             await Task.Delay(100);

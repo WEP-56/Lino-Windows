@@ -197,6 +197,7 @@ static partial class Program
         await VerifyLaunchers(window,source);
         await MenuChromeFixture.Verify(window);
         ToolWindowSmokeFixture.Run(window);
+        await ProxySubscriptionImportFixture.RunAsync(window);
         await MediaPinSmokeFixture.Run();
         var normal = new Rect(window.Left, window.Top, window.Width, window.Height);
         double scale = VisualTreeHelper.GetDpi(window).DpiScaleX;

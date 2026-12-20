@@ -11,15 +11,28 @@ clip.addEventListener('enterpictureinpicture', e => {
   if (e.isTrusted && e.pictureInPictureWindow.width > 0 && e.pictureInPictureWindow.height > 0) state.entered++;
 });
 clip.addEventListener('leavepictureinpicture', e => { if (e.isTrusted) state.left++; });
+const post = stage => window.chrome.webview.postMessage(stage);
+let reportedFocus = false;
+const focusProbe = setInterval(() => {
+  if (!document.hasFocus() || state.clicks !== 0) return;
+  if (document.activeElement !== probe) probe.focus();
+  if (document.activeElement !== probe || clip.readyState < 2 || clip.videoWidth <= 0) return;
+  if (!reportedFocus) { post('focused'); reportedFocus = true; }
+  if (!navigator.userActivation.isActive) {
+    clearInterval(focusProbe);
+    post('clean');
+  }
+}, 100);
 probe.addEventListener('click', async event => {
   state.clicks++;
   state.trusted = event.isTrusted;
   state.active = navigator.userActivation.isActive;
-  if (!state.trusted || !state.active) { state.done = 'no-activation'; return; }
+  if (!state.trusted || !state.active) { state.done = 'no-activation'; post('clicked'); return; }
   if (!document.pictureInPictureEnabled || typeof clip.requestPictureInPicture !== 'function') {
-    state.done = 'unsupported'; return;
+    state.done = 'unsupported'; post('clicked'); return;
   }
   try { await clip.requestPictureInPicture(); state.done = 'requested'; }
   catch (err) { state.error = err.name; state.done = 'rejected'; }
+  finally { post('clicked'); }
 }, { once: true });
 </script>

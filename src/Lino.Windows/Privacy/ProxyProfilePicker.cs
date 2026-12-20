@@ -43,7 +43,9 @@ internal sealed class ProxyProfilePicker
         routeSummary=ToolWindow.Label("",12,muted:true);panel.Children.Add(routeSummary);
         var row = new WrapPanel { Margin = new Thickness(0,4,0,0) };
         var add = ToolWindow.Button(L("Add saved proxy…","添加代理配置…"),()=>Edit(null)); row.Children.Add(add);
-        row.Children.Add(ToolWindow.Button(L("Paste endpoints…","粘贴导入代理…"),Import));
+        var import=ToolWindow.Button(L("Paste endpoints…","粘贴导入代理…"),Import);
+        AutomationProperties.SetAutomationId(import,"ProxyCatalogImport");
+        row.Children.Add(import);
         edit = ToolWindow.Button(L("Edit saved proxy…","编辑代理配置…"),()=> { if (Selected is { } current) Edit(current); }); row.Children.Add(edit);
         remove = ToolWindow.Button(L("Remove saved proxy","移除代理配置"),Remove); row.Children.Add(remove);
         testReachability=ToolWindow.Button(L("Check TCP reachability","测试 TCP 连通性"),async()=>await CheckReachabilityAsync());
@@ -172,6 +174,8 @@ internal sealed class ProxyProfilePicker
             dialog.DialogResult=true;
         });
         save.IsDefault=true;ToolWindow.Accent(save);
+        AutomationProperties.SetAutomationId(save,"ProxyCatalogSave");
+        AutomationProperties.SetAutomationId(cancel,"ProxyCatalogCancel");
         DockPanel.SetDock(save,Dock.Right);buttons.Children.Add(save);body.Children.Add(buttons);
         if (dialog.ShowDialog()==true && quit)
             owner.Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Send,new Action(()=>Application.Current.Shutdown()));
@@ -406,9 +410,25 @@ internal sealed class ProxyProfilePicker
         body.Children.Add(ToolWindow.Label(title,24,true));
         var hint=ToolWindow.Label(L("Paste endpoints or open a UTF-8 list. Use one HTTP, HTTPS or SOCKS5 endpoint per line with optional #name. No credentials or subscription URLs.",
             "粘贴地址或打开 UTF-8 列表。每行一个 HTTP、HTTPS 或 SOCKS5 地址，可附 #名称。不填写账号密码或订阅链接。"),12,muted:true);
+        hint.TextWrapping=TextWrapping.Wrap;
         hint.Margin=new Thickness(0,4,0,10); body.Children.Add(hint);
+        var subscription=new CheckBox
+        {
+            Content=L("Local subscription content (text or Base64)","本地订阅内容（文本或 Base64）"),
+            Margin=new Thickness(0,0,0,6)
+        };
+        AutomationProperties.SetAutomationId(subscription,"ProxySubscriptionContent");
+        body.Children.Add(subscription);
+        var subscriptionHint=ToolWindow.Label(
+            L("Reads only local content: HTTP(S) or SOCKS5 addresses with explicit ports and no credentials. Unsupported entries are skipped. Lino does not fetch, refresh or activate anything.",
+              "只读取本地内容，识别带端口、不含凭据的 HTTP(S) 或 SOCKS5 地址，跳过不支持的记录。Lino 不联网、不刷新、不启用代理。"),
+            12,muted:true);
+        subscriptionHint.TextWrapping=TextWrapping.Wrap;
+        subscriptionHint.Visibility=Visibility.Collapsed;
+        body.Children.Add(subscriptionHint);
         var entry=ToolWindow.Entry(title,"");
         entry.AcceptsReturn=true;entry.Height=120;entry.VerticalScrollBarVisibility=ScrollBarVisibility.Auto;
+        AutomationProperties.SetAutomationId(entry,"ProxyImportInput");
         body.Children.Add(entry);
         var notice=ToolWindow.Label("",12);notice.Margin=new Thickness(0,8,0,4);body.Children.Add(notice);
         var previewText=ToolWindow.Label("",12,muted:true);
@@ -418,8 +438,10 @@ internal sealed class ProxyProfilePicker
         IReadOnlyList<SavedHttpProxyChain> candidatePairs=[];
         var buttons=new DockPanel {LastChildFill=false,Margin=new Thickness(0,12,0,0)};
         var cancel=ToolWindow.Button(L("Cancel","取消"),()=>dialog.DialogResult=false);cancel.IsCancel=true;
+        AutomationProperties.SetAutomationId(cancel,"ProxyImportCancel");
         DockPanel.SetDock(cancel,Dock.Left);buttons.Children.Add(cancel);
         var confirm=ToolWindow.Button(L("Add to draft","加入草稿"),()=>dialog.DialogResult=true);confirm.IsEnabled=false;
+        AutomationProperties.SetAutomationId(confirm,"ProxyImportConfirm");
         ToolWindow.Accent(confirm);
         DockPanel.SetDock(confirm,Dock.Right);buttons.Children.Add(confirm);
         void ClearPreview() {
@@ -437,6 +459,23 @@ internal sealed class ProxyProfilePicker
         entry.TextChanged+=(_,_)=>ClearPreview();
         var preview=ToolWindow.Button(L("Preview","预览"),()=>{
             ClearPreview();
+            if(subscription.IsChecked==true)
+            {
+                try
+                {
+                    var imported=SavedProxySubscriptionContent.Preview(entry.Text,draft);
+                    candidate=imported.Profiles;
+                    notice.Text=L($"New: {candidate.Count}. Duplicates skipped: {imported.Duplicates}. Invalid or unsupported: {imported.Unsupported}.",
+                        $"新增 {candidate.Count} 项，跳过 {imported.Duplicates} 项重复记录和 {imported.Unsupported} 项无效或不支持的记录。");
+                    ShowPreview();
+                }
+                catch(FormatException)
+                {
+                    notice.Text=L("Expected local UTF-8 text or one Base64 bundle, up to 64 KiB and 100 lines.",
+                        "请输入本地 UTF-8 文本或一层 Base64 内容，最多 64 KiB、100 行。");
+                }
+                return;
+            }
             try { candidate=SavedProxyProfiles.ParseImport(entry.Text,draft); }
             catch (ProxyImportLineException ex) {
                 notice.Text=L($"Invalid endpoint on line {ex.Line}. Nothing was imported.",$"第 {ex.Line} 行代理地址无效，未导入任何配置。");
@@ -450,13 +489,16 @@ internal sealed class ProxyProfilePicker
                 L($"New endpoints: {candidate.Count}. Duplicates are skipped.",$"新增 {candidate.Count} 个代理地址，重复项已跳过。");
             ShowPreview();
         });
+        AutomationProperties.SetAutomationId(preview,"ProxyImportPreview");
         var open=ToolWindow.Button(L("Open text file…","打开文本文件…"),()=>{
+            bool subscriptionMode=subscription.IsChecked==true;
             var picker=new Microsoft.Win32.OpenFileDialog { CheckFileExists=true, Multiselect=false,
-                Filter=L("Text files (*.txt)|*.txt","文本文件 (*.txt)|*.txt") };
+                Filter=subscriptionMode?L("Text or Base64 files (*.txt;*.b64)|*.txt;*.b64","文本或 Base64 文件 (*.txt;*.b64)|*.txt;*.b64")
+                    :L("Text files (*.txt)|*.txt","文本文件 (*.txt)|*.txt") };
             if (picker.ShowDialog(dialog)!=true) return;
             try {
                 using var input=OpenLocalImport(picker.FileName);
-                entry.Text=SavedProxyProfiles.ReadImportText(input);
+                entry.Text=subscriptionMode?SavedProxySubscriptionContent.ReadText(input):SavedProxyProfiles.ReadImportText(input);
                 ClearPreview();
                 notice.Text=L("Text loaded. Preview before adding endpoints.","文本已载入，请先预览再添加。");
             }
@@ -517,6 +559,16 @@ internal sealed class ProxyProfilePicker
                     "无法读取本地 Lino 代理目录（v1/v2），未导入任何记录。");
             }
         });
+        void ShowMode()
+        {
+            ClearPreview();
+            bool enabled=subscription.IsChecked==true;
+            subscriptionHint.Visibility=enabled?Visibility.Visible:Visibility.Collapsed;
+            hint.Visibility=enabled?Visibility.Collapsed:Visibility.Visible;
+            open.Content=enabled?L("Open local subscription file…","打开本地订阅文件…"):L("Open text file…","打开文本文件…");
+        }
+        subscription.Checked+=(_,_)=>ShowMode();
+        subscription.Unchecked+=(_,_)=>ShowMode();
         var fileButtons=new WrapPanel { Margin=new Thickness(0,0,0,8) };
         open.Margin=new Thickness(0,0,8,0);
         openLocalCatalog.Margin=new Thickness(0,0,8,0);

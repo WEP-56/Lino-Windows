@@ -368,6 +368,53 @@ RejectNamed(()=>FixedProxyExceptions.BrowserArguments("http://different.invalid:
     "A direct exception cannot carry over to a different fixed endpoint");
 RejectNamed(()=>FixedProxyExceptions.BrowserArguments(fixedEndpoint,fixedEndpoint+"|example.com;*"),
     "Stored direct-exception bindings are revalidated before browser arguments");
+var mixedSubscription = """
+    http://shared-entry.invalid:3128#Shared
+    https://secure-node.invalid:8443#Office%20Proxy
+    socks5h://[2001:db8::12]:1080#SOCKS
+    socks://shared-socks.invalid:1080
+    HTTP://shared-entry.invalid:3128#Duplicate
+    https://website.invalid
+    https://website.invalid:443/subscribe
+    https://website.invalid:443?token=fixture-only
+    http://user:fixture-only@discarded.invalid:3128
+    custom://ignored.invalid:1234#Do%20not%20display
+    {"arbitrary":"http://ignored.invalid:3128"}
+    """;
+var preexistingSubscriptionNode=SavedProxyProfiles.Create("Old shared SOCKS","socks5://shared-socks.invalid:1080",[]);
+var localSubscription=SavedProxySubscriptionContent.Preview(mixedSubscription,[preexistingSubscriptionNode]);
+Check(true,localSubscription.Profiles.Select(p=>p.Endpoint).SequenceEqual([
+    "http://shared-entry.invalid:3128","https://secure-node.invalid:8443","socks5://[2001:db8::12]:1080"]) &&
+    localSubscription.Profiles[1].Name=="Office Proxy" &&
+    localSubscription.Duplicates==2 && localSubscription.Unsupported==6 &&
+    localSubscription.Profiles.All(p=>!p.Name.Contains("fixture-only",StringComparison.Ordinal)),
+    "Offline subscription preview keeps allowed link order, canonical aliases, and counts unsupported and duplicate records");
+var mixedBytes=System.Text.Encoding.UTF8.GetBytes(mixedSubscription);
+var mixedBase64=Convert.ToBase64String(mixedBytes);
+var urlSafe=mixedBase64.TrimEnd('=').Replace('+','-').Replace('/','_');
+using(var localEncoded=new MemoryStream(System.Text.Encoding.UTF8.GetBytes("\uFEFF"+urlSafe[..12]+"\r\n"+urlSafe[12..])))
+{
+    var wrapped=SavedProxySubscriptionContent.Preview(SavedProxySubscriptionContent.ReadText(localEncoded),[preexistingSubscriptionNode]);
+    Check(true,wrapped.Duplicates==localSubscription.Duplicates && wrapped.Unsupported==localSubscription.Unsupported &&
+        wrapped.Profiles.Select(p=>(p.Name,p.Endpoint)).SequenceEqual(localSubscription.Profiles.Select(p=>(p.Name,p.Endpoint))),
+        "Owned local subscription supports one wrapped URL-safe Base64/UTF-8 snapshot without fetching a URL");
+}
+Check(true,SavedProxySubscriptionContent.Preview(mixedBase64,[]).Profiles.Count==4,
+    "A padded standard Base64 bundle expands once");
+RejectNamed(()=>SavedProxySubscriptionContent.Preview(
+    Convert.ToBase64String(System.Text.Encoding.ASCII.GetBytes(mixedBase64)),[]),"Nested Base64 is rejected");
+RejectNamed(()=>SavedProxySubscriptionContent.Preview(Convert.ToBase64String(new byte[]{0xc0,0xaf,0xff}),[]),
+    "Decoded invalid UTF-8 is rejected");
+RejectNamed(()=>SavedProxySubscriptionContent.ReadText(new MemoryStream([0xff,0xfe,0x41,0x00])),
+    "Local subscription file does not fall back to a legacy encoding");
+RejectNamed(()=>SavedProxySubscriptionContent.ReadText(new MemoryStream(new byte[SavedProxySubscriptionContent.MaxInputBytes+1])),
+    "Oversized local subscription file is rejected before decoding");
+RejectNamed(()=>SavedProxySubscriptionContent.Preview(
+    string.Join('\n',Enumerable.Repeat("http://owned.invalid:8080",101)),[]),
+    "Local subscription row cap counts duplicates and rejects partial oversized import");
+RejectNamed(()=>SavedProxySubscriptionContent.Preview("http://owned.invalid:8080\n\0",[]),
+    "Control byte in plain subscription body is rejected");
+
 var anonymous=SavedProxyProfiles.ExportText(exportRecords);
 Check(true,!anonymous.Contains('#')&&!anonymous.Contains("北京",StringComparison.Ordinal) &&
     SavedProxyProfiles.ParseImport(anonymous,[]).Select(p=>p.Endpoint).SequenceEqual(exportRecords.Select(p=>p.Endpoint)),
