@@ -187,6 +187,35 @@ public sealed class BrowserStore : IDisposable
         session.Revision=staged.Revision;
     }
 
+    /// <summary>Re-read one exact managed binding in a coherent SQLite snapshot.
+    /// This is a read, not a grant or an instruction to launch. Null must not
+    /// clear intent or allow an ordinary route.</summary>
+    public SavedProxyProfile? ReadManagedStartupRoute(BrowserSession expectedSession,BrowserSettings expectedSettings,
+        Guid spaceId)
+    {
+        if (spaceId==Guid.Empty) return null;
+        var candidates=expectedSession.Spaces.Where(space=>space.Id==spaceId).Take(2).ToArray();
+        if (candidates.Length!=1 || string.IsNullOrWhiteSpace(candidates[0].Name)) return null;
+        var expected=candidates[0];
+        var expectedRoute=ManagedSpaceIntent.ResolveExactSavedRoute(expected.Preferences,expectedSettings.SavedProxies);
+        if (expectedRoute is null) return null;
+        string expectedMarker=expected.Preferences[ManagedSpaceIntent.Preference];
+
+        lock (gate)
+        {
+            using var tx=db.BeginTransaction(deferred:true);
+            if (!ManagedRevisionsMatch(expectedSession,expectedSettings,tx)) return null;
+            var current=ReadSpaceRow(spaceId,tx);
+            var settings=ReadSettingsRow(tx);
+            if (current is null || settings is null || current.Id!=spaceId || current.Name!=expected.Name ||
+                !current.Preferences.TryGetValue(ManagedSpaceIntent.Preference,out var marker) ||
+                !string.Equals(marker,expectedMarker,StringComparison.Ordinal)) return null;
+            var route=ManagedSpaceIntent.ResolveExactSavedRoute(current.Preferences,settings.SavedProxies);
+            tx.Commit();
+            return route==expectedRoute ? route : null;
+        }
+    }
+
     /// <summary>Reserve an already bound, saved single HTTP route on disk for the
     /// next launch. Deliberately does not publish to the live session or advance
     /// its revision; a stale live writer must not erase the reservation.</summary>
@@ -219,15 +248,12 @@ public sealed class BrowserStore : IDisposable
         lock (gate)
         {
             using var tx=db.BeginTransaction();
-            if (ReadRevision(SessionRevision,tx)!=expectedSession.Revision ||
-                ReadRevision(SettingsRevision,tx)!=expectedSettings.Revision)
+            if (!ManagedRevisionsMatch(expectedSession,expectedSettings,tx))
                 throw new BrowserStateConflictException();
 
-            var current=Scalar("SELECT value FROM spaces WHERE key=$id",tx,("$id",Key(spaceId))) is string json
-                ? Decode<SpaceState>(json) : throw new BrowserStateConflictException();
+            var current=ReadSpaceRow(spaceId,tx) ?? throw new BrowserStateConflictException();
             if (current.Id!=spaceId || current.Name!=expectedSpace.Name) throw new BrowserStateConflictException();
-            var settings=Scalar("SELECT value FROM app WHERE key='settings'",tx) is string saved
-                ? Decode<BrowserSettings>(saved) : throw new BrowserStateConflictException();
+            var settings=ReadSettingsRow(tx) ?? throw new BrowserStateConflictException();
             RequireCandidate(current,settings.SavedProxies);
 
             if (disable)
@@ -262,13 +288,21 @@ public sealed class BrowserStore : IDisposable
         }
     }
 
+    private bool ManagedRevisionsMatch(BrowserSession session,BrowserSettings settings,SqliteTransaction tx) =>
+        ReadRevision(SessionRevision,tx)==session.Revision && ReadRevision(SettingsRevision,tx)==settings.Revision;
+
+    private SpaceState? ReadSpaceRow(Guid spaceId,SqliteTransaction tx) =>
+        Scalar("SELECT value FROM spaces WHERE key=$id",tx,("$id",Key(spaceId))) is string json ? Decode<SpaceState>(json) : null;
+
+    private BrowserSettings? ReadSettingsRow(SqliteTransaction tx) =>
+        Scalar("SELECT value FROM app WHERE key='settings'",tx) is string json ? Decode<BrowserSettings>(json) : null;
+
     public BrowserSettings LoadSettings()
     {
         lock (gate)
         {
             using var tx = db.BeginTransaction(deferred: true);
-            var settings = Scalar("SELECT value FROM app WHERE key='settings'", tx) is string json
-                ? Decode<BrowserSettings>(json) : new BrowserSettings();
+            var settings=ReadSettingsRow(tx) ?? new BrowserSettings();
             settings.Revision = ReadRevision(SettingsRevision, tx);
             tx.Commit();
             return settings;

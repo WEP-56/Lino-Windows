@@ -219,9 +219,45 @@ try {
                 [route with { Endpoint="http://fixture:dummy@127.0.0.1:19821" },otherRoute])==null,
             "missing, duplicated or invalid saved routes remain held without fallback");
 
-        liveCatalog.SavedProxies[0]=route with { Endpoint="http://127.0.0.1:19829" };
-        reopenedIntent.SaveSettings(liveCatalog);
+        using (var external=new BrowserStore(intentPath)) {
+            var expected=reopenedIntent.LoadSession();
+            expected.SelectedSpaceId=unrelatedId;
+            Check(reopenedIntent.ReadManagedStartupRoute(expected,liveCatalog,intentId)==route &&
+                reopenedIntent.ReadManagedStartupRoute(expected,liveCatalog,intentId)==route &&
+                expected.SelectedSpaceId==unrelatedId &&
+                external.LoadSession().SelectedSpaceId==intentId &&
+                reopenedIntent.ReadManagedStartupRoute(expected,liveCatalog,unknownId)==null &&
+                reopenedIntent.ReadManagedStartupRoute(expected,liveCatalog,unrelatedId)==null,
+                "coherent managed startup reads the requested exact route without changing either selection, and rejects unknown or absent intent");
+
+            var externalSession=external.LoadSession();
+            externalSession.Spaces.Single(space=>space.Id==unrelatedId).Icon="Changed externally";
+            external.SaveSession(externalSession);
+            Check(reopenedIntent.ReadManagedStartupRoute(expected,liveCatalog,intentId)==null &&
+                reopenedIntent.ReadManagedStartupRoute(reopenedIntent.LoadSession(),liveCatalog,intentId)==route,
+                "startup denies stale session revisions but a fresh read can still match the unaffected managed target");
+
+            var externalSettings=external.LoadSettings();
+            externalSettings.SavedProxies.Add(route);
+            external.SaveSettings(externalSettings);
+            var apparentlyUnique=reopenedIntent.LoadSettings();
+            apparentlyUnique.SavedProxies.RemoveAt(apparentlyUnique.SavedProxies.Count-1);
+            Check(reopenedIntent.ReadManagedStartupRoute(reopenedIntent.LoadSession(),apparentlyUnique,intentId)==null,
+                "startup reads the real duplicate catalog and denies even a same-revision unique-looking snapshot");
+            externalSettings.SavedProxies.RemoveAt(externalSettings.SavedProxies.Count-1);
+            external.SaveSettings(externalSettings);
+            liveCatalog=reopenedIntent.LoadSettings();
+            externalSettings.SavedProxies[0]=route with { Endpoint="http://127.0.0.1:19829" };
+            external.SaveSettings(externalSettings);
+        }
         var durableCatalog=reopenedIntent.LoadSettings();
+        var currentSession=reopenedIntent.LoadSession();
+        var fabricatedCatalog=reopenedIntent.LoadSettings();
+        fabricatedCatalog.SavedProxies[0]=route;
+        Check(reopenedIntent.ReadManagedStartupRoute(currentSession,liveCatalog,intentId)==null &&
+            reopenedIntent.ReadManagedStartupRoute(currentSession,durableCatalog,intentId)==null &&
+            reopenedIntent.ReadManagedStartupRoute(currentSession,fabricatedCatalog,intentId)==null,
+            "startup denies both stale and same-revision fabricated catalogs after the durable endpoint changes");
         Check(ManagedSpaceIntent.ResolveExactSavedRoute(chosen.Preferences,durableCatalog.SavedProxies)==null &&
             ManagedSpaceIntent.ReservesOrdinaryRenderer(chosen.Preferences) &&
             reopenedIntent.LoadSession().Spaces.Single(space=>space.Id==intentId).Preferences[ManagedSpaceIntent.Preference]==marker,
