@@ -296,6 +296,16 @@ static class Program
         s.CloseTab("video");
         await Wait("media card clears on tab close",()=>!media.ContainsKey("video"));
 
+        await s.ShowAsync("space-B","delayed-video",f.Url+"delayed-video");
+        await Wait("delayed media page loaded without playing",()=>At("delayed-video","Delayed media fixture"));
+        if(media.ContainsKey("delayed-video")) throw new Exception("A tab without started media appeared as playing.");
+        await s.ShowAsync("space-A","a",null);
+        f.StartDelayedMedia();
+        await Wait("real muted playback discovered without reselecting its tab",
+            ()=>media.TryGetValue("delayed-video",out var m)&&m.Playing&&m.HasVideo&&m.Title=="Fixture track name");
+        s.CloseTab("delayed-video");
+        await Wait("delayed media clears on tab close",()=>!media.ContainsKey("delayed-video"));
+
         await CheckProxyRoutes();
 
         var localeA = new Dictionary<string,string> { [BrowserLanguage.Preference]="ja" };
@@ -380,6 +390,8 @@ sealed class Fixture : IDisposable
     readonly CancellationTokenSource stop=new();
     readonly System.Collections.Concurrent.ConcurrentDictionary<string,string> languages=new();
     int denied, cacheRequests;
+    readonly TaskCompletionSource delayedMedia = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public void StartDelayedMedia() => delayedMedia.TrySetResult();
     public string Url {get;}
     public int DeniedHits=>Volatile.Read(ref denied);
     public bool SendsLanguage(string target,string language) =>
@@ -436,6 +448,7 @@ sealed class Fixture : IDisposable
                     await media.CopyToAsync(stream,token);
                     return;
                 }
+                if(path=="/start-delayed-media") await delayedMedia.Task.WaitAsync(token);
                 if(path=="/denied") Interlocked.Increment(ref denied);
                 if(path=="/cached-resource")
                 {
@@ -469,6 +482,15 @@ sealed class Fixture : IDisposable
                             try { await clip.requestPictureInPicture(); finish('PiP opened'); }
                             catch { finish('PiP rejected'); }
                           });
+                        </script>
+                        """,
+                    "/delayed-video"=>"""
+                        <title>Delayed media fixture</title>
+                        <video src="/pip-probe.webm" muted loop playsinline></video>
+                        <script>
+                        if (navigator.mediaSession && typeof MediaMetadata === 'function')
+                            navigator.mediaSession.metadata=new MediaMetadata({title:'Fixture track name'});
+                        fetch('/start-delayed-media').then(()=>document.querySelector('video').play());
                         </script>
                         """,
                     "/video"=>"""

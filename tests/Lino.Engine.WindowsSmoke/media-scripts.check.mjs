@@ -8,17 +8,17 @@ const literal = key => {
 };
 const element=(attributes={})=>({readyState:3,paused:false,ended:false,currentTime:3,volume:.65,muted:false,...attributes});
 const noPreview=()=>{ throw new Error('Protected video must not allocate a canvas'); };
-const execute=(operation,nodes,canvas=noPreview,delta=10)=>new Function('document','delta',
+const execute=(operation,nodes,canvas=noPreview,delta=10,metadata)=>new Function('document','delta','navigator',
     literal('PickMedia')+(operation==='PreviewMedia'?'':literal('SeekWindow'))+literal(operation))({
     querySelectorAll:query=>{assert.equal(query,'video,audio');return nodes;},
     createElement:tag=>{assert.equal(tag,'canvas');return canvas();}
-},delta);
+},delta,{mediaSession:{metadata}});
 assert.equal(execute('ProbeMedia',[]),null);
 assert.equal(execute('ProbeMedia',[element({ended:true}), element({paused:true,currentTime:0})]),null);
-assert.deepEqual(execute('ProbeMedia',[element({paused:true,videoWidth:100,videoHeight:100}),element({volume:.2})]),[true,false,.2,false,false]);
+assert.deepEqual(execute('ProbeMedia',[element({paused:true,videoWidth:100,videoHeight:100}),element({volume:.2})]),[true,false,.2,false,false,'']);
 const active=element({videoWidth:1920,videoHeight:1080,muted:true});
-assert.deepEqual(execute('ProbeMedia',[element(),active]),[true,true,.65,true,false]);
-assert.deepEqual(execute('ProbeMedia',[element({paused:true,videoWidth:1920,videoHeight:1080})]),[false,true,.65,false,false]);
+assert.deepEqual(execute('ProbeMedia',[element(),active]),[true,true,.65,true,false,'']);
+assert.deepEqual(execute('ProbeMedia',[element({paused:true,videoWidth:1920,videoHeight:1080})]),[false,true,.65,false,false,'']);
 assert.equal(execute('ProbeMedia',[...Array(64).fill(element({ended:true})),active]),null);
 assert.equal(execute('PreviewMedia',[element({videoWidth:1920,videoHeight:1080,mediaKeys:{}})]),null);
 const canvas={getContext:()=>({drawImage:()=>{throw new DOMException('tainted','SecurityError');}})};
@@ -50,4 +50,10 @@ for (const unusable of [
     assert.equal(execute('SeekMedia',[unusable]),null);
     assert.equal(unusable.currentTime,before,'unavailable seek has no effect');
 }
-console.log('27 DOM-double media assertions passed; Windows runtime not exercised.');
+const title=(value)=>execute('ProbeMedia',[active],noPreview,10,{title:value})[5];
+assert.equal(title('  Example track  '),'Example track','title follows the page’s Media Session');
+assert.equal(title(23),'','non-string title falls back to the tab name');
+assert.equal(title('Track\n\u202EName'),'Track  Name','metadata strips control and direction overrides');
+assert.equal(title('x'.repeat(800)).length,160,'metadata length is bounded');
+assert.equal(title('x'.repeat(159)+'😀'),'x'.repeat(159),'a cut surrogate does not reach WPF');
+console.log('32 DOM-double media assertions passed; Windows runtime not exercised.');

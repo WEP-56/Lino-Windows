@@ -13,7 +13,8 @@ public sealed partial class TabSurface
     readonly HashSet<Page> mediaQueries = [];
     DispatcherTimer? mediaPoll;
     bool mediaPolling;
-    int backgroundIndex;
+    int observedMediaIndex, undiscoveredMediaIndex;
+    bool preferObservedMedia;
     public event Action<string,BrowserMediaState?>? MediaChanged;
     public event Action<string>? MediaTabSelected;
     public event Action<string>? MediaTabClosed;
@@ -46,7 +47,13 @@ public sealed partial class TabSurface
             return null;
         };
         """;
-    const string ProbeMedia = "return [!m.paused, m.videoWidth > 0 && m.videoHeight > 0, m.volume, m.muted, seekWindow() !== null];";
+    const string ProbeMedia = """
+        const metadata = typeof navigator === 'object' ? navigator.mediaSession?.metadata : null;
+        const title = typeof metadata?.title === 'string' ? metadata.title.slice(0,160)
+            .replace(/[\u0000-\u001F\u007F-\u009F\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, ' ')
+            .replace(/[\uD800-\uDBFF]$/, '').trim() : '';
+        return [!m.paused, m.videoWidth > 0 && m.videoHeight > 0, m.volume, m.muted, seekWindow() !== null, title];
+        """;
     const string SeekMedia = """
         const bounds = seekWindow();
         if (!bounds) return null;
@@ -86,37 +93,53 @@ public sealed partial class TabSurface
         mediaPolling = true;
         try
         {
-            // Always check the active page; background sampling is round-robin and
-            // limited to pages with a previously observed session.
             if (selected is { } page) await UpdateMediaAsync(page);
-            var background = media.Keys.Where(p=>p != selected).ToArray();
-            if (background.Length != 0)
-            {
-                if (backgroundIndex >= background.Length) backgroundIndex = 0;
-                await UpdateMediaAsync(background[backgroundIndex++]);
-            }
+            // One background slot per tick, alternating between known sessions
+            // and loaded tabs where media might start after leaving the tab.
+            // Unknown muted video can be discovered without relying on audio events.
+            var observed=media.Keys.Where(p=>p != selected && CanProbeMedia(p)).ToArray();
+            var undiscovered=pages.Values.Where(p=>p != selected && !media.ContainsKey(p) && CanProbeMedia(p)).ToArray();
+            preferObservedMedia=!preferObservedMedia;
+            var background=(preferObservedMedia ? NextMediaPage(observed, ref observedMediaIndex) : null)
+                ?? NextMediaPage(undiscovered, ref undiscoveredMediaIndex)
+                ?? NextMediaPage(observed, ref observedMediaIndex);
+            if(background is not null) await UpdateMediaAsync(background);
         }
         finally { mediaPolling = false; }
     }
+
+    static Page? NextMediaPage(Page[] eligible, ref int index)
+    {
+        if(eligible.Length==0) { index=0; return null; }
+        if(index>=eligible.Length) index=0;
+        return eligible[index++];
+    }
+
+    static bool CanProbeMedia(Page page) =>
+        !page.Closed && !page.NativeInvalid && page.Core is not null && !page.Loading &&
+        page.MediaBlockedNavigation!=page.Navigation && Uri.TryCreate(page.Url,UriKind.Absolute,out var uri) &&
+        uri.Scheme is "https" or "http";
 
     async Task UpdateMediaAsync(Page page)
     {
         if (disposed || MediaChanged == null || !mediaQueries.Add(page)) return;
         try
         {
-            using var status = await RunMediaAsync(page,SeekWindow+ProbeMedia,512);
-            if (status?.RootElement is not { ValueKind:JsonValueKind.Array } root || root.GetArrayLength()!=5 ||
+            using var status = await RunMediaAsync(page,SeekWindow+ProbeMedia,2048);
+            if (status?.RootElement is not { ValueKind:JsonValueKind.Array } root || root.GetArrayLength()!=6 ||
                 root[0].ValueKind is not (JsonValueKind.True or JsonValueKind.False) ||
                 root[1].ValueKind is not (JsonValueKind.True or JsonValueKind.False) ||
                 root[2].ValueKind != JsonValueKind.Number || !root[2].TryGetDouble(out var volume) ||
                 !double.IsFinite(volume) || root[3].ValueKind is not (JsonValueKind.True or JsonValueKind.False) ||
-                root[4].ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                root[4].ValueKind is not (JsonValueKind.True or JsonValueKind.False) ||
+                root[5].ValueKind!=JsonValueKind.String)
             {
                 ForgetMedia(page);
                 return;
             }
             if (page.Core is not { } core) return;
-            var state = new BrowserMediaState(page.Title,root[0].GetBoolean(),root[1].GetBoolean(),
+            var title=root[5].GetString();
+            var state = new BrowserMediaState(string.IsNullOrWhiteSpace(title)?page.Title:title,root[0].GetBoolean(),root[1].GetBoolean(),
                 Math.Clamp(volume,0,1),root[3].GetBoolean() || core.IsMuted,root[4].GetBoolean());
             if (media.TryGetValue(page,out var old) && old == state) return;
             media[page]=state;
@@ -166,8 +189,7 @@ public sealed partial class TabSurface
 
     static async Task<JsonDocument?> RunMediaAsync(Page page,string operation,int maxLength)
     {
-        if (page.Core is not { } core || page.Loading || page.MediaBlockedNavigation==page.Navigation || !Uri.TryCreate(page.Url,UriKind.Absolute,out var uri) ||
-            uri.Scheme is not ("https" or "http")) return null;
+        if (!CanProbeMedia(page) || page.Core is not { } core) return null;
         ulong nav = page.Navigation;
         string url = page.Url;
         try
