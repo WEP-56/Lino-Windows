@@ -76,9 +76,10 @@ internal static class ToolWindowSmokeFixture
             panel.UpdateLayout();
 
             var grid=(Grid)panel.Content;
-            Check(grid.Children[1] is DockPanel,"Settings page should not be enclosed in an inset panel");
-            Check(grid.Children[2] is Border { Background: SolidColorBrush { Color.A: 255 } },
-                "Settings detail surface stays opaque independently of native material");
+            Check(grid.Children[1] is DockPanel,"Settings details retain their normal layout");
+            Check(grid.Children[2] is Border { Background: SolidColorBrush { Color.A: 255 }, IsHitTestVisible:false } detailSurface&&
+                    detailSurface.CornerRadius==new CornerRadius(8)&&detailSurface.Effect is not null,
+                "Settings detail surface stays opaque with an independent rounded seam");
             Check(WindowChrome.GetWindowChrome(panel) is null && panel.WindowStyle == WindowStyle.SingleBorderWindow,
                 "Material is limited to a system-caption window with no custom caption");
             if (SystemParameters.HighContrast || !OperatingSystem.IsWindowsVersionAtLeast(10,0,22621))

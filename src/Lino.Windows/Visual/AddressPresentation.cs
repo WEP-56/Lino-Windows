@@ -17,10 +17,10 @@ internal static class AddressCapsuleLayout
     internal static (double Left,double Right) Insets(double row,double navigation,double actions,double caption)
     {
         const double gap=6, usableWidth=210;
-        // Menu belongs to the centered group; only caption and navigation sit outside it.
-        double imbalance=caption-navigation;
+        // Navigation, address and menu now share one centered group. Only the
+        // native caption is outside the group. Do not sacrifice editing width.
         double spare=Math.Max(0,row-navigation-actions-2*gap-usableWidth);
-        double balance=Math.Min(Math.Abs(imbalance),spare);
-        return (gap+(imbalance>0?balance:0),gap+(imbalance<0?balance:0));
+        double balance=Math.Min(Math.Max(0,caption),spare);
+        return (gap+balance,gap);
     }
 }

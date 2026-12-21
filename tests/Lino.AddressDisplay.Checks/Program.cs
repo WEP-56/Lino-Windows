@@ -32,9 +32,9 @@ try{
     Check(!reopened.LoadSettings().ShowFullAddress,"compact selection persists through real SQLite close/reopen");
 }finally{Directory.Delete(path,true);}
 var browserWide=AddressCapsuleLayout.Insets(1120,130,40,158);
-Check(130+browserWide.Left==158+browserWide.Right,"wide toolbar balances native caption and navigation widths");
+Check(browserWide.Left==158+browserWide.Right,"wide toolbar centers the combined navigation and address against caption reserve");
 var floating=AddressCapsuleLayout.Insets(720,128,36,0);
-Check(128+floating.Left==floating.Right,"floating toolbar balances navigation without a caption reserve");
+Check(floating.Left==floating.Right,"floating toolbar centers the combined group without a caption reserve");
 Check(AddressCapsuleLayout.Insets(360,128,40,158)==(6,6),"compact row gives the field all available space");
 var medium=AddressCapsuleLayout.Insets(414,128,40,158);
 Check(414-128-40-medium.Left-medium.Right==210,"partial centering preserves usable editing width");

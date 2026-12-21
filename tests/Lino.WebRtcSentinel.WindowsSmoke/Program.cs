@@ -15,8 +15,10 @@ internal static class Program
     private const string Origin = "https://lino-webrtc-sentinel.invalid/";
 
     [STAThread]
-    private static int Main()
+    private static int Main(string[] args)
     {
+        if (args.Length!=0 && args is not ["--extension"]) return 2;
+        bool extensionProbe=args is ["--extension"];
         if (Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true" ||
             Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT") != "github-hosted" ||
             !Environment.UserInteractive || HasOverrides())
@@ -34,19 +36,25 @@ internal static class Program
             int status = 1;
             try
             {
-                var baseline = await ProbeAsync(host, "A", false, deadline.Token);
+                var baseline = await ProbeAsync(host, "A", false, extensionProbe, deadline.Token);
                 if (!baseline.Completed || baseline.Bindings == 0)
                 {
                     status = 78;
                     Console.WriteLine("UNSUPPORTED: default synthetic ICE did not prove owned UDP reachability.");
                     return;
                 }
-                var experiment = await ProbeAsync(host, "B", true, deadline.Token);
-                var repeat = await ProbeAsync(host, "A-prime", false, deadline.Token);
+                var experiment = await ProbeAsync(host, "B", true, extensionProbe, deadline.Token);
+                var repeat = await ProbeAsync(host, "A-prime", false, extensionProbe, deadline.Token);
                 if (!repeat.Completed || repeat.Bindings == 0)
                 {
                     status = 78;
                     Console.WriteLine("UNSUPPORTED: repeated default control did not prove owned UDP reachability.");
+                    return;
+                }
+                if(extensionProbe && !experiment.ExtensionPolicyApplied)
+                {
+                    Console.WriteLine("UNSUPPORTED: the native browser extension privacy API did not confirm its setting.");
+                    status=78;
                     return;
                 }
                 if (!experiment.Completed || experiment.Bindings != 0 || experiment.NumericHostOrSrflx)
@@ -60,7 +68,7 @@ internal static class Program
         return app.Run(window);
     }
 
-    private static async Task<Observation> ProbeAsync(Grid host, string arm, bool experiment, CancellationToken token)
+    private static async Task<Observation> ProbeAsync(Grid host, string arm, bool experiment, bool extensionProbe, CancellationToken token)
     {
         using var bound = CancellationTokenSource.CreateLinkedTokenSource(token);
         bound.CancelAfter(TimeSpan.FromSeconds(43));
@@ -76,7 +84,18 @@ internal static class Program
             <!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'">
             <script>
             (async () => {
-              const report = globalThis.linoIce = { completed:false, host:0, srflx:0, relay:0, mdns:0, numericHostOrSrflx:false };
+              const report = globalThis.linoIce = { completed:false, extensionPolicyApplied:false, extensionStopped:false, host:0, srflx:0, relay:0, mdns:0, numericHostOrSrflx:false };
+              if ({{(experiment && extensionProbe ? "true" : "false")}}) {
+                // The extension sets and reads back ChromeSetting in its isolated
+                // worker before this fixture creates a peer connection.
+                for (let i=0; i<120; i++) {
+                  const status=document.documentElement?.getAttribute('data-lino-privacy-result');
+                  if(status==='applied'){report.extensionPolicyApplied=true;break;}
+                  if(status==='unsupported') break;
+                  await new Promise(resolve=>setTimeout(resolve,100));
+                }
+                if(!report.extensionPolicyApplied) { report.extensionStopped=true;return; }
+              }
               const pc = new RTCPeerConnection({iceServers:[{urls:"stun:127.0.0.1:{{port}}"}]});
               pc.onicecandidate = ({candidate:c}) => {
                 if (!c) return;
@@ -98,19 +117,24 @@ internal static class Program
         var receive = CountBindingsAsync();
         var view = new WebView2();
         host.Children.Add(view);
-        bool completed = false, numeric = false;
+        bool completed = false, numeric = false, extensionPolicyApplied=false;
         int candidatesHost = 0, candidatesSrflx = 0, candidatesRelay = 0, mdns = 0;
         try
         {
-            var options = new CoreWebView2EnvironmentOptions { ExclusiveUserDataFolderAccess = true };
+            var options = new CoreWebView2EnvironmentOptions { ExclusiveUserDataFolderAccess = true, AreBrowserExtensionsEnabled=extensionProbe };
             // This is a Chromium diagnostic switch, not a supported WebView2 production privacy API.
-            if (experiment) options.AdditionalBrowserArguments = "--force-webrtc-ip-handling-policy=disable_non_proxied_udp";
+            if (experiment && !extensionProbe) options.AdditionalBrowserArguments = "--force-webrtc-ip-handling-policy=disable_non_proxied_udp";
             var requested = Path.Combine(root.FullName, "Profile");
             var env = await CoreWebView2Environment.CreateAsync(userDataFolder: requested, options: options).WaitAsync(active);
             if (!string.Equals(Path.GetFullPath(env.UserDataFolder), requested, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("Unexpected synthetic UDF.");
             await view.EnsureCoreWebView2Async(env).WaitAsync(active);
             var core = view.CoreWebView2;
+            if(experiment && extensionProbe)
+            {
+                var extension=await core.Profile.AddBrowserExtensionAsync(WritePrivacyExtension(root.FullName)).WaitAsync(active);
+                if(!extension.IsEnabled) throw new InvalidOperationException("Synthetic privacy-only extension was not enabled.");
+            }
             core.SetVirtualHostNameToFolderMapping("lino-webrtc-sentinel.invalid", page.FullName, CoreWebView2HostResourceAccessKind.Deny);
             core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All);
             core.WebResourceRequested += (_, args) =>
@@ -125,7 +149,10 @@ internal static class Program
                 if (core.Source != Origin + "index.html") continue;
                 using var data = JsonDocument.Parse(await core.ExecuteScriptAsync("globalThis.linoIce").WaitAsync(active));
                 var report = data.RootElement;
-                if (report.ValueKind != JsonValueKind.Object || !report.GetProperty("completed").GetBoolean()) continue;
+                if (report.ValueKind != JsonValueKind.Object) continue;
+                extensionPolicyApplied=report.GetProperty("extensionPolicyApplied").GetBoolean();
+                if(report.GetProperty("extensionStopped").GetBoolean()) break;
+                if(!report.GetProperty("completed").GetBoolean()) continue;
                 completed = true;
                 numeric = report.GetProperty("numericHostOrSrflx").GetBoolean();
                 candidatesHost = report.GetProperty("host").GetInt32();
@@ -145,8 +172,8 @@ internal static class Program
             try { await receive; }
             catch (OperationCanceledException) when (bound.IsCancellationRequested) { }
         }
-        Console.WriteLine($"{arm}: complete={completed}, owned-bindings={bindingCount}, host={candidatesHost}, srflx={candidatesSrflx}, relay={candidatesRelay}, mDNS={mdns}, numeric-host-or-srflx={numeric}");
-        return new(completed, bindingCount, numeric);
+        Console.WriteLine($"{arm}: complete={completed}, owned-bindings={bindingCount}, host={candidatesHost}, srflx={candidatesSrflx}, relay={candidatesRelay}, mDNS={mdns}, numeric-host-or-srflx={numeric}, extension-setting={extensionPolicyApplied}");
+        return new(completed, bindingCount, numeric, extensionPolicyApplied);
 
         async Task CountBindingsAsync()
         {
@@ -191,5 +218,46 @@ internal static class Program
         return false;
     }
 
-    private sealed record Observation(bool Completed, int Bindings, bool NumericHostOrSrflx);
+    private static string WritePrivacyExtension(string root)
+    {
+        // No downloads, broad host permissions, actions, or extension page bridge.
+        var folder=Directory.CreateDirectory(Path.Combine(root,"PrivacyExtension")).FullName;
+        File.WriteAllText(Path.Combine(folder,"manifest.json"),"""
+            {
+              "manifest_version": 3,
+              "name": "Lino local synthetic privacy diagnostic",
+              "version": "1.0.0",
+              "permissions": ["privacy"],
+              "host_permissions": ["https://lino-webrtc-sentinel.invalid/*"],
+              "background": {"service_worker":"worker.js"},
+              "content_scripts":[{"matches":["https://lino-webrtc-sentinel.invalid/*"],"js":["signal.js"],"run_at":"document_start"}]
+            }
+            """);
+        File.WriteAllText(Path.Combine(folder,"worker.js"),"""
+            chrome.runtime.onMessage.addListener((request,sender,reply) => {
+              if(request!=="probe" || sender.url!=="https://lino-webrtc-sentinel.invalid/index.html") return;
+              (async()=>{
+                const policy=chrome.privacy?.network?.webRTCIPHandlingPolicy;
+                if(!policy) return false;
+                const before=await policy.get({});
+                if(!["controllable_by_this_extension","controlled_by_this_extension"].includes(before.levelOfControl)) return false;
+                await policy.set({value:"disable_non_proxied_udp",scope:"regular"});
+                const after=await policy.get({});
+                return after.value==="disable_non_proxied_udp" && after.levelOfControl==="controlled_by_this_extension";
+              })().then(ok=>reply(ok===true)).catch(()=>reply(false));
+              return true;
+            });
+            """);
+        File.WriteAllText(Path.Combine(folder,"signal.js"),"""
+            (async()=>{
+              let value="unsupported";
+              try { if(await chrome.runtime.sendMessage("probe")===true) value="applied"; } catch {}
+              while(!document.documentElement) await new Promise(resolve=>setTimeout(resolve,10));
+              document.documentElement.setAttribute("data-lino-privacy-result",value);
+            })();
+            """);
+        return folder;
+    }
+
+    private sealed record Observation(bool Completed, int Bindings, bool NumericHostOrSrflx, bool ExtensionPolicyApplied);
 }

@@ -54,6 +54,18 @@ internal static class SpacePrivacyDialog
         ToolWindow.SwitchStyle(strictTracking); body.Children.Add(ToolWindow.SettingsCard(strictTracking));
         body.Children.Add(ToolWindow.Label(L("Uses WebView2's strict level on the next navigation. Some sites may not work. Site exceptions below apply only to Lino’s filters.",
             "下次导航启用 WebView2 的严格防护，部分网站可能受影响。下方例外仅适用于 Lino 的过滤规则。"),12.5,muted:true));
+        Section(L("Device privacy","设备隐私"));
+        var localFontLabel=L("Block local font enumeration","阻止枚举系统字体");
+        var denyLocalFonts=new CheckBox
+        {
+            Content=ToolWindow.Label(localFontLabel), IsChecked=LocalFontPolicy.IsEnabled(prefs),
+            Margin=new Thickness(0,3,0,3)
+        };
+        ToolWindow.SwitchStyle(denyLocalFonts);AutomationProperties.SetName(denyLocalFonts,localFontLabel);
+        body.Children.Add(ToolWindow.SettingsCard(denyLocalFonts));
+        var localFontHint=ToolWindow.Label(L("Deny website requests for the installed font list on the next start. Previously allowed font grants are reset and not restored when turned off. Sites may still infer fonts through CSS or rendering.",
+            "下次启动后拒绝网站读取系统字体列表的权限请求。以前允许的字体访问将被重置，关闭后不会恢复旧授权。网站仍可能通过 CSS 或渲染推测字体。"),12.5,muted:true);
+        localFontHint.TextWrapping=TextWrapping.Wrap;body.Children.Add(localFontHint);
         Section(L("Allowed websites","不拦截的网站"));
         body.Children.Add(ToolWindow.Label(L("Skip this network filter on these sites and their subdomains. Separate hostnames with commas.","这些网站及其子域名不使用上述过滤规则，多个域名用逗号分隔。"),12.5,muted:true));
         var allow = ToolWindow.Entry(L("Allowed websites","不拦截的网站"),prefs.GetValueOrDefault(BrowserPrivacy.AllowedSites) ?? "");
@@ -61,9 +73,15 @@ internal static class SpacePrivacyDialog
         Section(L("Website language","网站语言"));
         body.Children.Add(ToolWindow.Label(L("Set the preferred language sent to websites in this Space. This does not change Lino's interface language.",
             "为此空间设置向网站发送的首选语言，不改变 Lino 的界面语言。"),12.5,muted:true));
-        var languageOptions=new[] { (Tag: "", Label: L("Follow system","跟随系统")) }.Concat(BrowserLanguage.Choices).ToArray();
+        var languageOptions=new[]
+        {
+            (Tag:"",Label:L("Follow system","跟随系统")),
+            (Tag:BrowserLanguage.MatchTimeDisplay,Label:L("Match selected website time zone","匹配所选网页时区"))
+        }.Concat(BrowserLanguage.Choices).ToArray();
+        body.Children.Add(ToolWindow.Label(L("Matching uses the manually selected page time zone, not a proxy address lookup. UTC or system time uses the default language.",
+            "匹配手动选择的网页时区，不查询代理地址。UTC 或系统时区使用默认语言。"),12.5,muted:true));
         var language = new ComboBox { ItemsSource=languageOptions.Select(option=>option.Label).ToArray(),
-            SelectedIndex=Array.FindIndex(languageOptions,option=>option.Tag==(BrowserLanguage.Resolve(prefs) ?? "")),
+            SelectedIndex=Array.FindIndex(languageOptions,option=>option.Tag==(BrowserLanguage.Selection(prefs) ?? "")),
             MinHeight=30,Margin=new Thickness(0,6,0,0) };
         AutomationProperties.SetName(language,L("Website language","网站语言"));
         body.Children.Add(language);
@@ -168,6 +186,9 @@ internal static class SpacePrivacyDialog
                 if (timeDisplay.SelectedIndex > 0) draft[BrowserTimeDisplay.Preference]=timeOptions[timeDisplay.SelectedIndex].Tag;
                 else draft.Remove(BrowserTimeDisplay.Preference);
             }
+            bool localFontChanged=LocalFontPolicy.IsEnabled(prefs)!=(denyLocalFonts.IsChecked==true);
+            if (denyLocalFonts.IsChecked==true) draft[LocalFontPolicy.Preference]="true";
+            else draft.Remove(LocalFontPolicy.Preference);
             bool timeDisplayChanged=allowsTimeDisplay &&
                 (prefs.ContainsKey(BrowserTimeDisplay.Preference)!=draft.ContainsKey(BrowserTimeDisplay.Preference) ||
                  !string.Equals(savedTimeDisplay,draft.GetValueOrDefault(BrowserTimeDisplay.Preference),StringComparison.Ordinal));
@@ -179,7 +200,7 @@ internal static class SpacePrivacyDialog
             // its first use. Keep the existing policies for shared catalog
             // changes, language changes and all attempted environments.
             quitOnSave = (proxyChanged && (catalogChanged || requiresProxyRestart(space.Id))) ||
-                !string.Equals(BrowserLanguage.Resolve(prefs),chosenLanguage,StringComparison.Ordinal) || timeDisplayChanged;
+                !string.Equals(BrowserLanguage.Selection(prefs),chosenLanguage,StringComparison.Ordinal) || timeDisplayChanged || localFontChanged;
             if (quitOnSave && MessageBox.Show(dialog,
                 L("Apply the new Space settings on the next start? Lino will save and quit now to close the old browser environment. Active downloads can be interrupted.",
                   "要在下次启动时应用新的空间设置吗？Lino 将保存并退出，关闭旧的浏览环境。正在进行的下载可能中断。"),
@@ -202,6 +223,7 @@ internal static class SpacePrivacyDialog
             var catalog=profiles.ToArray();
             var originalToggles=toggles.ToDictionary(pair=>pair.Key,pair=>pair.Value.IsChecked);
             var originalStrict=strictTracking.IsChecked;
+            var originalLocalFont=denyLocalFonts.IsChecked;
             int originalLanguage=language.SelectedIndex,originalTimeDisplay=timeDisplay.SelectedIndex;
             string originalSites=allow.Text;
             bool applying=false;
@@ -210,7 +232,7 @@ internal static class SpacePrivacyDialog
             {
                 if (applying || !string.IsNullOrWhiteSpace(exceptionText.Text) ||
                     !catalog.SequenceEqual(routes.Profiles) || originalSites!=allow.Text ||
-                    originalLanguage!=language.SelectedIndex || originalTimeDisplay!=timeDisplay.SelectedIndex || originalStrict!=strictTracking.IsChecked ||
+                    originalLanguage!=language.SelectedIndex || originalTimeDisplay!=timeDisplay.SelectedIndex || originalStrict!=strictTracking.IsChecked || originalLocalFont!=denyLocalFonts.IsChecked ||
                     toggles.Any(pair=>originalToggles[pair.Key]!=pair.Value.IsChecked)) return null;
                 try
                 {

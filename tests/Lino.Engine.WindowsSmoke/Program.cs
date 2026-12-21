@@ -20,9 +20,12 @@ static class Program
     {
         if(args is [ManagedTemporarySpaceWindowSmoke.HostedHttpsTrustSwitch,var httpsArchive])
             return ManagedTemporarySpaceWindowSmoke.RunHostedHttpsTrust(httpsArchive);
+        if(args is [ManagedAdvancedProtocolSmoke.Switch,var protocolArchive,var protocolName])
+            return ManagedAdvancedProtocolSmoke.Run(protocolArchive,protocolName);
         if(args is [CanonicalManagedProfileSmoke.HttpChainSwitch,var chainArchive])
             return CanonicalManagedProfileSmoke.RunHttpChain(chainArchive);
         if(args is [CanonicalManagedProfileSmoke.Switch]) return CanonicalManagedProfileSmoke.Run();
+        if(args is [MediaCardPictureInPictureSmoke.Switch]) return MediaCardPictureInPictureSmoke.Run();
         if(args is [ExclusiveWebViewUdfSmoke.ChildSwitch,var udfRoot])
             return ExclusiveWebViewUdfSmoke.RunChild(udfRoot);
         if(args is [ExclusiveWebViewPeerSmoke.ChildSwitch,var peerPort])
@@ -388,6 +391,25 @@ static class Program
         await s.ShowAsync("space-B","video",f.Url+"video");
         await Wait("real HTML video playback",()=>media.TryGetValue("video",out var m)&&m.Playing&&m.HasVideo);
         if(media["video"].CanSeek) throw new Exception("The live capture fixture must not expose seek.");
+        await Wait("website registers only a next-track handler",()=>media.TryGetValue("video",out var m)&&
+            m.CanNextTrack&&!m.CanPreviousTrack&&m.DocumentToken!=null);
+        string firstDocument=media["video"].DocumentToken!;
+        // Background control must address this exact media session, not the
+        // selected WebView, an OS-global session, or another Space.
+        await s.ShowAsync("space-A","a",null);
+        if(await s.ChangeMediaTrackAsync("video",firstDocument,false) ||
+           await s.ChangeMediaTrackAsync("video","0123456789abcdef0123456789abcdef",true))
+            throw new Exception("Unsupported or stale track control was admitted.");
+        if(!await s.ChangeMediaTrackAsync("video",firstDocument,true))
+            throw new Exception("The real next-track handler did not run.");
+        await Wait("next track callback registered previous and removed next",()=>At("video","track-next:1")&&
+            media.TryGetValue("video",out var m)&&m.CanPreviousTrack&&!m.CanNextTrack);
+        if(await s.ChangeMediaTrackAsync("video",firstDocument,true) ||
+           !await s.ChangeMediaTrackAsync("video",firstDocument,false))
+            throw new Exception("A removed handler still ran, or the registered previous track did not.");
+        await Wait("previous track callback removed both handlers",()=>At("video","track-previous:1")&&
+            media.TryGetValue("video",out var m)&&!m.CanPreviousTrack&&!m.CanNextTrack);
+        Console.WriteLine("PASS real MediaSession callbacks, registration removal, background targeting, unsupported and stale token");
         await s.SkipMediaAsync("video",true);
         byte[]? preview=await s.ReadMediaPreviewAsync("video");
         if(preview is not [0xff,0xd8,..] || preview.Length>49152) throw new Exception("Expected a real bounded JPEG from a permitted local video.");
@@ -422,6 +444,8 @@ static class Program
         f.StartDelayedMedia();
         await Wait("real muted playback discovered without reselecting its tab",
             ()=>media.TryGetValue("delayed-video",out var m)&&m.Playing&&m.HasVideo&&m.Title=="Fixture track name");
+        if(media["delayed-video"].CanPreviousTrack || media["delayed-video"].CanNextTrack)
+            throw new Exception("A page without registered track handlers must not expose track controls.");
         s.CloseTab("delayed-video");
         await Wait("delayed media clears on tab close",()=>!media.ContainsKey("delayed-video"));
 
@@ -599,6 +623,15 @@ sealed class Fixture : IDisposable
                         <p id="status">Click the button yourself after the video starts.</p>
                         <script>
                           const clip=document.getElementById('clip'), status=document.getElementById('status');
+                          if(location.search==='?disabled') {
+                            clip.disablePictureInPicture=true; document.title='fixture-pip-disabled';
+                          }
+                          clip.addEventListener('enterpictureinpicture',()=>{
+                            if(document.pictureInPictureElement===clip) document.title='fixture-native-pip-enter';
+                          });
+                          clip.addEventListener('leavepictureinpicture',()=>{
+                            if(document.pictureInPictureElement===null) document.title='fixture-native-pip-leave';
+                          });
                           document.getElementById('open').addEventListener('click',async ev=>{
                             if (!ev.isTrusted) return;
                             function finish(result) { document.title=result; status.textContent=result; }
@@ -626,6 +659,17 @@ sealed class Fixture : IDisposable
                         const x=c.getContext('2d');let frame=0;
                         setInterval(()=>{x.fillStyle=frame++ % 2?'#216040':'#462d91';x.fillRect(0,0,320,180);},50);
                         const v=document.querySelector('video');v.muted=true;v.srcObject=c.captureStream(20);v.play();
+                        let nextCalls=0, previousCalls=0;
+                        if (navigator.mediaSession) navigator.mediaSession.setActionHandler('nexttrack', details=>{
+                            if (details.action!=='nexttrack') throw new Error('wrong track action');
+                            document.title='track-next:'+ ++nextCalls;
+                            navigator.mediaSession.setActionHandler('nexttrack',null);
+                            navigator.mediaSession.setActionHandler('previoustrack', prior=>{
+                                if(prior.action!=='previoustrack') throw new Error('wrong track action');
+                                document.title='track-previous:'+ ++previousCalls;
+                                navigator.mediaSession.setActionHandler('previoustrack',null);
+                            });
+                        });
                         </script>
                         """,
                     _=>""

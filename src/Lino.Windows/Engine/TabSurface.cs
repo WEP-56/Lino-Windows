@@ -189,6 +189,7 @@ public sealed partial class TabSurface : ContentControl, IDisposable
         page.Initialization ??= InitializeAsync(page);
         await page.Initialization;
         StartMediaPolling();
+        StartPerformancePolling();
         if (selected == page && !page.Closed) Emit(page);
         return true;
     }
@@ -237,9 +238,20 @@ public sealed partial class TabSurface : ContentControl, IDisposable
                 await apply;
                 if (page.Closed || IsSpaceRendererBlocked?.Invoke(page.SpaceId)==true) return;
             }
+            if (DenyLocalFontAccessForSpace?.Invoke(page.SpaceId)==true)
+            {
+                var guard=LocalFontPermissionGuard.InstallAsync(core);
+                TrackNativeWork(page.SpaceId,guard);
+                await guard.WaitAsync(page.Lifetime.Token);
+                if (page.Closed || IsSpaceRendererBlocked?.Invoke(page.SpaceId)==true) return;
+            }
             if (DefaultDownloadDirectory != null) core.Profile.DefaultDownloadFolderPath = DefaultDownloadDirectory;
             core.Settings.AreHostObjectsAllowed = false;
             core.Settings.IsWebMessageEnabled = false;
+            var mediaActions = RegisterMediaActionsAsync(core);
+            TrackNativeWork(page.SpaceId, mediaActions);
+            await mediaActions.WaitAsync(page.Lifetime.Token);
+            if (page.Closed || IsSpaceRendererBlocked?.Invoke(page.SpaceId)==true) return;
             ApplyAutofillSettings(page,core);
             ApplyTrackingLevel(page,core);
             Wire(page, core);
@@ -416,6 +428,7 @@ public sealed partial class TabSurface : ContentControl, IDisposable
             ApplyTrackingLevel(page,core);
             page.Error = null;
             page.Navigation = e.NavigationId;
+            ForgetPerformancePreview(page);
             ForgetMedia(page);
             page.Loading = true;
             page.Find.Reset();
@@ -431,7 +444,12 @@ public sealed partial class TabSurface : ContentControl, IDisposable
                 page.Error = e.WebErrorStatus.ToString();
             ReadState(page, core);
         };
-        core.SourceChanged += (_,_) => ReadState(page,core);
+        core.SourceChanged += (_,_) =>
+        {
+            if (page.Closed || page.NativeInvalid) return;
+            if (page.Url!=core.Source) ForgetPerformancePreview(page);
+            ReadState(page,core);
+        };
         void ReportAudio(object? sender, object args)
         {
             if (page.Closed) return;
@@ -470,6 +488,7 @@ public sealed partial class TabSurface : ContentControl, IDisposable
             page.Loading = false;
             ForgetMedia(page);
             page.Error = $"WebView2: {e.ProcessFailedKind}. Reload to retry.";
+            ForgetPerformancePreview(page);
             Emit(page);
         };
         page.View.KeyDown += (_,e) =>
@@ -561,9 +580,11 @@ public sealed partial class TabSurface : ContentControl, IDisposable
         core.WebResourceRequested += page.ResourceHandler;
     }
 
-    static void SetVisibility(Page page, bool visible)
+    void SetVisibility(Page page, bool visible)
     {
+        if (visible) SetPerformanceVisibility(page,true);
         page.View.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        if (!visible) SetPerformanceVisibility(page,false);
         // Reclaim background caches while keeping JS, audio and the original back stack live.
         try { if (page.Core is { } core) core.MemoryUsageTargetLevel = visible ? CoreWebView2MemoryUsageTargetLevel.Normal : CoreWebView2MemoryUsageTargetLevel.Low; }
         catch (NotImplementedException) { }
@@ -600,6 +621,7 @@ public sealed partial class TabSurface : ContentControl, IDisposable
     {
         if (!pages.Remove(tabId,out var page)) return;
         page.Closed = true;
+        performance.Remove(page);
         if (managedOnly) DisposePageView(page);
         MediaTabClosed?.Invoke(page.TabId);
         ForgetMedia(page);
@@ -608,7 +630,7 @@ public sealed partial class TabSurface : ContentControl, IDisposable
         if (selected == page) selected = null;
         host.Children.Remove(page.View);
         if (!managedOnly) DisposePageView(page);
-        if (pages.Count==0) mediaPoll?.Stop();
+        if (pages.Count==0) { mediaPoll?.Stop(); performancePoll?.Stop(); }
     }
 
     private void DisposePageView(Page page)
@@ -626,6 +648,7 @@ public sealed partial class TabSurface : ContentControl, IDisposable
         StopManagedAdmission();
         disposed = true;
         mediaPoll?.Stop();
+        performancePoll?.Stop();
         foreach (var id in pages.Keys.ToArray()) CloseTab(id);
         foreach (var id in liveDownloads.Keys.ToArray()) ReleaseDownload(id);
         environments.Clear();

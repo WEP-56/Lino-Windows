@@ -60,6 +60,22 @@ internal static class MediaPinSmokeFixture
                 !AutomationProperties.GetName(source).Contains("First synthetic video") ||
                 FindControl<Button>(card,"MediaToggle") is not { IsEnabled:true })
                 throw new Exception("The source title and transport remain actionable controls.");
+            if(FindControl<Button>(card,"MediaPreviousTrack") is not {IsEnabled:false} ||
+               FindControl<Button>(card,"MediaNextTrack") is not {IsEnabled:false} ||
+               FindControl<Button>(card,"MediaPictureInPicture")!=null)
+                throw new Exception("Unsupported track controls must stay disabled and unsupported PiP hidden.");
+            cards[sourceId]=(cards[sourceId].State with {CanNextTrack=true,CanPictureInPicture=true},1);
+            Call("RefreshMedia");
+            owner.UpdateLayout();
+            if(FindControl<Button>(card,"MediaPreviousTrack") is not {IsEnabled:false} ||
+               FindControl<Button>(card,"MediaNextTrack") is not {IsEnabled:true} ||
+               FindControl<Button>(card,"MediaPictureInPicture") is not {IsEnabled:true})
+                throw new Exception("The supported controls are not exposed in the actual card.");
+            cards[sourceId]=(cards[sourceId].State with {CanNextTrack=false,CanPictureInPicture=false},1);
+            Call("RefreshMedia");
+            owner.UpdateLayout();
+            source=FindControl<Button>(card,"MediaSource")!;
+            options=FindControl<Button>(card,"MediaOptions")!;
             var fallback=Thumbnail();
             object glyph=fallback.Content ?? throw new Exception("Missing the no-favicon media glyph.");
             Icon(otherId,icon);

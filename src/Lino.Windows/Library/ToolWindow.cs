@@ -40,8 +40,10 @@ internal sealed class ToolWindow : Window
         DockPanel.SetDock(header, Dock.Top);
         details.Children.Add(header); details.Children.Add(Body);
         Grid.SetColumn(details,1); layout.Children.Add(details);
-        var contentBase = new Border { IsHitTestVisible = false };
-        contentBase.SetResourceReference(Border.BackgroundProperty, "LinoSurfaceWindow");
+        // Separate native material from the opaque details surface without a hard stroke.
+        var contentBase = new Border { IsHitTestVisible=false, Margin=new Thickness(3,0,5,5), CornerRadius=new CornerRadius(8) };
+        contentBase.SetResourceReference(Border.BackgroundProperty,"LinoSurfaceCanvas");
+        contentBase.SetResourceReference(UIElement.EffectProperty,"LinoWorkspaceShadow");
         Panel.SetZIndex(contentBase, -1);
         Grid.SetColumn(contentBase, 1);
         layout.Children.Add(contentBase);
@@ -51,7 +53,6 @@ internal sealed class ToolWindow : Window
             details.Margin=compact?new Thickness(14,18,14,14):new Thickness(24,20,24,18);
         };
         Content = layout;
-        ToolWindowBackdrop.Attach(this, layout);
         PreviewKeyDown += (_, e) =>
         {
             if (e.Key != Key.Escape || e.Handled || Keyboard.Modifiers != ModifierKeys.None || HasOpenPicker(layout)) return;

@@ -1,0 +1,40 @@
+name: Windows managed advanced protocol gate
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  protocol:
+    name: Native managed ${{ matrix.protocol }} session route
+    if: github.ref == 'refs/heads/main' && github.repository == 'WEP-56/Lino-Windows'
+    runs-on: windows-2025
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        protocol: [Vless, VMess, Shadowsocks, Trojan, Hysteria2]
+    steps:
+      - name: Refuse non-hosted runners
+        if: runner.environment != 'github-hosted'
+        shell: pwsh
+        run: throw 'A disposable GitHub-hosted Windows VM is required.'
+      - uses: actions/checkout@v6
+        if: runner.environment == 'github-hosted'
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        if: runner.environment == 'github-hosted'
+        with:
+          global-json-file: global.json
+      - name: Prepare WebView2
+        if: runner.environment == 'github-hosted'
+        shell: pwsh
+        run: ./scripts/ensure-webview2-ci.ps1
+      - name: Verify native protocol route against an owned local upstream
+        if: runner.environment == 'github-hosted'
+        shell: pwsh
+        env:
+          LINO_PROTOCOL: ${{ matrix.protocol }}
+        run: ./scripts/check-sing-box-windows.ps1 -DisposableRunner -AdvancedProtocol $env:LINO_PROTOCOL

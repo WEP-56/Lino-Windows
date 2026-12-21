@@ -21,7 +21,7 @@ static partial class Program
     [STAThread]
     static int Main(string[] args)
     {
-        if (args is not ([] or ["--content-fullscreen"] or ["--find-in-page"] or ["--agent-find"] or ["--agent-find",_] or [PasswordPolicySwitch]))
+        if (args is not ([] or ["--content-fullscreen"] or ["--find-in-page"] or ["--agent-find"] or ["--agent-find",_] or ["--agent-page"] or [PasswordPolicySwitch]))
         {
             Console.Error.WriteLine("Expected no arguments, --content-fullscreen, --find-in-page, --agent-find [path to lino-agent.exe], or --password-policy.");
             return 2;
@@ -57,7 +57,7 @@ static partial class Program
                 }
                 // The private constructor uses an in-memory session and a unique temp profile.
                 // Use it with no site open; layout tests require no sites, microphones, or media.
-                if(agentFind) {
+                if(agentFind || args is ["--agent-page"]) {
                     (window,fixtureProfile,fixtureDirectory)=CreateAgentFixtureWindow();
                 } else window = (MainWindow)typeof(MainWindow).GetConstructor(
                     BindingFlags.NonPublic | BindingFlags.Instance, null,
@@ -69,7 +69,7 @@ static partial class Program
                 window.Show();
                 if (args.Length==0) await Run(window).WaitAsync(TimeSpan.FromSeconds(30));
                 else if(agentFind)await RunAgentFind(window,args.ElementAtOrDefault(1)).WaitAsync(TimeSpan.FromSeconds(210));
-                else if(args[0]=="--find-in-page")await RunFind(window).WaitAsync(TimeSpan.FromSeconds(35));
+                else if(args[0]=="--agent-page")await RunAgentPage(window).WaitAsync(TimeSpan.FromSeconds(180)); else if(args[0]=="--find-in-page")await RunFind(window).WaitAsync(TimeSpan.FromSeconds(35));
                 else await RunContentFullscreen(window).WaitAsync(TimeSpan.FromMinutes(5));
             }
             catch (Exception ex) { Console.Error.WriteLine(ex); rc = 1; }
@@ -378,7 +378,10 @@ static partial class Program
         double gap=command.PointToScreen(default).X-well.PointToScreen(new Point(capsuleWidth,0)).X;
         Check(gap>=2*dpi&&gap<=6*dpi,"menu button sits just after the capsule without a detached blank region");
         Check(Hit(source.Handle,Center(command))==1,"menu beside the capsule remains a native client hit target");
-        var navIcons=Find<StackPanel>(w,"NavButtons").Children.OfType<Button>().Take(4).ToArray();
+        var navigation=Find<StackPanel>(w,"NavButtons");
+        var navIcons=navigation.Children.OfType<Button>().Take(4).ToArray();
+        double navGap=well.PointToScreen(default).X-navigation.PointToScreen(new Point(navigation.ActualWidth,0)).X;
+        Check(navGap>=0&&navGap<=8*dpi,"navigation ends immediately before the address capsule");
         Check(navIcons.Length==4 && navIcons.All(button=>button.Content is FrameworkElement { Width:20, Height:20 }),
             "refresh keeps the same vector viewport as navigation buttons after rendering a tab");
         Check(Hit(source.Handle,Center(display))==1 && Hit(source.Handle,Center(copy))==1,
@@ -536,24 +539,31 @@ static partial class Program
         var home=Find<ScrollViewer>(w,"Home");
         Check(home.IsVisible&&!toolbar.IsVisible,theme+" Home does not show duplicate address chrome");
         var workspace=Find<Border>(w,"Card");
+        var seam=Find<Border>(w,"PageSeam");
+        double inset=SystemParameters.HighContrast?0:5;
         Check(workspace.BorderThickness==new Thickness(0)&&workspace.CornerRadius==new CornerRadius(0)&&
-            workspace.Margin.Left==0&&workspace.Margin.Right==0&&workspace.Margin.Bottom==0,
-            theme+" browser workspace is an edge-to-edge surface, not an inset card");
+            workspace.Margin.Left==inset&&workspace.Margin.Right==inset&&workspace.Margin.Bottom==inset&&
+            !seam.IsHitTestVisible&&workspace.Effect is null&&
+            seam.Visibility==(SystemParameters.HighContrast?Visibility.Collapsed:Visibility.Visible),
+            theme+" workspace has a narrow non-interactive seam, without clipping WebView2");
         Color frameFill=Solid(frame.Background,"actual shell background");
-        Color baseFill=Solid(w.Background,"actual window fallback");
+        Color baseFill=Solid(w.Background,"actual window backing");
         Color surface=Solid(home.Background,"actual Home surface");
-        Check(frameFill.A==255 && baseFill.A==255 && surface.A==255,
-            theme+" the frame, WPF window, and Home all use opaque surfaces");
+        bool mica=frameFill.A==0;
+        Check(surface.A==255 && (mica?baseFill.A==0:frameFill.A==255&&baseFill.A==255),
+            theme+" only the chrome may expose native backdrop; the Home surface remains opaque");
+        if(mica)frameFill=Solid(w.FindResource("LinoSurfaceWindow"),"solid fallback for contrast checks");
         if (theme=="Light" && !SystemParameters.HighContrast)
             Check(Luma(frameFill)>.72 && Luma(surface)>.80, "Light visible surfaces remain light");
         if (theme=="Dark" && !SystemParameters.HighContrast)
             Check(Luma(frameFill)<.11 && Luma(surface)<.14, "Dark visible surfaces remain dark");
 
         Check(WindowChrome.GetWindowChrome(w) is { UseAeroCaptionButtons:false } chrome &&
-            chrome.GlassFrameThickness==new Thickness(0),theme+" exactly one caption owner with no extended frame glass");
+            chrome.GlassFrameThickness==new Thickness(0),theme+" exactly one WPF caption owner");
         var hwnd=new WindowInteropHelper(w).Handle;
         if(OperatingSystem.IsWindowsVersionAtLeast(10,0,22621) && GetBackdrop(hwnd,38,out var backdrop,sizeof(int))>=0)
-            Check(backdrop==1,theme+" DWM system backdrop is explicitly disabled");
+            Check(backdrop==(mica?2:1),theme+" DWM backdrop and visible shell agree");
+        if(SystemParameters.HighContrast)Check(!mica,theme+" high contrast keeps solid chrome");
 
         Color ink=Composite(Solid(w.Foreground,"actual window foreground"),surface);
         if(!SystemParameters.HighContrast)

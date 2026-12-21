@@ -14,4 +14,5 @@
  <sys:Double x:Key="LinoControlHeight">32</sys:Double>
  <sys:Double x:Key="LinoRowHeight">40</sys:Double>
  <DropShadowEffect x:Key="LinoOverlayShadow" Color="Black" BlurRadius="18" ShadowDepth="5" Opacity=".19"/>
+ <DropShadowEffect x:Key="LinoWorkspaceShadow" Color="Black" BlurRadius="11" ShadowDepth="1" Opacity=".19"/>
 </ResourceDictionary>

@@ -135,5 +135,52 @@ try {
     Check(!owners.OwnsHeldSpace(managed,ownedSpace.Id) &&
         !owners.CanWrite(ordinaryPeer,ownedFirst.Id) && ownedSpace.SelectedTabId==ownedSecond.Id,
         "closing the owner releases in-memory ownership and leaves the ordinary Space held");
+    // A real user move is an ownership change on the original durable row.
+    var dragModel=new BrowserSession();
+    var dragSpace=new SpaceState{Name="Drag"};
+    var dragFirst=new TabState{Url="https://fixture.test/first"};
+    var dragSecond=new TabState{Url="https://fixture.test/second"};
+    var favorite=new TabState{Url="https://fixture.test/favorite",Kind=TabKind.Favorite};
+    dragSpace.Tabs.AddRange([dragFirst,dragSecond,favorite]);
+    dragSpace.SelectedTabId=dragFirst.Id;
+    var elsewhere=new SpaceState{Name="Elsewhere"};
+    dragModel.Spaces.AddRange([dragSpace,elsewhere]);
+    dragModel.SelectedSpaceId=dragSpace.Id;
+    var moves=new WindowSessions(dragModel);
+    var source=moves.Open();moves.Focus(source);
+    var peer=moves.Open();
+    moves.Select(peer,elsewhere.Id,null);
+    var detached=moves.Open();
+    Check(moves.PrepareDetached(detached,dragSpace.Id)&&!moves.VisibleTabs(detached,dragSpace).Any(),
+        "new detached cursor has no implicit duplicate of the ordinary tabs");
+    Check(!moves.TryTransfer(source,peer,dragSpace.Id,dragFirst.Id)&&
+        !moves.TryTransfer(source,detached,dragSpace.Id,favorite.Id)&&moves.CanWrite(source,dragFirst.Id),
+        "cross-Space and favorite moves are refused before mutating ownership");
+    Check(moves.TryTransfer(source,detached,dragSpace.Id,dragFirst.Id)&&
+        ReferenceEquals(moves.VisibleTabs(detached,dragSpace).Single(),dragFirst)&&
+        !moves.CanAccess(source,dragSpace.Id,dragFirst.Id)&&!moves.CanAccess(peer,dragSpace.Id,dragFirst.Id)&&
+        source.SelectedTab(dragSpace.Id)==dragSecond.Id&&detached.SelectedTab(dragSpace.Id)==dragFirst.Id&&
+        !moves.CanWrite(source,dragFirst.Id)&&moves.CanWrite(detached,dragFirst.Id)&&dragSpace.Tabs.Count==3,
+        "detach moves the same row, changes source selection and writer lease, and leaves every other window without that row");
+    moves.Select(source,dragSpace.Id,dragFirst.Id);
+    Check(source.SelectedTab(dragSpace.Id)==dragSecond.Id&&!moves.CanWrite(source,dragFirst.Id),
+        "stale tab click cannot select or reclaim a transferred row");
+    var detachedNew=new TabState{Url="https://fixture.test/new"};
+    dragSpace.Tabs.Add(detachedNew);moves.OwnNewTab(detached,dragSpace.Id,detachedNew.Id);
+    moves.Select(detached,dragSpace.Id,detachedNew.Id);
+    Check(moves.VisibleTabs(detached,dragSpace).Select(t=>t.Id).ToHashSet().SetEquals([dragFirst.Id,detachedNew.Id])&&
+        !moves.CanAccess(source,dragSpace.Id,detachedNew.Id),
+        "new tabs in detached windows are local, not a second copy in the shared sidebar");
+    dragSpace.Preferences[ManagedSpaceIntent.Preference]="held";
+    Check(!moves.TryTransfer(detached,source,dragSpace.Id,dragFirst.Id),
+        "held managed route prevents moving detached ordinary tabs");
+    dragSpace.Preferences.Remove(ManagedSpaceIntent.Preference);
+    Check(moves.TryTransfer(detached,source,dragSpace.Id,dragFirst.Id)&&
+        moves.TryTransfer(detached,source,dragSpace.Id,detachedNew.Id)&&!moves.HasAssignedTabs(detached)&&
+        moves.VisibleTabs(detached,dragSpace).Count()==0&&dragSpace.Tabs.Count==4,
+        "merge preserves row identity and leaves detached source empty");
+    moves.Close(detached);moves.Close(source);
+    Check(moves.VisibleTabs(peer,dragSpace).Count()==4&&dragSpace.Tabs.Contains(dragFirst)&&dragSpace.Tabs.Contains(detachedNew),
+        "closing assigned window releases ownership back to surviving views without deleting tabs");
     Console.WriteLine($"{tested} window session checks passed.");
 } finally{Directory.Delete(root,true);}

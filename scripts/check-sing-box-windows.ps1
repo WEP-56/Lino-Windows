@@ -1,5 +1,6 @@
 [CmdletBinding()]
-param([Parameter(Mandatory)][switch]$DisposableRunner,[switch]$HostedHttpsTrust,[switch]$CanonicalHttpChain)
+param([Parameter(Mandatory)][switch]$DisposableRunner,[switch]$HostedHttpsTrust,[switch]$CanonicalHttpChain,
+    [ValidateSet('Vless','VMess','Shadowsocks','Trojan','Hysteria2')][string]$AdvancedProtocol)
 
 $ErrorActionPreference = 'Stop'
 if (-not $DisposableRunner -or -not $IsWindows -or -not [Environment]::UserInteractive) {
@@ -23,6 +24,13 @@ if ($CanonicalHttpChain -and ($HostedHttpsTrust -or $env:GITHUB_ACTIONS -cne 'tr
     throw 'The canonical HTTP chain fixture requires its dedicated GitHub-hosted main workflow.'
 }
 
+if ($AdvancedProtocol -and ($HostedHttpsTrust -or $CanonicalHttpChain -or $env:GITHUB_ACTIONS -cne 'true' -or
+    $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or
+    $env:GITHUB_REF -cne 'refs/heads/main' -or
+    $env:GITHUB_WORKFLOW_REF -cne 'WEP-56/Lino-Windows/.github/workflows/windows-managed-protocol.yml@refs/heads/main')) {
+    throw 'Advanced protocol acceptance requires its dedicated hosted main workflow.'
+}
+
 $archiveHash = '61b1041bf371c8c275fca15987419110a1a4f4fae3221d89b40c6b4b84cb9924'
 $asset = 'https://github.com/SagerNet/sing-box/releases/download/v1.14.7/sing-box-1.14.7-windows-amd64.zip'
 $root = Split-Path $PSScriptRoot -Parent
@@ -37,7 +45,11 @@ try {
     $mode = if ($HostedHttpsTrust) { '--hosted-managed-https-trust' }
         elseif ($CanonicalHttpChain) { '--canonical-managed-http-chain' }
         else { '--disposable-sing-box-fixture' }
-    & dotnet run -c Release --project $fixture -- $mode $archive
+    if ($AdvancedProtocol) {
+        & dotnet run -c Release --project $fixture -- --hosted-managed-protocol $archive $AdvancedProtocol
+    } else {
+        & dotnet run -c Release --project $fixture -- $mode $archive
+    }
     if ($LASTEXITCODE -ne 0) {
         throw "Native sing-box fixture failed ($LASTEXITCODE)."
     }

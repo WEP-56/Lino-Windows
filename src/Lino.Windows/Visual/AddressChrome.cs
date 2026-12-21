@@ -38,8 +38,10 @@ public partial class MainWindow
         // Center within this browser lane, including its reserved caption area.
         // Under space pressure, favor editing width over perfect centering.
         double caption=ReferenceEquals(Toolbar.Parent,ToolbarDock)?ToolbarDock.Margin.Right:0;
-        var (left,right)=AddressCapsuleLayout.Insets(ToolbarLayout.ActualWidth,NavButtons.ActualWidth,
-            ToolbarActions.ActualWidth+ToolbarActions.Margin.Left+ToolbarActions.Margin.Right,caption);
+        double navigation=NavButtons.ActualWidth+NavButtons.Margin.Left+NavButtons.Margin.Right;
+        double actions=ToolbarActions.ActualWidth+ToolbarActions.Margin.Left+ToolbarActions.Margin.Right;
+        if(navigation>0&&actions>0)AddressCommandGroup.MaxWidth=620+navigation+actions;
+        var (left,right)=AddressCapsuleLayout.Insets(ToolbarLayout.ActualWidth,navigation,actions,caption);
         var insets=new Thickness(left,0,right,0);
         if(AddressCommandGroup.Margin!=insets)AddressCommandGroup.Margin=insets;
     }
@@ -82,6 +84,7 @@ public partial class MainWindow
         var well=Rounded(panel,"LinoSurfaceRaised",4);
         well.BorderThickness=new Thickness(1);well.Margin=new Thickness(0,4,0,12);
         well.SetResourceReference(Border.BorderBrushProperty,"LinoSeparator");
+        BindLinkDrop(well);
         CompactAddressSlot.Children.Add(well);
     }
 

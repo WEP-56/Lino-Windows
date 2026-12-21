@@ -5,7 +5,9 @@ using Microsoft.Web.WebView2.Core;
 
 namespace Lino.Windows.Engine;
 
-public sealed record BrowserMediaState(string Title, bool Playing, bool HasVideo, double Volume, bool Muted, bool CanSeek = false, bool TabMuted = false);
+public sealed record BrowserMediaState(string Title, bool Playing, bool HasVideo, double Volume, bool Muted,
+    bool CanSeek = false, bool TabMuted = false, bool CanPreviousTrack = false, bool CanNextTrack = false,
+    bool CanPictureInPicture = false, bool PictureInPicture = false, string? DocumentToken = null);
 
 public sealed partial class TabSurface
 {
@@ -52,7 +54,9 @@ public sealed partial class TabSurface
         const title = typeof metadata?.title === 'string' ? metadata.title.slice(0,160)
             .replace(/[\u0000-\u001F\u007F-\u009F\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, ' ')
             .replace(/[\uD800-\uDBFF]$/, '').trim() : '';
-        return [!m.paused, m.videoWidth > 0 && m.videoHeight > 0, m.volume, m.muted, seekWindow() !== null, title];
+        let controls = [false, false, false, false, ''];
+        try { controls = globalThis.__linoMediaControlsV1?.capabilities(m) ?? controls; } catch (_) { }
+        return [!m.paused, m.videoWidth > 0 && m.videoHeight > 0, m.volume, m.muted, seekWindow() !== null, title, ...controls];
         """;
     const string SeekMedia = """
         const bounds = seekWindow();
@@ -116,8 +120,8 @@ public sealed partial class TabSurface
         return eligible[index++];
     }
 
-    static bool CanProbeMedia(Page page) =>
-        !page.Closed && !page.NativeInvalid && page.Core is not null && !page.Loading &&
+    bool CanProbeMedia(Page page) =>
+        !PerformancePaused(page) && !page.Closed && !page.NativeInvalid && page.Core is not null && !page.Loading &&
         page.MediaBlockedNavigation!=page.Navigation && Uri.TryCreate(page.Url,UriKind.Absolute,out var uri) &&
         uri.Scheme is "https" or "http";
 
@@ -127,21 +131,30 @@ public sealed partial class TabSurface
         try
         {
             using var status = await RunMediaAsync(page,SeekWindow+ProbeMedia,2048);
-            if (status?.RootElement is not { ValueKind:JsonValueKind.Array } root || root.GetArrayLength()!=6 ||
+            if (status?.RootElement is not { ValueKind:JsonValueKind.Array } root || root.GetArrayLength()!=11 ||
                 root[0].ValueKind is not (JsonValueKind.True or JsonValueKind.False) ||
                 root[1].ValueKind is not (JsonValueKind.True or JsonValueKind.False) ||
                 root[2].ValueKind != JsonValueKind.Number || !root[2].TryGetDouble(out var volume) ||
                 !double.IsFinite(volume) || root[3].ValueKind is not (JsonValueKind.True or JsonValueKind.False) ||
                 root[4].ValueKind is not (JsonValueKind.True or JsonValueKind.False) ||
-                root[5].ValueKind!=JsonValueKind.String)
+                root[5].ValueKind!=JsonValueKind.String ||
+                root[6].ValueKind is not (JsonValueKind.True or JsonValueKind.False) ||
+                root[7].ValueKind is not (JsonValueKind.True or JsonValueKind.False) ||
+                root[8].ValueKind is not (JsonValueKind.True or JsonValueKind.False) ||
+                root[9].ValueKind is not (JsonValueKind.True or JsonValueKind.False) ||
+                root[10].ValueKind!=JsonValueKind.String)
             {
                 ForgetMedia(page);
                 return;
             }
             if (page.Core is not { } core) return;
             var title=root[5].GetString();
+            string? token = root[10].GetString();
+            if (token?.Length != 32 || !token.All(Uri.IsHexDigit)) token=null;
             var state = new BrowserMediaState(string.IsNullOrWhiteSpace(title)?page.Title:title,root[0].GetBoolean(),root[1].GetBoolean(),
-                Math.Clamp(volume,0,1),root[3].GetBoolean(),root[4].GetBoolean(),core.IsMuted);
+                Math.Clamp(volume,0,1),root[3].GetBoolean(),root[4].GetBoolean(),core.IsMuted,
+                token!=null && root[6].GetBoolean(),token!=null && root[7].GetBoolean(),
+                token!=null && root[8].GetBoolean(),token!=null && root[9].GetBoolean(),token);
             if (media.TryGetValue(page,out var old) && old == state) return;
             media[page]=state;
             MediaChanged?.Invoke(page.TabId,state);
@@ -193,7 +206,7 @@ public sealed partial class TabSurface
         catch (FormatException) { return null; }
     }
 
-    static async Task<JsonDocument?> RunMediaAsync(Page page,string operation,int maxLength)
+    async Task<JsonDocument?> RunMediaAsync(Page page,string operation,int maxLength)
     {
         if (!CanProbeMedia(page) || page.Core is not { } core) return null;
         ulong nav = page.Navigation;

@@ -25,7 +25,7 @@ internal static class ManagedSingBoxConfig
     }
 
     internal static byte[] BuildForTemporaryBrowser(SavedProxyProfile profile,int ingressPort,BackendInboundTls? tls=null,
-        ManagedUpstreamCredentials? credentials=null,SavedProxyProfile? secondHop=null)
+        ManagedUpstreamCredentials? credentials=null,SavedProxyProfile? secondHop=null,ManagedProtocolRoute? protocol=null)
     {
         ValidateIngressPort(ingressPort);
         // Match the request's destination, never the chosen upstream server.
@@ -39,6 +39,13 @@ internal static class ManagedSingBoxConfig
                 "172.16.0.0/12","192.168.0.0/16","::/128","::1/128","::ffff:0:0/96","fc00::/7","fe80::/10"
             ])
         ];
+        if(protocol is not null)
+        {
+            if(credentials is not null || secondHop is not null || tls is null)
+                throw new FormatException("Advanced protocol launch requires one session-only route and a managed backend.");
+            protocol.RequireFor(profile,ingressPort);
+            return SerializeSecret(ingressPort,blocked,tls,writer=>protocol.WriteOutbound(writer,UpstreamTag,ingressPort));
+        }
         if(secondHop is not null)
         {
             if(credentials is not null || tls is null)
@@ -118,20 +125,9 @@ internal static class ManagedSingBoxConfig
             new Log("warn"),[new("http","browser","127.0.0.1",ingressPort,tls)],outbounds,new(finalTag,rules)),Options);
 
     private static byte[] SerializeAuthenticated(int port,Outbound outbound,RejectRule[] rules,BackendInboundTls tls,
-        ManagedUpstreamCredentials credentials)
-    {
-        // Bound inputs are small enough for this initial allocation. The
-        // password is written from a temporary span, never a managed string.
-        var buffer=new ArrayBufferWriter<byte>(32*1024);
-        try
+        ManagedUpstreamCredentials credentials) =>
+        SerializeSecret(port,rules,tls,writer=>
         {
-            using var writer=new Utf8JsonWriter(buffer);
-            writer.WriteStartObject();
-            writer.WritePropertyName("log");
-            JsonSerializer.Serialize(writer,new Log("warn"),Options);
-            writer.WritePropertyName("inbounds");
-            JsonSerializer.Serialize(writer,new[]{new Inbound("http","browser","127.0.0.1",port,tls)},Options);
-            writer.WriteStartArray("outbounds");
             writer.WriteStartObject();
             writer.WriteString("type",outbound.Type);
             writer.WriteString("tag",outbound.Tag);
@@ -146,6 +142,23 @@ internal static class ManagedSingBoxConfig
             if(outbound.Network is not null) writer.WriteString("network",outbound.Network);
             credentials.WriteFields(writer);
             writer.WriteEndObject();
+        });
+
+    private static byte[] SerializeSecret(int port,RejectRule[] rules,BackendInboundTls tls,Action<Utf8JsonWriter> writeOutbound)
+    {
+        // Bound inputs are small enough for this initial allocation. The
+        // password is written from a temporary span, never a managed string.
+        var buffer=new ArrayBufferWriter<byte>(256*1024);
+        try
+        {
+            using var writer=new Utf8JsonWriter(buffer);
+            writer.WriteStartObject();
+            writer.WritePropertyName("log");
+            JsonSerializer.Serialize(writer,new Log("warn"),Options);
+            writer.WritePropertyName("inbounds");
+            JsonSerializer.Serialize(writer,new[]{new Inbound("http","browser","127.0.0.1",port,tls)},Options);
+            writer.WriteStartArray("outbounds");
+            writeOutbound(writer);
             writer.WriteEndArray();
             writer.WritePropertyName("route");
             JsonSerializer.Serialize(writer,new Route(UpstreamTag,rules),Options);

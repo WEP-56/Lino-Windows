@@ -85,6 +85,8 @@ public partial class MainWindow
 
     private IntPtr FrameMessage(IntPtr hwnd,int message,IntPtr wparam,IntPtr lparam,ref bool handled)
     {
+        if(message==0x031E || message==0x02E0) // DWM composition or monitor DPI changed
+            Dispatcher.BeginInvoke(new Action(()=>{ if(ready)ApplyFrameAppearance(IsDarkTheme()); }));
         if(fullscreen)return IntPtr.Zero;
         if(message==NcCalcSize && IsZoomed(hwnd) && lparam!=IntPtr.Zero && TryMonitor(hwnd,out var monitor)){
             // NCCALCSIZE starts with a RECT in both forms. Restrict the custom
@@ -192,9 +194,12 @@ public partial class MainWindow
         ToolbarDock.Margin=new Thickness(0,0,!stacked&&!railOnRight?CaptionControlReserve:0,0);
         UpdateAddressCapsuleInsets();
         double cardTop=fullscreen?0:DockedAddressVisible?CaptionBand:PopupCaptionInset;
-        // The page is the workspace, not an inset card. A top band and the
-        // tonal surface change separate it from the browser controls.
-        Card.Margin=new Thickness(0,cardTop,0,0);
+        // A narrow material gutter and separate shadow differentiate the workspace.
+        // Keep the actual native WebView2 surface rectangular.
+        double inset=fullscreen||SystemParameters.HighContrast?0:5;
+        Card.Margin=new Thickness(inset,cardTop+inset,inset,inset);
+        PageSeam.Visibility=fullscreen||SystemParameters.HighContrast?Visibility.Collapsed:Visibility.Visible;
+        ApplyBrowserMaterial(force:false);
         bool rightNeedsLowerHeader=overlay&&railOnRight&&!DockedAddressVisible;
         Rail.Margin=new Thickness(8,rightNeedsLowerHeader?CaptionBand:0,8,8);
         RailHeader.Margin=new Thickness(0,0,overlay&&railOnRight&&DockedAddressVisible?CaptionControlReserve:0,0);
@@ -218,13 +223,8 @@ public partial class MainWindow
         int corner=fullscreen?1:2;
         DwmSetWindowAttribute(frameHandle,33,ref corner,4); // DWMWA_WINDOW_CORNER_PREFERENCE
 
-        // WPF Fluent's automatic glass is disabled at process startup. Do not
-        // opt this HWND back into DWM painting over our custom caption.
-        if (OperatingSystem.IsWindowsVersionAtLeast(10,0,22621))
-        {
-            int backdropNone=1; // DWMSBT_NONE
-            DwmSetWindowAttribute(frameHandle,38,ref backdropNone,4);
-        }
+        // WPF automatic caption/glass stays disabled. Only explicit DWM
+        // material extension exposes the shell backdrop.
 
         Color color;
         if (TryFindResource("LinoSurfaceWindow") is SolidColorBrush { Color.A:255 } role)
@@ -246,6 +246,11 @@ public partial class MainWindow
         }
         if (HwndSource.FromHwnd(frameHandle)?.CompositionTarget is { } target)
             target.BackgroundColor=color;
+        double inset=fullscreen||SystemParameters.HighContrast?0:5;
+        double cardTop=fullscreen?0:DockedAddressVisible?CaptionBand:PopupCaptionInset;
+        Card.Margin=new Thickness(inset,cardTop+inset,inset,inset);
+        PageSeam.Visibility=fullscreen||SystemParameters.HighContrast?Visibility.Collapsed:Visibility.Visible;
+        ApplyBrowserMaterial(force:true);
     }
 
     [StructLayout(LayoutKind.Sequential)]

@@ -46,6 +46,54 @@ internal static class AgentContract
     internal static bool IsFocusRequest(JsonObject req) =>
         req["method"] is JsonValue v && v.TryGetValue<string>(out var method) && method is "tab.request_focus" or "tab.request_find" or "tab.request_close";
 
+
+    internal const int MaxPageValue=240;
+    internal sealed record PageRequest(string Method,Guid Space,Guid Tab,Guid? Target,string? Value);
+    internal static bool IsPageRequest(string method) => method is "page.request_read" or "page.request_click" or "page.request_fill" or "page.result";
+    internal static bool ReadPageRequest(JsonObject req,out PageRequest? proposal)
+    {
+        proposal=null;
+        if (req["method"] is not JsonValue m || !m.TryGetValue<string>(out var method) ||
+            !IsPageRequest(method) || method=="page.result") return false;
+        bool read=method=="page.request_read",fill=method=="page.request_fill";
+        if (req.Count!=(read?3:fill?5:4) || !ReadId(req["space"],out var space) || !ReadId(req["tab"],out var tab))return false;
+        Guid? target=null;
+        if(!read)
+        {
+            if(!ReadId(req["target"],out var id))return false;
+            target=id;
+        }
+        string? value=null;
+        if(fill)
+        {
+            try
+            {
+                if(req["value"] is not JsonValue v || !v.TryGetValue<string>(out value)||value is null||
+                    value.Length>MaxPageValue || PageLabel(value,MaxPageValue)!=value) return false;
+            }
+            catch(InvalidOperationException){return false;}
+        }
+        proposal=new(method,space,tab,target,value);
+        return true;
+    }
+
+    // No terminal escapes or bidi controls in any text supplied by the page.
+    internal static string PageLabel(string text,int max,bool multiline=false)
+    {
+        var result=new StringBuilder(Math.Min(text.Length,max));
+        for(int offset=0;offset<text.Length && result.Length<max;)
+        {
+            if(Rune.DecodeFromUtf16(text.AsSpan(offset),out var rune,out int width)!=System.Buffers.OperationStatus.Done)
+            {offset++;continue;}
+            offset+=width;
+            if(multiline&&rune.Value=='\n'){result.Append('\n');continue;}
+            if(Rune.GetUnicodeCategory(rune) is UnicodeCategory.Control or UnicodeCategory.Format or
+                UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator or UnicodeCategory.PrivateUse or UnicodeCategory.OtherNotAssigned)continue;
+            if(result.Length+width>max)break;
+            result.Append(rune.ToString());
+        }
+        return result.ToString();
+    }
     internal const int MaxFindQuery = 80;
     internal static bool ReadFindQuery(JsonNode? node, out string? query)
     {

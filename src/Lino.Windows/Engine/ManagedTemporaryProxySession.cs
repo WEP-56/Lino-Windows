@@ -54,9 +54,9 @@ internal sealed class ManagedTemporaryProxySession : IAsyncDisposable
         string archivePath,SavedProxyProfile selected,CancellationToken caller,
         Action? assertNoUpstreamFixture=null,Action<int,Func<int?>,CancellationToken>? observeDeniedFixture=null,
         Func<Socket,CancellationToken,Task>? assertBackendRejectsPlainFixture=null,
-        ManagedUpstreamCredentials? credentials=null,SavedProxyProfile? secondHop=null) =>
+        ManagedUpstreamCredentials? credentials=null,SavedProxyProfile? secondHop=null,ManagedProtocolRoute? protocol=null) =>
         StartOwnedAsync(anchor,()=>(ManagedWebViewProfileTarget.Temporary(freshFolder),new ManagedStartupRoute(selected,secondHop)),
-            archivePath,caller,assertNoUpstreamFixture,observeDeniedFixture,assertBackendRejectsPlainFixture,credentials);
+            archivePath,caller,assertNoUpstreamFixture,observeDeniedFixture,assertBackendRejectsPlainFixture,credentials,protocol);
 
     // A caller can allow V3, but cannot inject hops, credentials, a path for
     // the profile, or a fixture hook. All product callers still allow only V2.
@@ -78,7 +78,7 @@ internal sealed class ManagedTemporaryProxySession : IAsyncDisposable
         Func<(ManagedWebViewProfileTarget Target,ManagedStartupRoute Route)> launchSpec,string archivePath,CancellationToken caller,
         Action? assertNoUpstreamFixture,Action<int,Func<int?>,CancellationToken>? observeDeniedFixture,
         Func<Socket,CancellationToken,Task>? assertBackendRejectsPlainFixture,
-        ManagedUpstreamCredentials? credentials)
+        ManagedUpstreamCredentials? credentials,ManagedProtocolRoute? protocol=null)
     {
         anchor.Dispatcher.VerifyAccess();
         PinnedSingBoxChild? child=null;
@@ -96,6 +96,9 @@ internal sealed class ManagedTemporaryProxySession : IAsyncDisposable
             var selected=launch.Route.First;
             var secondHop=launch.Route.Second;
             var profile=SavedProxyProfiles.Create(selected.Name,selected.Endpoint,[],selected.Id);
+            protocol?.RequireFor(profile);
+            if(protocol is not null && (credentials is not null || secondHop is not null))
+                throw new FormatException("An advanced route must be an independent temporary-window selection.");
             if(secondHop is not null)
             {
                 if(credentials is not null) throw new FormatException("Two-hop launch does not accept upstream credentials.");
@@ -115,7 +118,7 @@ internal sealed class ManagedTemporaryProxySession : IAsyncDisposable
             using var deadline=CancellationTokenSource.CreateLinkedTokenSource(caller);
             deadline.CancelAfter(TimeSpan.FromSeconds(35));
             var token=deadline.Token;
-            child=await Task.Run(()=>PinnedSingBoxChild.StartAsync(archivePath,profile,port,token,credentials,secondHop),token);
+            child=await Task.Run(()=>PinnedSingBoxChild.StartAsync(archivePath,profile,port,token,credentials,secondHop,protocol),token);
             await WaitForOwnedIngressAsync(child,port,token);
             if(assertBackendRejectsPlainFixture is not null)
             {
@@ -126,9 +129,9 @@ internal sealed class ManagedTemporaryProxySession : IAsyncDisposable
             session=new ManagedTemporaryProxySession(anchor,target,child,port,observeDeniedFixture);
             session.lifetime.OwnController(anchor);
             anchorAdopted=true;
-            if(secondHop is not null && (new Uri(profile.Endpoint).Port==session.relay.Port ||
-                new Uri(secondHop.Endpoint).Port==session.relay.Port))
-                throw new FormatException("A chain endpoint cannot share the browser's managed listener port.");
+            if(new Uri(profile.Endpoint).Port==session.relay.Port ||
+                (secondHop is not null && new Uri(secondHop.Endpoint).Port==session.relay.Port))
+                throw new FormatException("A proxy endpoint cannot share the browser's managed listener port.");
             using var stop=token.Register(session.StopAdmission);
             await session.InitializeAsync(token,assertNoUpstreamFixture);
             token.ThrowIfCancellationRequested();

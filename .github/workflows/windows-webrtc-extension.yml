@@ -1,0 +1,27 @@
+name: Native WebRTC extension privacy diagnostic (not product)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  owned-stun:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - name: Compare default and test-only profile extension
+        shell: pwsh
+        run: |
+          ./scripts/ensure-webview2-ci.ps1
+          dotnet build -c Release tests/Lino.WebRtcSentinel.WindowsSmoke
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet run --no-build -c Release --project tests/Lino.WebRtcSentinel.WindowsSmoke -- --extension
+          $result=$LASTEXITCODE
+          if ($result -eq 78) { 'UNSUPPORTED: no confirmed profile-extension setting or valid owned UDP control.' >> $env:GITHUB_STEP_SUMMARY }
+          elseif ($result -eq 0) { 'PASS: controlled loopback STUN only; not a product privacy guarantee.' >> $env:GITHUB_STEP_SUMMARY }
+          exit $result

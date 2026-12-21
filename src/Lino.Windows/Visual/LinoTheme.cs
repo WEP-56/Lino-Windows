@@ -54,10 +54,12 @@ internal static class LinoTheme
         {
             resources["LinoHighContrastAliases"] = true;
             resources["LinoOverlayShadow"] = new DropShadowEffect { Opacity = 0 };
+            resources["LinoWorkspaceShadow"] = new DropShadowEffect { Opacity = 0 };
         }
         else if (!highContrast && resources.Contains("LinoHighContrastAliases"))
         {
             resources.Remove("LinoOverlayShadow");
+            resources.Remove("LinoWorkspaceShadow");
             resources.Remove("LinoHighContrastAliases");
         }
 

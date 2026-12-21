@@ -16,5 +16,6 @@ internal static class ToolWindowAppearance
         });
         TextElement.SetFontFamily(window,new FontFamily("Segoe UI Variable Text, Segoe UI, Microsoft YaHei UI"));
         window.UseLayoutRounding = true;
+        ToolWindowBackdrop.Attach(window);
     }
 }

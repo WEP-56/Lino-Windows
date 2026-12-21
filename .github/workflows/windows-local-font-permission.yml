@@ -1,0 +1,25 @@
+name: Native Local Font Access permission
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  local-font-request:
+    runs-on: windows-2025
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - name: Native opt-in font permission and Space isolation
+        shell: pwsh
+        run: |
+          ./scripts/ensure-webview2-ci.ps1
+          dotnet build -c Release tests/Lino.LocalFonts.WindowsSmoke
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet run --no-build -c Release --project tests/Lino.LocalFonts.WindowsSmoke
+          if ($LASTEXITCODE -eq 78) { 'UNSUPPORTED: native Local Font Access check lacks prerequisites.' >> $env:GITHUB_STEP_SUMMARY }
+          exit $LASTEXITCODE

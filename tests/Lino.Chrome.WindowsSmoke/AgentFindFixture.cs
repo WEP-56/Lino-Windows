@@ -554,7 +554,7 @@ static partial class Program
         if(pid!=Environment.ProcessId) return 0;
         var title=new StringBuilder(100);
         FixtureGetWindowText(dialog,title,title.Capacity);
-        return title.ToString() is "Lino · Confirm find in page" or "Lino · 确认页内查找" or
+        return title.ToString() is "Lino • Confirm page action" or "Lino • 确认网页操作" or "Lino · Confirm find in page" or "Lino · 确认页内查找" or
                         "Lino · Approve local connection" or "Lino · 批准本机连接" or
                         "Lino · Confirm tab close" or "Lino · 确认关闭标签页" or
                         "Lino · Confirm blank tab" or "Lino · 确认打开空白标签页" or

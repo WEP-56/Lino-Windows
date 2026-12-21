@@ -34,13 +34,15 @@ internal sealed class PinnedSingBoxChild : IAsyncDisposable
     internal Process Process => _process ?? throw new InvalidOperationException("The pinned child has not started.");
 
     internal static async Task<PinnedSingBoxChild> StartAsync(string archivePath,SavedProxyProfile profile,
-        int ingressPort,CancellationToken token,ManagedUpstreamCredentials? credentials=null,SavedProxyProfile? secondHop=null)
+        int ingressPort,CancellationToken token,ManagedUpstreamCredentials? credentials=null,SavedProxyProfile? secondHop=null,ManagedProtocolRoute? protocol=null)
     {
         using var ownedCredentials=credentials;
+        using var ownedProtocol=protocol;
         if (!OperatingSystem.IsWindows() || RuntimeInformation.ProcessArchitecture != Architecture.X64)
             throw new PlatformNotSupportedException("The pinned sing-box release requires Windows x64.");
         token.ThrowIfCancellationRequested();
         credentials?.RequireFor(profile);
+        protocol?.RequireFor(profile,ingressPort);
         byte[]? config=null;
         var child=new PinnedSingBoxChild(CreatePrivateDirectory());
         try
@@ -50,8 +52,8 @@ internal sealed class PinnedSingBoxChild : IAsyncDisposable
             string executable=PinnedSingBoxRelease.VerifyAndExtract(archivePath,directory);
             child._files=PinnedSingBoxFileLease.Acquire(archivePath,directory);
             token.ThrowIfCancellationRequested();
-            try {child._tls=BackendTlsMaterial.Create(profile,ingressPort,out config,credentials,secondHop);}
-            finally {credentials?.Dispose();}
+            try {child._tls=BackendTlsMaterial.Create(profile,ingressPort,out config,credentials,secondHop,protocol);}
+            finally {credentials?.Dispose();protocol?.Dispose();}
             token.ThrowIfCancellationRequested();
 
             var start=new ProcessStartInfo(executable)

@@ -67,14 +67,13 @@ public partial class MainWindow
             if(active)wash.SetResourceReference(Border.BackgroundProperty,"LinoStateHover");
             else wash.Background=Brushes.Transparent;
         }
-        grid.PreviewDragOver+=(_,e)=>Highlight(e.Data.GetDataPresent(DragFormat));
+        grid.PreviewDragOver+=(_,e)=>Highlight(DropEffect(e.Data,kind,null,e.AllowedEffects)!=DragDropEffects.None);
         grid.PreviewDragLeave+=(_,_)=>Highlight(false);
         grid.PreviewDrop+=(_,_)=>Highlight(false);
         return grid;
     }
 
-    private const string DragFormat="LinoBrowser.Tab.Private";
-    private Point dragOrigin;
+
     private readonly Dictionary<Guid,ImageSource> icons=new();
     private readonly Dictionary<Guid,(bool Playing,bool Muted)> audio=new();
     private void ReceiveIcon(string id,byte[] png){
@@ -107,12 +106,8 @@ public partial class MainWindow
         }
         AutomationProperties.SetName(item,info.Title);
         if(selected||tile)item.SetResourceReference(BackgroundProperty,"LinoStateHover");
-        item.Click+=(_,_)=>SelectTab(t);item.PreviewMouseLeftButtonDown+=(_,e)=>dragOrigin=e.GetPosition(item);
-        item.PreviewMouseMove+=(_,e)=>{
-            if(e.LeftButton!=MouseButtonState.Pressed)return;var here=e.GetPosition(item);
-            if(Math.Abs(here.X-dragOrigin.X)<SystemParameters.MinimumHorizontalDragDistance&&Math.Abs(here.Y-dragOrigin.Y)<SystemParameters.MinimumVerticalDragDistance)return;
-            DragDrop.DoDragDrop(item,new DataObject(DragFormat,t.Id.ToString()),DragDropEffects.Move);
-        };
+        item.Click+=(_,_)=>SelectTab(t);
+        BindTabDrag(item,t);
         item.PreviewMouseDown+=(_,e)=>{if(e.ChangedButton==MouseButton.Middle){e.Handled=true;CloseTab(t);}};
         item.ContextMenu=TabMenu(t);g.Children.Add(item);
         if(selected)
@@ -146,12 +141,14 @@ public partial class MainWindow
             var mute=IconButton(sound.Muted?"Mute":"Sound",sound.Muted?L("Unmute tab","取消静音"):L("Mute tab","静音标签"),()=>Surface.SetMuted(t.Id.ToString(),!sound.Muted));
             mute.Width=20;mute.Height=20;mute.MinHeight=0;mute.Padding=new Thickness(0);mute.HorizontalAlignment=HorizontalAlignment.Right;mute.VerticalAlignment=tile?VerticalAlignment.Bottom:VerticalAlignment.Center;mute.Margin=new Thickness(0,0,tile?1:25,0);g.Children.Add(mute);
         }
+        AttachTabHover(item,t);
         WireDrop(g,t.Kind,t.Id);return g;
     }
     // An old flyout can outlive the latch or its original tab. In a held
     // window, only a live tab in the exact writable managed Space may mutate.
     private bool CanActOnShellTab(TabState tab) =>
-        !HasManagedPersistentLatch || Space.Tabs.Any(candidate=>ReferenceEquals(candidate,tab)) && CanWriteWindowSpace(Space.Id);
+        profile.Windows.CanAccess(cursor,Space.Id,tab.Id) &&
+        (!HasManagedPersistentLatch || Space.Tabs.Any(candidate=>ReferenceEquals(candidate,tab)) && CanWriteWindowSpace(Space.Id));
 
     private ContextMenu TabMenu(TabState t){
         var m=new ContextMenu();
@@ -166,19 +163,6 @@ public partial class MainWindow
         AddMenu(m,L("Duplicate tab","复制标签页"),()=>{if(CanActOnShellTab(t))OpenUrl(t.Url);});
         if(!HasManagedPersistentLatch&&session.Spaces.Count>1){var move=new MenuItem{Header=L("Move to Space","移至空间")};foreach(var dest in session.Spaces.Where(x=>x.Id!=Space.Id)){var s=new MenuItem{Header=dest.Icon+"  "+dest.Name};s.Click+=(_,_)=>MoveTab(t,dest);move.Items.Add(s);}m.Items.Add(move);}
         m.Items.Add(new Separator());AddMenu(m,L("Close tab","关闭标签页"),()=>CloseTab(t));return m;
-    }
-    private void WireDrop(FrameworkElement element,TabKind kind,Guid? before=null){
-        // Reusable sections are re-rendered; avoid accumulating handlers. Row elements are transient.
-        if(element.AllowDrop)return;
-        element.AllowDrop=true;
-        bool CanDropHere() => !HasManagedPersistentLatch || CanWriteWindowSpace(Space.Id) &&
-            (before is not { } target || Space.Tabs.Any(tab=>tab.Id==target));
-        element.DragOver+=(_,e)=>{e.Effects=CanDropHere()&&e.Data.GetDataPresent(DragFormat)&&e.Data.GetData(DragFormat) is string?DragDropEffects.Move:DragDropEffects.None;e.Handled=true;};
-        element.Drop+=(_,e)=>{
-            if(!CanDropHere()){e.Effects=DragDropEffects.None;e.Handled=true;return;}
-            if(e.Data.GetData(DragFormat) is not string raw||!Guid.TryParse(raw,out var id)||Space.Tabs.FirstOrDefault(x=>x.Id==id) is not {} t)return;
-            e.Handled=true; if(before==id)return;t.Kind=kind;t.SavedUrl=kind==TabKind.Normal?null:t.SavedUrl??t.Url;Space.Tabs.Remove(t);int index=before.HasValue?Space.Tabs.FindIndex(x=>x.Id==before.Value):0;Space.Tabs.Insert(Math.Max(0,index),t);ProfileChanged();
-        };
     }
     private void DrawShortcuts(){
         if(Active!=null)return;
@@ -217,6 +201,7 @@ public partial class MainWindow
     }
     private string[]? EditFields(string title,params (string Label,string Value)[] fields){
         var w=new Window{Title=title,Owner=this,Width=390,SizeToContent=SizeToContent.Height,ResizeMode=ResizeMode.NoResize,ShowInTaskbar=false,WindowStartupLocation=WindowStartupLocation.CenterOwner};
+        ToolWindowAppearance.Apply(w);
         var body=new StackPanel{Margin=new Thickness(20)};var boxes=new List<TextBox>();
         var heading=Label(title,20);heading.FontWeight=FontWeights.SemiBold;heading.Margin=new Thickness(0,0,0,14);body.Children.Add(heading);
         foreach(var (label,value) in fields){var l=Label(label,12,"Secondary");l.Margin=new Thickness(0,6,0,4);body.Children.Add(l);var input=new TextBox{Text=value,Padding=new Thickness(8,6,8,6)};AutomationProperties.SetName(input,label);boxes.Add(input);body.Children.Add(input);}

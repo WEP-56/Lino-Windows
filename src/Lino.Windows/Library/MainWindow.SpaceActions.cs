@@ -24,15 +24,19 @@ public partial class MainWindow
     {
         VerifyAccess();
         using var credentials=selection.Credentials;
+        using var protocol=selection.Protocol;
         bool IsLive(SavedProxyProfile profile)=>settings.SavedProxies.Count(p=>p.Id==profile.Id)==1 &&
             settings.SavedProxies.Contains(profile);
         var secondHop=selection.SecondHop;
-        bool SelectionIsLive()=>IsLive(selection.Profile) && (secondHop is null || IsLive(secondHop)) &&
+        bool SelectionIsLive()=>protocol is not null
+            ? selection.Profile==protocol.Profile && secondHop is null && selection.Preset is null && credentials is null
+            : IsLive(selection.Profile) && (secondHop is null || IsLive(secondHop)) &&
             (selection.Preset is null || (credentials is null &&
                 ManagedTemporarySpaceDialog.SelectPreset(selection.Preset,selection.ArchivePath,settings.SavedProxies,
                     settings.SavedHttpChains ?? []) is { } resolved && resolved.Profile==selection.Profile && resolved.SecondHop==secondHop));
         if (ExcludesPublicIntegrations || !ready || !SelectionIsLive() || cancellationToken.IsCancellationRequested) return null;
         credentials?.RequireFor(selection.Profile);
+        protocol?.RequireFor(selection.Profile);
         if(secondHop is not null)
         {
             if(credentials is not null) throw new FormatException("Two-hop launch does not accept upstream credentials.");
@@ -61,7 +65,7 @@ public partial class MainWindow
             string folder=ManagedTemporaryProxySession.FreshTemporaryFolder();
             anchorTransferred=true;
             window.managedStartup=ManagedTemporaryProxySession.StartAsync(anchor,folder,selection.ArchivePath,selection.Profile,token,
-                credentials:credentials,secondHop:secondHop);
+                credentials:credentials,secondHop:secondHop,protocol:protocol);
             var scope=await window.managedStartup;
             token.ThrowIfCancellationRequested();
             if (!ready || !SelectionIsLive()) throw new InvalidOperationException("The selected saved route changed.");
@@ -121,6 +125,7 @@ public partial class MainWindow
         {
             var selection=ManagedTemporarySpaceDialog.Choose(this,settings.SavedProxies,settings.SavedHttpChains ?? []);
             using var credentials=selection?.Credentials; // Also clean up if the owner closed in the dialog.
+            using var protocol=selection?.Protocol;
             if (selection is null || ownerClosed.IsCancellationRequested) return;
             if (await OpenManagedTemporarySpaceAsync(selection,ownerClosed.Token) is null)
                 ReportFailure();

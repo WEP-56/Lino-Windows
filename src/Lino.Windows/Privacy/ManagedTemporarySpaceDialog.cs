@@ -12,12 +12,12 @@ namespace Lino.Windows.Privacy;
 internal static class ManagedTemporarySpaceDialog
 {
     internal sealed record Selection(SavedProxyProfile Profile,string ArchivePath,ManagedUpstreamCredentials? Credentials=null,
-        SavedProxyProfile? SecondHop=null,SavedHttpProxyChain? Preset=null);
+        SavedProxyProfile? SecondHop=null,SavedHttpProxyChain? Preset=null,ManagedProtocolRoute? Protocol=null);
 
     // Enable only after the real window-to-pinned-child HTTPS path is verified.
     private static readonly bool SessionHttpsAuthenticationEnabled=false;
     // Only enable after the native route can prove authenticated CONNECT and rejection.
-    private static readonly bool SessionSocksAuthenticationEnabled=false;
+    private static readonly bool SessionSocksAuthenticationEnabled=true;
 
     internal static bool CanUseSessionCredentials(SavedProxyProfile profile) =>
         (SessionHttpsAuthenticationEnabled && profile.Endpoint.StartsWith("https://",StringComparison.Ordinal)) ||
@@ -140,6 +140,19 @@ internal static class ManagedTemporarySpaceDialog
         body.Children.Add(archiveCard);
 
         Selection? result = null;
+        if(ManagedProtocolDialog.Enabled.Count>0)
+        {
+            var advanced=ToolWindow.Button(L("Advanced protocol…","高级代理协议…"),()=>{
+                if(archivePath is not { } path) return;
+                var protocol=ManagedProtocolDialog.Choose(dialog);
+                if(protocol is null) return;
+                result=new(protocol.Profile,path,Protocol:protocol);
+                dialog.DialogResult=true;
+            });
+            advanced.IsEnabled=false;
+            choose.Click+=(_,_)=>advanced.IsEnabled=archivePath is not null;
+            body.Children.Add(advanced);
+        }
         var buttons = new StackPanel
         {
             Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right,
@@ -226,10 +239,10 @@ internal static class ManagedTemporarySpaceDialog
         try
         {
             if(dialog.ShowDialog()==true) return result;
-            result?.Credentials?.Dispose();
+            result?.Credentials?.Dispose();result?.Protocol?.Dispose();
             return null;
         }
-        catch {result?.Credentials?.Dispose();throw;}
+        catch {result?.Credentials?.Dispose();result?.Protocol?.Dispose();throw;}
     }
 
     private static bool CanPair(SavedProxyProfile first,SavedProxyProfile second)
@@ -263,6 +276,7 @@ internal static class ManagedTemporarySpaceDialog
             warning.TextWrapping=TextWrapping.Wrap;
             body.Children.Add(warning);
             acknowledge=new CheckBox {Content=L("I understand this proxy-hop risk","我了解此连接风险"),Margin=new Thickness(0,6,0,8)};
+            AutomationProperties.SetName(acknowledge,L("Accept SOCKS5 plaintext proxy-hop risk","确认 SOCKS5 明文连接风险"));
             body.Children.Add(acknowledge);
         }
         string userLabel=L("Proxy username","代理用户名");

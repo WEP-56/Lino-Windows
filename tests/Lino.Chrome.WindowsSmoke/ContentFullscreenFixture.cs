@@ -60,7 +60,27 @@ sealed class ContentFullscreenFixture : IDisposable
                     </script>
                     """ : destination == "/find-in-page"
                     ? "<!doctype html><title>Find fixture ready</title><p>FIND-LINO</p><p>FIND-LINO</p>"
-                    : "<!doctype html><title>Fullscreen fixture next tab</title><p>Second local tab</p>";
+                    : destination=="/agent-page" ? """
+                    <!doctype html><meta charset=utf-8><title>Agent fixture ready</title>
+                    <style>body{font:16px sans-serif;margin:12px}button,input{display:block;margin:4px}</style>
+                    <p>AGENT-VISIBLE-MARKER</p><p hidden>HIDDEN-FIXTURE-MARKER</p>
+                    <div style="position:absolute;left:-2000px;top:20px">OFFSCREEN-FIXTURE-MARKER</div>
+                    <div style="position:absolute;left:220px;top:90px;width:240px;height:24px">OCCLUDED-FIXTURE-MARKER</div>
+                    <div style="position:absolute;left:218px;top:88px;width:260px;height:30px;background:white;z-index:10"></div>
+                    <button type=button id=click>Click marker</button>
+                    <input id=ordinary placeholder="Enter ordinary text" value="EXISTING-FIELD-VALUE" autocomplete=off>
+                    <form><input type=password aria-label="Password" value="PASSWORD-FIXTURE-MARKER">
+                    <input type=submit value="Submit"></form>
+                    <input name=token placeholder="TOKEN-FIXTURE-MARKER" value="SECRET">
+                    <button type=button hidden>Hidden button</button>
+                    <a href="https://example.invalid/">External link</a>
+                    <a href="/agent-page" target="_blank">New-window link</a>
+                    <a href="/agent-page" ping="/other">Pinging link</a>
+                    <script>
+                    document.querySelector('#click').onclick=()=>document.title='Agent fixture clicked';
+                    document.querySelector('#ordinary').oninput=e=>{if(e.target.value==='hello Lino')document.title='Agent fixture filled';};
+                    </script>
+                    """ : "<!doctype html><title>Fullscreen fixture next tab</title><p>Second local tab</p>";
                 var body = Encoding.UTF8.GetBytes(contents);
                 await socket.WriteAsync(Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n"),token);
                 await socket.WriteAsync(body,token);

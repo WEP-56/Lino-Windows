@@ -199,7 +199,7 @@ public partial class MainWindow
             bool Matches(string text)=>text.Contains(query,StringComparison.CurrentCultureIgnoreCase);
             if(engine==null)
             {
-                foreach(var tab in Space.Tabs.Where(t=>t.Id!=Active?.Id&&(Matches(DisplayTitle(t))||Matches(t.Url))).Take(3))
+                foreach(var tab in VisibleTabs(Space).Where(t=>t.Id!=Active?.Id&&(Matches(DisplayTitle(t))||Matches(t.Url))).Take(3))
                     AddRow("Tab",DisplayTitle(tab),L("Switch to tab  ·  ","切换标签页  ·  ")+HostTitle(tab.Url),()=>{
                         if(embedded)CollapseHomeLauncher(moveFocus:false);else CloseModalLauncher();SelectTab(tab);
                     });
@@ -312,7 +312,7 @@ public partial class MainWindow
     }
     private void CloseModalLauncher(){if(launcher!=null)launcher.IsOpen=false;}
     private void CloseLauncher(){CloseModalLauncher();CollapseHomeLauncher(moveFocus:true);}
-    private void StepTab(int amount){var all=Space.Tabs.OrderByDescending(t=>t.Kind).ToList();if(all.Count==0)return;int pos=all.FindIndex(t=>t.Id==Active?.Id);SelectTab(all[(pos+amount+all.Count)%all.Count]);}
+    private void StepTab(int amount){var all=VisibleTabs(Space).OrderByDescending(t=>t.Kind).ToList();if(all.Count==0)return;int pos=all.FindIndex(t=>t.Id==Active?.Id);SelectTab(all[(pos+amount+all.Count)%all.Count]);}
     private void Zoom(double change,bool reset=false){if(Active==null)return;double current=scale.GetValueOrDefault(Active.Id,1);double next=reset?1:Math.Clamp(Math.Round(current+change,2),.25,5);scale[Active.Id]=next;Surface.SetZoom(next);}
     private bool HandleShortcut(Key k,ModifierKeys m)=>DispatchShortcut(k,m,false);
     private bool DispatchShortcut(Key k,ModifierKeys m,bool afterWebViewCallback,string? guestTabId=null){
@@ -332,7 +332,7 @@ public partial class MainWindow
                 Key.F=>OpenFind,Key.OemComma=>OpenSettings,Key.Tab=>()=>StepTab(1),
                 Key.D=>()=>{if(!privateMode&&Active is {} a)SetKind(a,a.Kind==TabKind.Pinned?TabKind.Normal:TabKind.Pinned);},
                 Key.P=>Surface.Print,Key.OemPlus or Key.Add=>()=>Zoom(.1),Key.OemMinus or Key.Subtract=>()=>Zoom(-.1),
-                Key.D0 or Key.NumPad0=>()=>Zoom(0,true),>=Key.D1 and <=Key.D9=>()=>{var tabs=Space.Tabs.OrderByDescending(x=>x.Kind).ToList();int i=(int)k-(int)Key.D1;if(i<tabs.Count)SelectTab(tabs[i]);},
+                Key.D0 or Key.NumPad0=>()=>Zoom(0,true),>=Key.D1 and <=Key.D9=>()=>{var tabs=VisibleTabs(Space).OrderByDescending(x=>x.Kind).ToList();int i=(int)k-(int)Key.D1;if(i<tabs.Count)SelectTab(tabs[i]);},
                 _=>null};
         }else if(m==(ModifierKeys.Control|ModifierKeys.Shift)){
             action=k switch{Key.N=>NewPrivateWindow,Key.T=>Reopen,Key.C=>CopyActiveAddress,Key.D=>ToggleToolbar,Key.S=>ToggleFloatingRail,Key.O=>()=>OpenLibrary("Bookmarks"),Key.Tab=>()=>StepTab(-1),Key.OemPlus=>()=>Zoom(.1),_=>null};

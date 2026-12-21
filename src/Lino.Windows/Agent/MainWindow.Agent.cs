@@ -55,7 +55,7 @@ public partial class MainWindow
             focused.session.Spaces.FirstOrDefault(s => s.Id == allowed) is not { } scope) return [];
         return [new AgentSpace(
             scope.Id.ToString(), scope.Name, scope.Icon, true,
-            scope.Tabs.Select(t => {
+            focused.VisibleTabs(scope).Select(t => {
                 var id = t.Id.ToString();
                 var info = focused.LocalDetails(t);
                 return new AgentTab(id, info.Title, info.Url, t.Id == focused.cursor.SelectedTab(scope.Id),
@@ -65,7 +65,13 @@ public partial class MainWindow
 
     internal IReadOnlyList<LocalAgentGrants.Connection> AgentConnections =>
         IsLocalAgentListening ? agentGrants.List() : [];
-    internal bool RevokeAgentConnection(int id) => IsLocalAgentListening && agentGrants.Revoke(id);
+    internal bool RevokeAgentConnection(int id)
+    {
+        if(!IsLocalAgentListening||!agentGrants.Revoke(id))return false;
+        if(agentPageSelection is { } selection&&agentGrants.Find(selection.Claim) is null)ForgetAgentPage(selection.Claim);
+        if(agentPageWork is { } work&&agentGrants.Find(work.Claim) is null)ForgetAgentPage(work.Claim);
+        return true;
+    }
 
     private static (JsonObject Reply,Action<bool>? Complete) DispatchLocalAgentRequest(JsonObject request)
     {
@@ -81,7 +87,7 @@ public partial class MainWindow
             if(request.Count!=1)return (Denied(),null);
             if(agentPendingClaim==claim)agentPendingClaim=null;
             else if(grant is null)return (Denied(),null);
-            if(grant is not null)agentGrants.Revoke(grant.Id);
+            if(grant is not null)agentGrants.Revoke(grant.Id); ForgetAgentPage(claim);
             return (new JsonObject { ["ok"]=true,["text"]="Local connection revoked." },null);
         }
         if (method=="session.request")
@@ -126,6 +132,8 @@ public partial class MainWindow
         }
         if (grant is null)return (Denied(),null);
         bool HasGrant()=>ReferenceEquals(agentGrants.Find(claim),grant);
+        if(AgentContract.IsPageRequest(method))
+            return DispatchAgentPage(request,method,claim,grant.SpaceId,HasGrant);
         if(method=="tab.request_address_draft")
         {
             if(request.Count!=3 || !AgentContract.ReadId(request["space"],out var space) ||
@@ -247,14 +255,14 @@ public partial class MainWindow
         bool find = request.FindQuery != null, close = request.Close;
         if (w == null || !w.AgentTabRequestAvailable(request.SpaceId,find,close) ||
             w.Active is not { } active || (active.Id == request.TabId) != (find || close) ||
-            w.Space.Tabs.FirstOrDefault(t => t.Id == request.TabId) is not { } target || close && target.Kind != TabKind.Normal ||
+            w.VisibleTabs(w.Space).FirstOrDefault(t => t.Id == request.TabId) is not { } target || close && target.Kind != TabKind.Normal ||
             w.ReadAgentTabDocument(active.Id) is not { } currentDocument ||
             w.ReadAgentTabDocument(target.Id) is not { } targetDocument) return null;
 
         var workspacePreference=w.settings.AgentWorkspaceId;
         bool StillCurrent() => hasGrant() && ReferenceEquals(agentHost, host) && w.settings.AgentWorkspaceId==workspacePreference &&
             w.AgentTabRequestAvailable(request.SpaceId,find,close) &&
-            w.Active == active && w.Space.Tabs.Contains(target) && (!close || target.Kind == TabKind.Normal) &&
+            w.Active == active && w.VisibleTabs(w.Space).Contains(target) && (!close || target.Kind == TabKind.Normal) &&
             ReferenceEquals(w.ReadAgentTabDocument(active.Id), currentDocument) &&
             ReferenceEquals(w.ReadAgentTabDocument(target.Id), targetDocument);
 
@@ -305,5 +313,5 @@ public partial class MainWindow
         return state;
     }
 
-    private static void StopAgentHost() { agentPendingClaim=null; agentGrants.RevokeAll(); agentHost?.Dispose(); agentHost = null; }
+    private static void StopAgentHost() { agentPendingClaim=null; ForgetAgentPage(); agentGrants.RevokeAll(); agentHost?.Dispose(); agentHost = null; }
 }

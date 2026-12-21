@@ -80,7 +80,7 @@ int calls = 0;
 Task<JsonObject> Call(JsonObject req) { calls++; return Task.FromResult(AgentContract.Query(req, spaces)); }
 Task<JsonObject?> Rpc(string json) => Mcp.Handle(JsonNode.Parse(json), Call);
 Check(await Rpc("""{"jsonrpc":"2.0","method":"notifications/initialized"}""") == null, "notification");
-Check((await Rpc("""{"jsonrpc":"2.0","id":"abc","method":"tools/list"}"""))!["result"]!["tools"]!.AsArray().Count == 9, "advertised tools including explicit connect and disconnect");
+Check((await Rpc("""{"jsonrpc":"2.0","id":"abc","method":"tools/list"}"""))!["result"]!["tools"]!.AsArray().Count == 13, "advertised tools including explicit connect and disconnect");
 Check((await Rpc("""{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"lino_tab","arguments":{"action":"list","space":"s1"}}}"""))!["result"]!["content"]![0]!["text"]?.ToString().Contains("sub.example") == true, "MCP reads actual scope");
 Check((await Rpc("""{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"lino_tab","arguments":{"action":"open"}}}"""))!["error"] != null && calls == 1,"read-only method boundary");
 var focusArgs = new JsonObject {
@@ -181,6 +181,26 @@ Check((string?)forwarded?["method"]=="tab.request_address_draft" && (string?)for
 forwarded=null; addressArgs["url"]=invalidDrafts[1];
 Check((await FocusRpc(addressArgs,"lino_request_address_draft"))!["error"]!=null && forwarded is null,
     "MCP rejects a local URL before reaching the browser");
+var pageArgs=new JsonObject { ["space"]=focusArgs["space"]!.DeepClone(),["tab"]=focusArgs["tab"]!.DeepClone() };
+await FocusRpc(pageArgs,"lino_request_page_read");
+Check((string?)forwarded?["method"]=="page.request_read" && AgentContract.ReadPageRequest(forwarded!,out var read) &&
+    read is { Target:null, Value:null },"strict page read proposal");
+pageArgs["target"]=Guid.NewGuid().ToString();
+await FocusRpc(pageArgs,"lino_request_page_click");
+Check((string?)forwarded?["method"]=="page.request_click" && AgentContract.ReadPageRequest(forwarded!,out var click) &&
+    click!.Target!=null,"strict page click proposal");
+pageArgs["value"]="ordinary text";
+await FocusRpc(pageArgs,"lino_request_page_fill");
+Check((string?)forwarded?["method"]=="page.request_fill" && AgentContract.ReadPageRequest(forwarded!,out var fill) &&
+    fill!.Value=="ordinary text","strict page fill proposal");
+foreach(var invalid in new[]{"hello\nworld","hello\u202eworld",new string('x',AgentContract.MaxPageValue+1)})
+{
+    pageArgs["value"]=invalid;forwarded=null;
+    Check((await FocusRpc(pageArgs,"lino_request_page_fill"))!["error"]!=null && forwarded==null,"invalid page field value rejected");
+}
+pageArgs["value"]="safe";pageArgs["selector"]="#secret";forwarded=null;
+Check((await FocusRpc(pageArgs,"lino_request_page_fill"))!["error"]!=null && forwarded==null,"arbitrary page selectors rejected");
+Check(AgentContract.PageLabel("hello\u001b\u202eworld\nagain",32,true)=="helloworld\nagain","page text strips controls and bidi formatting");
 using var ms = new MemoryStream();
 await AgentContract.WriteAsync(ms,list,AgentContract.ReplyLimit,default); ms.Position=0;
 Check(JsonNode.DeepEquals(list,await AgentContract.ReadAsync(ms,AgentContract.ReplyLimit,default)),"frame round trip");

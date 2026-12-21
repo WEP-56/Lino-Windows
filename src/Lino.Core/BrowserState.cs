@@ -68,6 +68,7 @@ public sealed class BrowserSettings
     public bool AgentTabCloseEnabled { get; set; }
     public bool AgentBlankTabEnabled { get; set; }
     public bool AgentAddressDraftEnabled { get; set; }
+    public bool AgentPageActionsEnabled { get; set; }
     // Retain the serialized preference name for existing settings files.
     public bool AutoPictureInPicture { get; set; } = true;
     public bool RestoreSession { get; set; } = true;
@@ -76,6 +77,9 @@ public sealed class BrowserSettings
     public bool ShowToolbar { get; set; } = true;
     public bool ShowFullAddress { get; set; } = true;
     public double SidebarWidth { get; set; } = 260;
+    // 0 = off; otherwise the selected number of idle background minutes.
+    public int BackgroundTabSleepMinutes { get; set; }
+    public bool TabHoverPreviewEnabled { get; set; } = true;
 }
 
 public sealed record BookmarkEntry(string Url, string Title, DateTimeOffset AddedAt);

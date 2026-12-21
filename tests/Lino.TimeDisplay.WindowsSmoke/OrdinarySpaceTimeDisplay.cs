@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
@@ -16,9 +17,10 @@ internal static partial class Program
         Console.WriteLine("Phase: verify persisted ordinary Space settings through production TabSurface.");
         var root = Directory.CreateTempSubdirectory("Lino-OrdinaryTimeDisplay-");
         var db = Path.Combine(root.FullName, "Synthetic.sqlite");
-        var a = new SpaceState { Name = "Synthetic Tokyo", Preferences = new() { [BrowserTimeDisplay.Preference] = Tokyo } };
-        var b = new SpaceState { Name = "Synthetic New York", Preferences = new() { [BrowserTimeDisplay.Preference] = NewYork } };
+        var a = new SpaceState { Name = "Synthetic Tokyo", Preferences = new() { [BrowserTimeDisplay.Preference] = Tokyo, [BrowserLanguage.Preference]=BrowserLanguage.MatchTimeDisplay } };
+        var b = new SpaceState { Name = "Synthetic New York", Preferences = new() { [BrowserTimeDisplay.Preference] = NewYork, [BrowserLanguage.Preference]=BrowserLanguage.MatchTimeDisplay } };
         var normal = new SpaceState { Name = "Synthetic default" };
+        var defaultMatch = new SpaceState { Name="Synthetic match system",Preferences=new() { [BrowserLanguage.Preference]=BrowserLanguage.MatchTimeDisplay } };
         var invalid = new SpaceState { Name = "Synthetic invalid", Preferences = new() { [BrowserTimeDisplay.Preference] = InvalidZone } };
         Sample[] otherExpected =
         [
@@ -31,7 +33,7 @@ internal static partial class Program
         var otherSpaces = otherExpected.Select(expect => new SpaceState
         {
             Name = "Synthetic " + expect.Zone,
-            Preferences = new() { [BrowserTimeDisplay.Preference] = expect.Zone }
+            Preferences = new() { [BrowserTimeDisplay.Preference] = expect.Zone, [BrowserLanguage.Preference]=BrowserLanguage.MatchTimeDisplay }
         }).ToArray();
         Require(BrowserTimeDisplay.Choices.Select(option => option.Tag).ToHashSet(StringComparer.Ordinal)
             .SetEquals(otherExpected.Select(expect => expect.Zone).Concat([Tokyo, NewYork])),
@@ -39,7 +41,7 @@ internal static partial class Program
         using (var write = new BrowserStore(db))
         {
             var seed = write.LoadSession();
-            seed.Spaces = [a, b, normal, invalid, ..otherSpaces];
+            seed.Spaces = [a, b, normal, defaultMatch, invalid, ..otherSpaces];
             seed.SelectedSpaceId = a.Id;
             write.SaveSession(seed);
         }
@@ -49,18 +51,26 @@ internal static partial class Program
             prefs[b.Id.ToString()][BrowserTimeDisplay.Preference] == NewYork &&
             !prefs[normal.Id.ToString()].ContainsKey(BrowserTimeDisplay.Preference), "Time-display preferences did not reopen independently.");
 
+        Require(BrowserLanguage.Selection(prefs[a.Id.ToString()])==BrowserLanguage.MatchTimeDisplay &&
+            BrowserLanguage.Resolve(prefs[a.Id.ToString()])=="ja" && BrowserLanguage.Resolve(prefs[b.Id.ToString()])=="en-US" &&
+            BrowserLanguage.Resolve(prefs[defaultMatch.Id.ToString()]) is null &&
+            BrowserLanguage.Resolve(new Dictionary<string,string>{{"[dummy]","ignored"},{BrowserTimeDisplay.Preference,Tokyo},{BrowserLanguage.Preference,"fr"}})=="fr",
+            "Saved language mode or manual override resolution failed.");
         using var origin = new TcpListener(IPAddress.Loopback, 0);
         origin.Server.ExclusiveAddressUse = true;
         origin.Start();
         int port = ((IPEndPoint)origin.LocalEndpoint).Port;
         string blocked = "/blocked-" + Guid.NewGuid().ToString("N");
         int blockedHits = 0;
+        var primaryLanguages=new ConcurrentDictionary<string,string>(StringComparer.Ordinal);
+        string? baselineLanguage=null;
         using var serverStop = CancellationTokenSource.CreateLinkedTokenSource(token);
         var serving = ServeAsync(serverStop.Token);
         using var surface = new TabSurface
         {
             ProfileRoot = Path.Combine(root.FullName, "Profiles"),
-            TimeDisplayZoneForSpace = id => prefs[id].GetValueOrDefault(BrowserTimeDisplay.Preference)
+            TimeDisplayZoneForSpace = id => prefs[id].GetValueOrDefault(BrowserTimeDisplay.Preference),
+            LanguageForSpace=id=>BrowserLanguage.Resolve(prefs[id])
         };
         host.Children.Add(surface);
         string? invalidError = null;
@@ -69,6 +79,7 @@ internal static partial class Program
         try
         {
             var baseline = await OpenAsync(normal);
+            Require(await OpenAsync(defaultMatch)==baseline,"Match mode without a manual zone changed system time.");
             var tokyo = await OpenAsync(a);
             Require(tokyo == new Sample(Tokyo, -540, -540), "Production Tokyo Space first-script values differed.");
             Require(await OpenAsync(b) == new Sample(NewYork, 300, 240), "Production New York Space first-script values differed.");
@@ -86,7 +97,7 @@ internal static partial class Program
             Require(await OpenAsync(a) == tokyo, "Production Tokyo Space changed after visiting the other synthetic Spaces.");
             Require(await OpenAsync(normal) == baseline, "Production default Space inherited a custom display value.");
             Require(Volatile.Read(ref blockedHits) == 0, "Invalid production time zone opened its pending URL.");
-            Console.WriteLine("PASS ordinary Spaces: settings persisted, exact first script in A/B and reopen, default unaffected, invalid navigation blocked.");
+            Console.WriteLine("PASS ordinary Spaces: settings persisted, exact first script and actual Accept-Language on owned origin, default unaffected, invalid navigation blocked.");
         }
         finally
         {
@@ -117,8 +128,24 @@ internal static partial class Program
                             .WaitAsync(perPage.Token));
                         var value = data.RootElement;
                         if (value.ValueKind == JsonValueKind.Object && value.GetProperty("nonce").GetString() == nonce)
+                        {
+                            Require(primaryLanguages.TryGetValue(nonce,out string? actualLanguage) && !string.IsNullOrWhiteSpace(actualLanguage),
+                                "Owned navigation did not report the Accept-Language header.");
+                            string? expected = prefs[space.Id.ToString()].GetValueOrDefault(BrowserTimeDisplay.Preference) switch
+                            {
+                                "Asia/Shanghai" => "zh-CN",
+                                "Asia/Tokyo" => "ja",
+                                "Asia/Singapore" => "en-SG",
+                                "Europe/London" => "en-GB",
+                                "America/New_York" or "America/Los_Angeles" => "en-US",
+                                _ => baselineLanguage
+                            };
+                            if(space==normal && baselineLanguage is null) baselineLanguage=actualLanguage;
+                            else Require(string.Equals(actualLanguage,expected,StringComparison.OrdinalIgnoreCase),
+                                "Actual Accept-Language header did not match selected-zone/default expectation.");
                             return new(value.GetProperty("zone").GetString()!,
                                 value.GetProperty("winter").GetInt32(), value.GetProperty("summer").GetInt32());
+                        }
                     }
                     await Task.Delay(50, perPage.Token);
                 }
@@ -136,10 +163,13 @@ internal static partial class Program
                 using var stream = client.GetStream();
                 try
                 {
-                    string? path = await ReadPathAsync(stream,bounded.Token).ConfigureAwait(false);
+                    var request=await ReadRequestAsync(stream,bounded.Token).ConfigureAwait(false);
+                    string? path=request?.Path;
                     if (path == blocked) Interlocked.Increment(ref blockedHits);
                     bool sample = path is { Length: 40 } && path.StartsWith("/sample-", StringComparison.Ordinal) &&
                         Guid.TryParseExact(path[8..], "N", out _);
+                    if(sample && request is { } received)
+                        primaryLanguages[path!]=received.PrimaryLanguage;
                     string body = sample ? $$"""
                         <!doctype html><script>
                         globalThis.linoTimeDisplay = Object.freeze({
@@ -160,7 +190,7 @@ internal static partial class Program
         }
     }
 
-    private static async Task<string?> ReadPathAsync(Stream stream, CancellationToken token)
+    private static async Task<(string Path,string PrimaryLanguage)?> ReadRequestAsync(Stream stream, CancellationToken token)
     {
         var header = new byte[8192];
         int received = 0;
@@ -172,7 +202,15 @@ internal static partial class Program
             string text = Encoding.ASCII.GetString(header, 0, received);
             if (!text.Contains("\r\n\r\n", StringComparison.Ordinal)) continue;
             var request = text[..text.IndexOf("\r\n", StringComparison.Ordinal)].Split(' ');
-            return request is ["GET", var path, "HTTP/1.1"] ? path : null;
+            if(request is not ["GET",var path,"HTTP/1.1"]) return null;
+            string primary="";
+            foreach(var line in text.Split("\r\n",StringSplitOptions.None).Skip(1))
+                if(line.StartsWith("Accept-Language:",StringComparison.OrdinalIgnoreCase))
+                {
+                    primary=line["Accept-Language:".Length..].Split(',',';')[0].Trim();
+                    break;
+                }
+            return (path,primary);
         }
         return null;
     }

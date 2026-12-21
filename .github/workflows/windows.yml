@@ -24,7 +24,7 @@ jobs:
       - name: Agent, proxy, launcher, address and Space persistence checks
         shell: pwsh
         run: |
-          foreach ($suite in 'Agent.Checks', 'Privacy.Checks', 'Launcher.Checks', 'AddressDisplay.Checks', 'SpaceDuplication.Checks') {
+          foreach ($suite in 'Agent.Checks', 'Privacy.Checks', 'Launcher.Checks', 'AddressDisplay.Checks', 'SpaceDuplication.Checks', 'WindowSessions.Checks') {
             dotnet run -c Release --project "tests/Lino.$suite"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
@@ -57,6 +57,9 @@ jobs:
           - label: Temporary Space windows
             project: Lino.WindowSessions.WindowsSmoke
             option: ''
+          - label: Tab and link drag interactions
+            project: Lino.WindowSessions.WindowsSmoke
+            option: --drag
           - label: Per-origin permission reset
             project: Lino.Engine.WindowsSmoke
             option: --permissions-only
@@ -72,6 +75,15 @@ jobs:
           - label: Password policy in normal and private Spaces
             project: Lino.Chrome.WindowsSmoke
             option: --password-policy
+          - label: Agent page actions and consent
+            project: Lino.Chrome.WindowsSmoke
+            option: --agent-page
+          - label: Tab performance and hover preview
+            project: Lino.Performance.WindowsSmoke
+            option: ''
+          - label: Media card Picture-in-Picture
+            project: Lino.Engine.WindowsSmoke
+            option: --media-card-pip
     steps:
       - uses: actions/checkout@v6
         with:

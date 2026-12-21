@@ -84,6 +84,20 @@ internal static partial class LibraryWindows
             p.Children.Add(SettingsCard(Label(L("Default browser in Windows","Windows 默认浏览器"),13,true),defaults,"Globe"));
             var welcome=Button(L("Open welcome","打开引导"),()=>{w.Close();owner.ShowWelcome();});
             p.Children.Add(SettingsCard(Label(L("First-run guide","初次使用引导"),13,true),welcome,"Enter"));
+            Heading(p,L("Performance","性能"));
+            var sleepValues=new[]{0,1,5,10,15,30,60}.Select(minutes=>
+                (minutes.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                 minutes==0?L("Never","从不"):L($"{minutes} min",$"{minutes} 分钟")));
+            Choice(p,L("Sleep background tabs","后台标签页休眠"),
+                settings.BackgroundTabSleepMinutes.ToString(System.Globalization.CultureInfo.InvariantCulture),sleepValues,
+                value=>{settings.BackgroundTabSleepMinutes=int.Parse(value,System.Globalization.CultureInfo.InvariantCulture);Save();},
+                "History",L("Pauses eligible background pages until selected again.","暂停符合条件的后台网页，返回标签页时恢复。"));
+            Hint(p,L("Playing media, embedded pages, downloads, private/managed Spaces and Agent approvals are excluded.",
+                "播放媒体、嵌入网页、下载、私密／托管空间及 Agent 审批期间不休眠。"));
+            Switch(p,L("Show tab hover previews","显示标签页悬停预览"),settings.TabHoverPreviewEnabled,
+                value=>{settings.TabHoverPreviewEnabled=value;Save();},"Tab");
+            Hint(p,L("Previews stay temporarily in memory. Memory figures are measured for associated renderer and Space processes, which may be shared.",
+                "预览仅暂存在内存中。内存数据为标签页关联渲染进程及空间进程的实际工作集，可能与其他标签页共用。"));
             Heading(p,L("Media","媒体"));
             Switch(p,L("Show media card and video preview","显示媒体卡片和视频预览"),settings.AutoPictureInPicture,v=>{settings.AutoPictureInPicture=v;Save();},"Video");
             Hint(p,L("Turning this off hides the sidebar card and closes the floating player without pausing playback.",
@@ -94,11 +108,11 @@ internal static partial class LibraryWindows
             var p=Open(L("Agent","Agent"),L("Choose what local tools can request.","选择本机工具可以访问或请求的功能。"));
             Heading(p,L("Local access","本机访问"));
             var explanation=new StackPanel();
-            explanation.Children.Add(Label(L("Allow read-only local access","允许本机只读访问"),13,true));
-            explanation.Children.Add(Label(L("List Space names, tab titles and site origins. Page content and actions are not accessible.",
-                "读取空间名称、标签标题和站点来源，不可读取网页内容或操作网站。"),12,muted:true));
+            explanation.Children.Add(Label(L("Allow local Agent connections","允许本机 Agent 连接"),13,true));
+            explanation.Children.Add(Label(L("Approved connections may list Space names, tab titles and site origins. Optional requests below require separate confirmation.",
+                "获得批准的连接可以读取空间名称、标签标题和网站来源。下方可选请求均需单独确认。"),12,muted:true));
             var toggle=new CheckBox { IsChecked=settings.AgentEnabled };
-            AutomationProperties.SetName(toggle,L("Allow read-only local access","允许本机只读访问"));
+            AutomationProperties.SetName(toggle,L("Allow local Agent connections","允许本机 Agent 连接"));
             SwitchStyle(toggle);
             var focusExplanation=new StackPanel();
             focusExplanation.Children.Add(Label(L("Allow tab switch requests","允许请求切换标签页"),13,true));
@@ -135,6 +149,13 @@ internal static partial class LibraryWindows
             var draft=new CheckBox { IsChecked=settings.AgentAddressDraftEnabled, IsEnabled=settings.AgentEnabled };
             AutomationProperties.SetName(draft,L("Allow address suggestions from Agent","允许 Agent 提议网址"));
             SwitchStyle(draft);
+            var pageExplanation=new StackPanel();
+            pageExplanation.Children.Add(Label(L("Allow page action requests","允许网页操作请求"),13,true));
+            pageExplanation.Children.Add(Label(L("Always ask to read visible page text, click a visible control, or fill an ordinary text field. Private Spaces, password fields, direct form submission and arbitrary scripts are excluded.",
+                "读取可见网页文本、点击控件或填写普通文本框前均需确认。不支持隐私空间、密码、主动提交表单和任意脚本。"),12,muted:true));
+            var pageActions=new CheckBox { IsChecked=settings.AgentPageActionsEnabled, IsEnabled=settings.AgentEnabled };
+            AutomationProperties.SetName(pageActions,L("Allow page action requests","允许网页操作请求"));
+            SwitchStyle(pageActions);
             var bridgeStatus=Label("",12,muted:true);
             var connections=new StackPanel();
             void RefreshConnections()
@@ -169,11 +190,12 @@ internal static partial class LibraryWindows
             }
             toggle.Click+=(_,_)=>{
                 settings.AgentEnabled=toggle.IsChecked==true;
-                focus.IsEnabled=find.IsEnabled=close.IsEnabled=blank.IsEnabled=draft.IsEnabled=settings.AgentEnabled;
+                focus.IsEnabled=find.IsEnabled=close.IsEnabled=blank.IsEnabled=draft.IsEnabled=pageActions.IsEnabled=settings.AgentEnabled;
                 Save();
                 RefreshBridgeStatus();
                 RefreshConnections();
             };
+            pageActions.Click+=(_,_)=>{settings.AgentPageActionsEnabled=pageActions.IsChecked==true;Save();};
             draft.Click+=(_,_)=>{settings.AgentAddressDraftEnabled=draft.IsChecked==true;Save();};
             blank.Click+=(_,_)=>{settings.AgentBlankTabEnabled=blank.IsChecked==true;Save();};
             close.Click+=(_,_)=>{settings.AgentTabCloseEnabled=close.IsChecked==true;Save();};
@@ -190,6 +212,7 @@ internal static partial class LibraryWindows
             p.Children.Add(SettingsCard(closeExplanation,close,"Close"));
             p.Children.Add(SettingsCard(blankExplanation,blank,"Add"));
             p.Children.Add(SettingsCard(draftExplanation,draft,"Link"));
+            p.Children.Add(SettingsCard(pageExplanation,pageActions,"Search"));
             Heading(p,L("Agent workspace","Agent 工作空间"));
             var currentChoice=new AgentWorkspaceChoice(null,L("Current normal Space","当前普通空间"));
             var workspaceChoices=new List<AgentWorkspaceChoice>{currentChoice};

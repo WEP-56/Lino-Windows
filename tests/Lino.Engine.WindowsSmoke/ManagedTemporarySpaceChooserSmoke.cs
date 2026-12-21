@@ -15,7 +15,8 @@ internal static partial class ManagedTemporarySpaceWindowSmoke
         [
             new(Guid.NewGuid(),"Fixture first","http://127.0.0.1:18301"),
             new(Guid.NewGuid(),"Fixture exit","http://127.0.0.1:18302"),
-            new(Guid.NewGuid(),"Fixture HTTPS","https://127.0.0.1:18303")
+            new(Guid.NewGuid(),"Fixture HTTPS","https://127.0.0.1:18303"),
+            new(Guid.NewGuid(),"Fixture SOCKS","socks5://127.0.0.1:18304")
         ];
         var before=owner.OwnedWindows.Cast<Window>().ToHashSet();
         var verify=owner.Dispatcher.InvokeAsync(() =>
@@ -50,6 +51,14 @@ internal static partial class ManagedTemporarySpaceWindowSmoke
                 exit.SelectedIndex=0;
                 first.SelectedIndex=1;
                 Require(chain.IsChecked==false && exit.SelectedIndex==-1,"changing the first proxy clears the whole chain selection");
+                first.SelectedIndex=3;
+                var auth=controls.OfType<CheckBox>().Single(box=>box.IsEnabled);
+                Require(auth!=chain && auth.IsChecked==false,"SOCKS5 credentials are an explicit default-off option");
+                auth.IsChecked=true;
+                first.SelectedIndex=2;
+                Require(!auth.IsEnabled && auth.IsChecked==false,"switching to HTTPS clears credentials and preserves its disabled auth gate");
+                first.SelectedIndex=3;
+                Require(auth.IsEnabled && auth.IsChecked==false,"returning to SOCKS5 requires renewed credential selection");
                 cancel.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             }
             finally { if(dialog.IsVisible) dialog.Close(); }
@@ -67,6 +76,7 @@ internal static partial class ManagedTemporarySpaceWindowSmoke
 
         if(expectedEnabled)
         {
+            await CheckPlaintextCredentialConsentAsync(owner,profiles[3]);
             var pair=SavedHttpProxyChains.Create("Fixture named pair",profiles[0],profiles[1],profiles,[]);
             var unavailable=pair with
             {
@@ -114,5 +124,41 @@ internal static partial class ManagedTemporarySpaceWindowSmoke
             foreach(var child in LogicalTreeHelper.GetChildren(root).OfType<DependencyObject>())
                 foreach(var nested in Tree(child)) yield return nested;
         }
+    }
+    private static async Task CheckPlaintextCredentialConsentAsync(MainWindow owner,SavedProxyProfile socks)
+    {
+        var before=owner.OwnedWindows.Cast<Window>().ToHashSet();
+        var verify=owner.Dispatcher.InvokeAsync(()=>{
+            var dialog=owner.OwnedWindows.Cast<Window>().Single(window=>!before.Contains(window)&&window.IsVisible);
+            try
+            {
+                var controls=Tree(dialog).ToArray();
+                var acknowledgement=controls.OfType<CheckBox>().Single();
+                var continueButton=controls.OfType<Button>().Single(button=>!button.IsCancel);
+                var cancelButton=controls.OfType<Button>().Single(button=>button.IsCancel);
+                Require(acknowledgement.IsChecked==false && !continueButton.IsEnabled,
+                    "plaintext credential consent is required before Continue");
+                acknowledgement.IsChecked=true;
+                Require(continueButton.IsEnabled,"explicit acknowledgement admits the one-shot draft");
+                acknowledgement.IsChecked=false;
+                Require(!continueButton.IsEnabled,"withdrawn acknowledgement disables Continue");
+                cancelButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            }
+            finally {if(dialog.IsVisible) dialog.Close();}
+        },DispatcherPriority.Background);
+        object? credentials=null;
+        try
+        {
+            credentials=typeof(ManagedTemporarySpaceDialog).GetMethod("PromptCredentials",
+                System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Static)!.Invoke(null,[owner,socks]);
+        }
+        finally
+        {
+            if(verify.Status==DispatcherOperationStatus.Pending) verify.Abort();
+            (credentials as IDisposable)?.Dispose();
+        }
+        await verify.Task;
+        Require(credentials is null,"native credential Cancel creates no credential object");
+        Console.WriteLine("PASS native SOCKS5 plaintext risk acknowledgement default off, reversible and Cancel returned no credentials");
     }
 }

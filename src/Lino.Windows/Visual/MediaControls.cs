@@ -153,6 +153,41 @@ public partial class MainWindow
             };
             menu.Items.Add(previewOption);
         }
+        if(state.CanPictureInPicture || state.PictureInPicture)
+        {
+            Button pip=null!;
+            string name=state.PictureInPicture?L("Close Picture-in-Picture","关闭画中画"):
+                L("Picture-in-Picture","画中画");
+            pip=MediaButton("Video",name,async ()=>{
+                if(!IsCurrentMenu() || !(IsActive || floatingMedia?.IsActive==true) ||
+                    !mediaCards.TryGetValue(id,out var current) || current.State.DocumentToken!=state.DocumentToken ||
+                    current.State.PictureInPicture!=state.PictureInPicture)return;
+                // Return to the actual playing tab first if it is in the background;
+                // never grant a user gesture to whatever page happens to be active.
+                if(!Guid.TryParse(id,out var key))return;
+                if(Active?.Id!=key)ActivateMediaTab(key);
+                Activate();
+                if(!IsActive || Active?.Id!=key)return;
+                pip.IsEnabled=false;
+                try
+                {
+                    if(!await Surface.ChangeMediaPictureInPictureAsync(id,state.DocumentToken,!state.PictureInPicture) &&
+                        pip.IsLoaded)
+                    {
+                        string failure=L("This video could not switch Picture-in-Picture.","此视频无法切换画中画。");
+                        pip.ToolTip=failure;
+                        AutomationProperties.SetHelpText(pip,failure);
+                    }
+                }
+                finally { if(pip.IsLoaded)pip.IsEnabled=true; }
+            });
+            var icon=new System.Windows.Shapes.Path {Width=18,Height=14,Stretch=Stretch.Uniform,
+                Data=Geometry.Parse("M1,1 H17 V13 H1 Z M10,7 H16 V12 H10 Z"),StrokeThickness=1.3};
+            icon.SetBinding(System.Windows.Shapes.Path.StrokeProperty,new System.Windows.Data.Binding(nameof(Foreground)){Source=pip});
+            pip.Content=icon;
+            AutomationProperties.SetAutomationId(pip,"MediaPictureInPicture");
+            DockPanel.SetDock(pip,Dock.Right);header.Children.Add(pip);
+        }
         var muteOption=new MenuItem {
             Header=state.TabMuted?L("Tab is muted","标签页已静音"):state.Muted?
                 L("Unmute media","取消媒体静音"):L("Mute media","静音媒体"),
@@ -268,6 +303,26 @@ public partial class MainWindow
 
         var transport=new StackPanel { Orientation=Orientation.Horizontal,
             HorizontalAlignment=HorizontalAlignment.Center, Margin=new Thickness(0,5,0,1) };
+        void AddTrack(bool next)
+        {
+            bool enabled=next?state.CanNextTrack:state.CanPreviousTrack;
+            var button=MediaButton(next?"Forward":"Back",next?L("Next track","下一曲"):L("Previous track","上一曲"),()=>{
+                // This callback is bound to this card, not a global media session.
+                if(!IsCurrentMenu() || !(IsActive || floatingMedia?.IsActive==true))return;
+                _=Surface.ChangeMediaTrackAsync(id,state.DocumentToken,next);
+            });
+            button.Content=new System.Windows.Shapes.Path {
+                Width=16,Height=16,Stretch=Stretch.Uniform,
+                Data=Geometry.Parse(next?"M1,2 L12,8 1,14 Z M13,2 H15 V14 H13 Z":"M14,2 L3,8 14,14 Z M0,2 H2 V14 H0 Z"),
+                Fill=button.Foreground
+            };
+            ((FrameworkElement)button.Content).SetBinding(System.Windows.Shapes.Path.FillProperty,
+                new System.Windows.Data.Binding(nameof(Foreground)){Source=button});
+            button.IsEnabled=enabled;
+            AutomationProperties.SetAutomationId(button,next?"MediaNextTrack":"MediaPreviousTrack");
+            transport.Children.Add(button);
+        }
+        AddTrack(false);
         if(state.CanSeek)
             transport.Children.Add(MediaButton("SkipBack",L("Back 10 seconds","后退 10 秒"),()=>_=Surface.SkipMediaAsync(id,false),skip:true));
         var play=MediaButton(state.Playing?"Pause":"Play",state.Playing?L("Pause media","暂停播放"):L("Play media","继续播放"),
@@ -276,6 +331,7 @@ public partial class MainWindow
         transport.Children.Add(play);
         if(state.CanSeek)
             transport.Children.Add(MediaButton("SkipForward",L("Forward 10 seconds","前进 10 秒"),()=>_=Surface.SkipMediaAsync(id,true),skip:true));
+        AddTrack(true);
         panel.Children.Add(transport);
         if(volumeVisible)
         {

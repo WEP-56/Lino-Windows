@@ -19,8 +19,9 @@ internal static class Program
     private const BindingFlags Internal=BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic;
 
     [STAThread]
-    private static int Main()
+    private static int Main(string[] args)
     {
+        if(args.SequenceEqual(["--drag"]))return DragInteractionsSmoke.Run();
         var folder=Path.Combine(Path.GetTempPath(),"Lino-Normal-Windows-"+Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
         var path=Path.Combine(folder,"session.db");
