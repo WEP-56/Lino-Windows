@@ -21,9 +21,9 @@ static partial class Program
     [STAThread]
     static int Main(string[] args)
     {
-        if (args is not ([] or ["--workspace-corners"] or ["--content-fullscreen"] or ["--find-in-page"] or ["--agent-find"] or ["--agent-find",_] or ["--agent-page"] or ["--agent-page",_] or [PasswordPolicySwitch]))
+        if (args is not ([] or ["--workspace-corners"] or ["--content-fullscreen"] or ["--find-in-page"] or ["--agent-find"] or ["--agent-find",_] or ["--agent-page"] or ["--agent-page",_] or [PasswordPolicySwitch] or ["--settings-menu"]))
         {
-            Console.Error.WriteLine("Expected no arguments, --workspace-corners, --content-fullscreen, --find-in-page, --agent-find [path to lino-agent.exe], --agent-page [path to lino-agent.exe], or --password-policy.");
+            Console.Error.WriteLine("Expected no arguments, --workspace-corners, --content-fullscreen, --find-in-page, --agent-find [path to lino-agent.exe], --agent-page [path to lino-agent.exe], --password-policy, or --settings-menu.");
             return 2;
         }
 
@@ -54,6 +54,10 @@ static partial class Program
             bool closed = false;
             try
             {
+                if(args is ["--settings-menu"]) {
+                    await RunSettingsMenuAccessAsync().WaitAsync(TimeSpan.FromSeconds(45));
+                    return;
+                }
                 if(args is [PasswordPolicySwitch]) {
                     await RunPasswordPolicyAsync().WaitAsync(TimeSpan.FromSeconds(155));
                     return;

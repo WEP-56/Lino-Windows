@@ -63,6 +63,9 @@ jobs:
           - label: Native tab close hover
             project: Lino.WindowSessions.WindowsSmoke
             option: --native-close-hover
+          - label: Settings menu access
+            project: Lino.Chrome.WindowsSmoke
+            option: --settings-menu
           - label: Native rounded WebView workspace
             project: Lino.Chrome.WindowsSmoke
             option: --workspace-corners

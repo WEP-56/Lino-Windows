@@ -461,7 +461,6 @@ public partial class MainWindow : Window
         var railText=Label(Space.Name,12,"Secondary");railText.FontWeight=FontWeights.SemiBold;railName.Children.Add(railText);
         if(showToolbar){
             if(privateMode||session.Spaces.Count>1||Space.Icon!="•"||Space.Name!="Default")RailHeaderLeft.Children.Add(railName);
-            if(!ExcludesPublicIntegrations)RailHeaderRight.Children.Add(IconButton("Settings",L("Settings","设置"),OpenSettings));
         }
         if(!showToolbar){
             if(!HasManagedPersistentLatch)
@@ -473,7 +472,6 @@ public partial class MainWindow : Window
                 identity.Margin=new Thickness(4,0,0,0);identity.IsHitTestVisible=false;
                 RailHeaderLeft.Children.Add(identity);
             }
-            if(!ExcludesPublicIntegrations)RailHeaderRight.Children.Add(IconButton("Settings",L("Settings","设置"),OpenSettings));
             RailHeaderRight.Children.Add(MenuButton());
             if(!EffectiveToolbar)BuildCompactAddress();
         }
