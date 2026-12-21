@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        backend: [dcomp, winrt]
+        backend: [winrt-layer]
     steps:
       - uses: actions/checkout@v6
         with:

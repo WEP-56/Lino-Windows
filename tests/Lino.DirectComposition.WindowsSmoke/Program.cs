@@ -45,19 +45,33 @@ internal static class Program
     static async Task Check(Window window,Border frame,Fixture fixture,CancellationToken token)
     {
         var owner=new WindowInteropHelper(window).Handle;
+        // Positive readback control only: an ordinary WPF rounded red Border over
+        // the same cyan WPF background. Remove it before creating the browser
+        // visual. This establishes whether the owned desktop pixel sampler can
+        // actually see blended edge pixels on this runner.
+        frame.Child=new Border{Background=Brushes.Red,CornerRadius=new CornerRadius(8),SnapsToDevicePixels=false,UseLayoutRounding=false};
+        window.Activate();
+        await Until(()=>GetForegroundWindow()==owner,token);
+        frame.UpdateLayout();
+        await Task.Delay(250,token);
+        var positive=await Patch("wpf-aa-positive-control",frame,owner,token);
+        Require(positive.CoreColor(220,30,30)&&positive.OutsideColor(30,220,220)&&positive.Partial>=3,
+            "positive WPF AA control produced real blended pixels; screen sampler can distinguish aliased from antialiased edge");
+        frame.Child=null;frame.UpdateLayout();
         var profile=Directory.CreateTempSubdirectory("Lino-DComp-Probe-").FullName;
         var env=await CoreWebView2Environment.CreateAsync(null,profile).WaitAsync(token);
         var controller=await env.CreateCoreWebView2CompositionControllerAsync(owner).WaitAsync(token);
         nint state=0,raw=0;
         object? visual=null;
-        bool winrt=Environment.GetEnvironmentVariable("LINO_DCOMP_MODE")=="winrt";
-        Console.WriteLine($"Backend: {(winrt?"Windows.UI.Composition geometric clip":"DirectComposition rectangle clip")}");
+        string? mode=Environment.GetEnvironmentVariable("LINO_DCOMP_MODE");
+        bool layer=mode=="winrt-layer",winrt=layer||mode=="winrt";
+        Console.WriteLine($"Backend: {(layer?"Windows.UI.Composition LayerVisual geometric clip":winrt?"Windows.UI.Composition geometric clip":"DirectComposition rectangle clip")}");
         bool soft=false,squareTop=false;
         double radius=8;
         var core=controller.CoreWebView2;
         try
         {
-            Marshal.ThrowExceptionForHR(winrt?CreateWinRtCompositionTarget(owner,out state,out raw):CreateCompositionTarget(owner,out state,out raw));
+            Marshal.ThrowExceptionForHR(winrt?CreateWinRtCompositionTarget(owner,layer,out state,out raw):CreateCompositionTarget(owner,out state,out raw));
             visual=Marshal.GetObjectForIUnknown(raw);
             Marshal.Release(raw);raw=0;
             controller.RootVisualTarget=visual;
@@ -263,7 +277,7 @@ internal static class Program
     [DllImport("LinoDCompProbe.dll")]static extern int CreateCompositionTarget(nint hwnd,out nint state,out nint browserVisual);
     [DllImport("LinoDCompProbe.dll")]static extern int UpdateCompositionTarget(nint state,float left,float top,float width,float height,float radius,[MarshalAs(UnmanagedType.Bool)]bool soft,[MarshalAs(UnmanagedType.Bool)]bool squareTop);
     [DllImport("LinoDCompProbe.dll")]static extern void DestroyCompositionTarget(nint state);
-    [DllImport("LinoDCompProbe.dll")]static extern int CreateWinRtCompositionTarget(nint hwnd,out nint state,out nint browserVisual);
+    [DllImport("LinoDCompProbe.dll")]static extern int CreateWinRtCompositionTarget(nint hwnd,[MarshalAs(UnmanagedType.Bool)]bool flattened,out nint state,out nint browserVisual);
     [DllImport("LinoDCompProbe.dll")]static extern int UpdateWinRtCompositionTarget(nint state,float left,float top,float width,float height,float radius,[MarshalAs(UnmanagedType.Bool)]bool soft,[MarshalAs(UnmanagedType.Bool)]bool squareTop);
     [DllImport("LinoDCompProbe.dll")]static extern void DestroyWinRtCompositionTarget(nint state);
     [DllImport("user32.dll")]static extern bool ScreenToClient(nint h,ref Pt p);

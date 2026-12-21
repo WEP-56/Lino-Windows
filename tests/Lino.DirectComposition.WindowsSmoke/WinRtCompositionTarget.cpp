@@ -29,7 +29,7 @@ struct WinRtState
 };
 
 extern "C" __declspec(dllexport) HRESULT CreateWinRtCompositionTarget(
-    HWND hwnd,WinRtState** state,IUnknown** browserVisual) noexcept
+    HWND hwnd,BOOL flattened,WinRtState** state,IUnknown** browserVisual) noexcept
 {
     if(!hwnd||!state||!browserVisual)return E_INVALIDARG;
     *state=nullptr;*browserVisual=nullptr;
@@ -49,7 +49,10 @@ extern "C" __declspec(dllexport) HRESULT CreateWinRtCompositionTarget(
         check_hresult(interop->CreateDesktopWindowTarget(hwnd,TRUE,
             reinterpret_cast<ABI::Windows::UI::Composition::Desktop::IDesktopWindowTarget**>(put_abi(s->target))));
         s->root=s->compositor.CreateContainerVisual();
-        s->clipping=s->compositor.CreateContainerVisual();
+        // LayerVisual is compositor-native flattening of descendants, not a
+        // screenshot/readback or WPF image. Its extra intermediate layer may
+        // nevertheless have media/DRM/performance tradeoffs; probe only.
+        s->clipping=flattened?s->compositor.CreateLayerVisual().as<ContainerVisual>():s->compositor.CreateContainerVisual();
         s->browser=s->compositor.CreateContainerVisual();
         s->root.Children().InsertAtTop(s->clipping);
         s->clipping.Children().InsertAtTop(s->browser);
