@@ -120,7 +120,10 @@ internal static class Program
             foreach(var popup in XM.VisualTreeHelper.GetOpenPopupsForXamlRoot(anchor.XamlRoot))Console.WriteLine($"Open WinUI Popup: IsOpen={popup.IsOpen}, constrained={popup.IsConstrainedToRootBounds}, child={popup.Child?.GetType().Name}");
             presenter.SystemBackdrop=null;
             presenter.Background=new XM.SolidColorBrush(Windows.UI.Color.FromArgb(255,244,244,244));
-            var rootPatch=Patch(action);
+            nint islandHwnd=Microsoft.UI.Win32Interop.GetWindowFromWindowId(island.SiteBridge.WindowId);
+            Need(GetWindowRect(islandHwnd,out var islandRect),"actual XAML island physical native bounds");
+            var rootBounds=ResolveBounds(action,ownerHwnd,islandRect);
+            var rootPatch=Patch(rootBounds);
             nint rootHwnd=WindowFromPoint(rootPatch);
             VerifyPopup(rootHwnd,ownerHwnd,action);
             async Task<Rgb> Arm(Color color,nint popup,PointI patch,string name)
@@ -142,7 +145,7 @@ internal static class Program
             var a=await Arm(Red,rootHwnd,rootPatch,"island-root-red");
             var b=await Arm(Blue,rootHwnd,rootPatch,"island-root-blue");
             var repeat=await Arm(Red,rootHwnd,rootPatch,"island-root-red-repeat");
-            bool rootForeground=VisibleForeground(rootHwnd,action);
+            bool rootForeground=VisibleForeground(rootHwnd,rootBounds);
             // Open the real stock cascading submenu by native keyboard input.
             Need(submenu.Focus(X.FocusState.Programmatic),"stock submenu focuses");
             PressKey(ownerHwnd,0x27);await Settle();
@@ -151,7 +154,8 @@ internal static class Program
             childPresenter.Background=new XM.SolidColorBrush(Windows.UI.Color.FromArgb(0,0,0,0));
             childPresenter.SystemBackdrop=childMaterial;
             await Settle();
-            var childPatch=Patch(child);
+            var childBounds=ResolveBounds(child,ownerHwnd,islandRect);
+            var childPatch=Patch(childBounds);
             nint childHwnd=WindowFromPoint(childPatch);
             VerifyPopup(childHwnd,ownerHwnd,child);
             Need(childHwnd!=rootHwnd,"separate real submenu HWND, not a companion HWND");
@@ -159,14 +163,14 @@ internal static class Program
             var ca=await Arm(Red,childHwnd,childPatch,"island-child-red");
             var cb=await Arm(Blue,childHwnd,childPatch,"island-child-blue");
             var cr=await Arm(Red,childHwnd,childPatch,"island-child-red-repeat");
-            bool childForeground=VisibleForeground(childHwnd,child);
+            bool childForeground=VisibleForeground(childHwnd,childBounds);
             bool visual=rootMaterial.Active&&childMaterial.Active&&rootForeground&&childForeground&&Transmission(a,b,repeat)&&Transmission(ca,cb,cr);
             Console.WriteLine($"Capture states: root={rootMaterial.LastState}, child={childMaterial.LastState}, rootForeground={rootForeground}, childForeground={childForeground}");
             // Native WinUI menu controls remain accessible and invoke the
             // actual child action once, shutting both popup presenters.
             Need(Peer(action).GetAutomationControlType()==XA.AutomationControlType.MenuItem&&
                 Peer(child).GetAutomationControlType()==XA.AutomationControlType.MenuItem,"actual native WinUI menu item UIA peers");
-            NativeClick(ownerHwnd,childHwnd,Center(child));await Settle();
+            NativeClick(ownerHwnd,childHwnd,Center(childBounds));await Settle();
             Need(clicks==1&&closed==1,"actual child command invoked once and light-dismissed root");
             menu.ShowAt(anchor);await Settle();
             PressKey(ownerHwnd,0x1B);await Settle();
@@ -180,9 +184,8 @@ internal static class Program
             menu?.Hide();island?.Dispose();owner.Close();
         }
     }
-    private static bool VisibleForeground(nint exact,X.FrameworkElement item)
+    private static bool VisibleForeground(nint exact,ScreenRect b)
     {
-        var b=Peer(item).GetBoundingRectangle();
         int x=(int)b.X+8,y=(int)(b.Y+b.Height/2)-7;
         int width=Math.Min(160,(int)b.Width-16);int dark=0,light=0;
         if(width<=0)return false;
@@ -298,16 +301,36 @@ internal static class Program
     }
     private static XA.AutomationPeer Peer(X.FrameworkElement item)=>
         XA.FrameworkElementAutomationPeer.CreatePeerForElement(item)??throw new Inconclusive("Native menu has no UIA peer.");
-    private static PointI Patch(X.FrameworkElement item)
+    private readonly record struct ScreenRect(double X,double Y,double Width,double Height);
+    private static ScreenRect ResolveBounds(X.FrameworkElement item,nint owner,NativeRect island)
     {
-        var bounds=Peer(item).GetBoundingRectangle();
-        if(bounds.Width<70||bounds.Height<20)throw new Inconclusive("Native menu item screen bounds too small.");
-        return new((int)(bounds.X+bounds.Width*.67),(int)(bounds.Y+bounds.Height*.5-4));
+        var peer=Peer(item).GetBoundingRectangle();
+        if(peer.Width<70||peer.Height<20)throw new Inconclusive("Native menu item bounds too small.");
+        var raw=new ScreenRect(peer.X,peer.Y,peer.Width,peer.Height);
+        var translated=new ScreenRect(peer.X+island.L,peer.Y+island.T,peer.Width,peer.Height);
+        bool Valid(ScreenRect b)
+        {
+            nint h=WindowFromPoint(Center(b));
+            GetWindowThreadProcessId(h,out uint pid);
+            if(h==0||h==owner||pid!=(uint)Environment.ProcessId||!GetWindowRect(h,out var r))return false;
+            var name=new System.Text.StringBuilder(128);_=GetClassNameW(h,name,name.Capacity);
+            if(name.ToString()!="Microsoft.UI.Content.PopupWindowSiteBridge")return false;
+            var corners=new[]{new PointI((int)b.X+2,(int)b.Y+2),
+                new PointI((int)(b.X+b.Width)-3,(int)b.Y+2),
+                new PointI((int)b.X+2,(int)(b.Y+b.Height)-3),
+                new PointI((int)(b.X+b.Width)-3,(int)(b.Y+b.Height)-3)};
+            return b.X>=r.L&&b.Y>=r.T&&b.X+b.Width<=r.R+1&&b.Y+b.Height<=r.B+1&&
+                   corners.All(p=>WindowFromPoint(p)==h);
+        }
+        bool rawMatch=Valid(raw), translatedMatch=Valid(translated);
+        if(!rawMatch&&!translatedMatch){Console.WriteLine($"Rejected raw={raw}, translated={translated}");DescribeOwnedWindows(owner,WindowFromPoint(Center(translated)));throw new Inconclusive("Neither reported nor island-origin-translated item rectangle belongs to exact native WinUI PopupWindowSiteBridge.");}
+        if(rawMatch&&translatedMatch&&raw!=translated)throw new Inconclusive("Ambiguous native popup coordinates; not guessing.");
+        var result=rawMatch?raw:translated;
+        Console.WriteLine($"Resolved exact owned popup bounds {result}, island-origin translated={!rawMatch}");
+        return result;
     }
-    private static PointI Center(X.FrameworkElement item)
-    {
-        var b=Peer(item).GetBoundingRectangle();return new((int)(b.X+b.Width*.5),(int)(b.Y+b.Height*.5));
-    }
+    private static PointI Patch(ScreenRect b)=>new((int)(b.X+b.Width*.67),(int)(b.Y+b.Height*.5-4));
+    private static PointI Center(ScreenRect b)=>new((int)(b.X+b.Width*.5),(int)(b.Y+b.Height*.5));
     private static void VerifyPopup(nint hwnd,nint owner,X.FrameworkElement item)
     {
         GetWindowThreadProcessId(hwnd,out uint pid);

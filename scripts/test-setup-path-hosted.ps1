@@ -70,6 +70,10 @@ public static class LinoSetupUi {
         var h=GetWindow(owner,6);uint p;if(h==IntPtr.Zero||h==owner||!IsWindowVisible(h))return IntPtr.Zero;GetWindowThreadProcessId(h,out p);return p==pid?h:IntPtr.Zero;
     }
     public static string AllText(IntPtr hwnd){var texts=new List<string>();EnumChildWindows(hwnd,(h,x)=>{var v=Text(h);if(v.Length>0)texts.Add(v);return true;},IntPtr.Zero);return string.Join(" | ",texts);}
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr hwnd,StringBuilder value,int max);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode,EntryPoint="SendMessageTimeoutW")] static extern IntPtr SendMessageTimeout(IntPtr hwnd,uint msg,IntPtr wparam,StringBuilder value,uint flags,uint timeout,out IntPtr result);
+    private static string SafeText(IntPtr hwnd){var b=new StringBuilder(1024);IntPtr result;SendMessageTimeout(hwnd,0x000D,new IntPtr(b.Capacity),b,2,200,out result);return b.ToString();}
+    public static string Describe(uint pid){var items=new List<string>();EnumWindows((h,x)=>{uint owner;GetWindowThreadProcessId(h,out owner);if(owner!=pid||!IsWindowVisible(h))return true;var type=new StringBuilder(128);GetClassName(h,type,type.Capacity);var children=new List<string>();EnumChildWindows(h,(c,y)=>{if(children.Count>=12)return false;var t=SafeText(c);if(t.Length>0)children.Add(t);return true;},IntPtr.Zero);items.Add(type+" / "+SafeText(h)+" / "+string.Join(" | ",children));return items.Count<6;},IntPtr.Zero);return string.Join(" || ",items);}
     public static bool Command(IntPtr hwnd,int id){return PostMessage(hwnd,0x111,new IntPtr(id),IntPtr.Zero);}
 }
 '@
@@ -87,6 +91,22 @@ function Launch-Dialog($setup){
   $process=Start-Process -FilePath $setup -WindowStyle Normal -PassThru
   $hwnd=Wait-Until { $h=[LinoSetupUi]::Find([uint32]$process.Id,$true);if($h -ne [IntPtr]::Zero){$h}else{if($process.HasExited){throw "Setup exited early ($($process.ExitCode))."}} } 25 'actual Setup path dialog'
   return @{Process=$process;Window=$hwnd;Edit=[LinoSetupUi]::GetDlgItem($hwnd,1002);Browse=[LinoSetupUi]::GetDlgItem($hwnd,1003)}
+}
+function Dump-OwnedSetup($ui,$path){
+  try {
+    $all=@(Get-CimInstance Win32_Process)
+    $ids=[Collections.Generic.HashSet[int]]::new();$null=$ids.Add($ui.Process.Id)
+    do {$count=$ids.Count;foreach($proc in $all){if($ids.Contains([int]$proc.ParentProcessId)){$null=$ids.Add([int]$proc.ProcessId)}}}while($count -ne $ids.Count)
+    foreach($proc in $all|Where-Object {$ids.Contains([int]$_.ProcessId)}){
+      $windows=[LinoSetupUi]::Describe([uint32]$proc.ProcessId)
+      Write-Host ("Owned process pid={0} parent={1} image={2}; windows={3}" -f $proc.ProcessId,$proc.ParentProcessId,$proc.Name,$windows.Replace($env:USERPROFILE,'%USERPROFILE%').Replace($root,'%FIXTURE%'))
+    }
+    if(Test-Path -LiteralPath $path){Write-Host ("Destination root entries: "+((Get-ChildItem -LiteralPath $path -Force|Select-Object -ExpandProperty Name) -join ', '))}
+    if(Test-Path -LiteralPath $registry){$r=Get-ItemProperty -LiteralPath $registry;Write-Host ("Current registry version={0}, path={1}" -f $r.DisplayVersion,$r.InstallLocation.Replace($root,'%FIXTURE%'))}
+    $temp=Join-Path $env:LOCALAPPDATA 'Temp'
+    $ownedDirs=@(Get-ChildItem -LiteralPath $temp -Directory -Filter 'LinoSetup-*'|Where-Object {$_.CreationTimeUtc -ge $ui.Process.StartTime.ToUniversalTime().AddSeconds(-1)})
+    foreach($dir in $ownedDirs){$log=Join-Path $dir.FullName 'setup.log';Write-Host ("Owned embedded Setup temp contains: "+((Get-ChildItem -LiteralPath $dir.FullName -Force|Select-Object -ExpandProperty Name) -join ', '));if(Test-Path -LiteralPath $log){Get-Content -LiteralPath $log -Tail 35|ForEach-Object {Write-Host $_.Replace($env:USERPROFILE,'%USERPROFILE%').Replace($root,'%FIXTURE%')}}}
+  }catch{Write-Host "Diagnostic collection error: $($_.Exception.GetType().Name)"}
 }
 function Assert-Installed($path,$version){
   $reg=Get-ItemProperty -LiteralPath $registry
@@ -148,9 +168,11 @@ Write-Host 'PASS actual path dialog default, native Browse open/cancel, edited p
 
 # Actual visible Setup, edited Unicode path with spaces, explicit Install.
 $ui=Launch-Dialog $first
-[LinoSetupUi]::SetWindowText($ui.Edit,$target)|Out-Null
-[LinoSetupUi]::Command($ui.Window,1)|Out-Null
-$done=Wait-Until { $h=[LinoSetupUi]::Find([uint32]$ui.Process.Id,$false);if($h -ne [IntPtr]::Zero){$h}else{if($ui.Process.HasExited){throw "Interactive Setup exited early ($($ui.Process.ExitCode))."}} } 150 'actual installation completion'
+if(![LinoSetupUi]::SetWindowText($ui.Edit,$target) -or [LinoSetupUi]::Text($ui.Edit) -cne $target){throw 'Actual path edit did not accept exact Unicode destination.'}
+if(![LinoSetupUi]::Command($ui.Window,1)){throw 'Could not invoke actual Install button.'}
+try {
+  $done=Wait-Until { $h=[LinoSetupUi]::Find([uint32]$ui.Process.Id,$false);if($h -ne [IntPtr]::Zero){$h}else{if($ui.Process.HasExited){throw "Interactive Setup exited early ($($ui.Process.ExitCode))."}} } 150 'actual installation completion'
+}catch{Dump-OwnedSetup $ui $target;throw}
 $doneText=[LinoSetupUi]::AllText($done)
 if($doneText -notmatch 'installed successfully'){[LinoSetupUi]::Command($done,1)|Out-Null;throw "Unexpected Setup dialog: $doneText"}
 [LinoSetupUi]::Command($done,1)|Out-Null
