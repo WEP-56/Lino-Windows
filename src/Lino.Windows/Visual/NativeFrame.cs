@@ -14,21 +14,23 @@ public partial class MainWindow
     private const int HitCaption=2, HitMaxButton=9;
     private const uint MonitorNearest=2, PositionFrameChanged=0x20, PositionNoZOrder=0x04, PositionNoActivate=0x10;
     private const double CaptionBand = 40, CaptionControlReserve = 158;
-    private static readonly WindowChrome FrameChrome = MakeFrameChrome();
+    private static readonly WindowChrome FrameChrome = MakeFrameChrome(material:false);
+    private static readonly WindowChrome MaterialFrameChrome = MakeFrameChrome(material:true);
     private double PopupCaptionInset => fullscreen ? 0 : Math.Max(0,CaptionBand-ShellGrid.Margin.Top);
     private static string? sharedAppearance;
     private IntPtr frameHandle;
     private NativeRect restoreFrame;
     private bool restoreFrameValid, videoFullscreen;
 
-    private static WindowChrome MakeFrameChrome()
+    private static WindowChrome MakeFrameChrome(bool material)
     {
         var chrome=new WindowChrome {
             CaptionHeight=CaptionBand-6,
             ResizeBorderThickness=new Thickness(6),
-            // Zero glass disables the standard caption buttons. Lino draws its
-            // own three controls, while the native hit-test supplies Snap.
-            GlassFrameThickness=new Thickness(0),
+            // Whole-client glass lets WPF own the same frame geometry as DWM.
+            // The native caption buttons remain off independently; Lino owns
+            // its three controls and supplies the native Snap hit-test.
+            GlassFrameThickness=new Thickness(material?-1:0),
             CornerRadius=new CornerRadius(8),
             UseAeroCaptionButtons=false
         };
@@ -49,7 +51,10 @@ public partial class MainWindow
             if(WindowState==WindowState.Maximized)SystemCommands.RestoreWindow(this);
             else SystemCommands.MaximizeWindow(this);
         };
-        StateChanged+=(_,_)=>UpdateCaptionState();
+        StateChanged+=(_,_)=>{
+            UpdateCaptionState();
+            Dispatcher.BeginInvoke(new Action(()=>{if(ready)ApplyBrowserMaterial(force:true);}));
+        };
         Deactivated+=(_,_)=>CaptionMaximizeButton.Tag=null;
         UpdateCaptionState();
     }
@@ -63,7 +68,13 @@ public partial class MainWindow
 
     private void InstallFrameChrome()
     {
-        WindowChrome.SetWindowChrome(this,FrameChrome);
+        SetBrowserFrameChrome(CanUseBrowserMaterial());
+    }
+
+    private void SetBrowserFrameChrome(bool material)
+    {
+        var chrome=material?MaterialFrameChrome:FrameChrome;
+        if(WindowChrome.GetWindowChrome(this)!=chrome)WindowChrome.SetWindowChrome(this,chrome);
         if (HwndSource.FromHwnd(frameHandle) is not { } source) return;
         // HwndSource invokes the most recently added hook first. WindowChrome
         // otherwise answers HTCLIENT over the maximize button before our hook.
@@ -223,29 +234,8 @@ public partial class MainWindow
         int corner=fullscreen?1:2;
         DwmSetWindowAttribute(frameHandle,33,ref corner,4); // DWMWA_WINDOW_CORNER_PREFERENCE
 
-        // WPF automatic caption/glass stays disabled. Only explicit DWM
-        // material extension exposes the shell backdrop.
-
-        Color color;
-        if (TryFindResource("LinoSurfaceWindow") is SolidColorBrush { Color.A:255 } role)
-        {
-            color=role.Color;
-            BrowserFrame.SetResourceReference(Panel.BackgroundProperty,"LinoSurfaceWindow");
-            SetResourceReference(BackgroundProperty,"LinoSurfaceWindow");
-        }
-        else
-        {
-            // Preserve contrast even if a theme supplies a transparent or
-            // missing resource. Follow Lino's resolved mode, not wallpaper.
-            color=SystemParameters.HighContrast?SystemColors.WindowColor:
-                dark?Color.FromRgb(32,32,32):Color.FromRgb(243,243,243);
-            var fallback=new SolidColorBrush(color);
-            fallback.Freeze();
-            BrowserFrame.Background=fallback;
-            SetCurrentValue(BackgroundProperty,fallback);
-        }
-        if (HwndSource.FromHwnd(frameHandle)?.CompositionTarget is { } target)
-            target.BackgroundColor=color;
+        // BrowserMaterial owns both transparent native success and the
+        // solid contrast-safe fallback; don't overwrite its background here.
         double inset=fullscreen||SystemParameters.HighContrast?0:5;
         double cardTop=fullscreen?0:DockedAddressVisible?CaptionBand:PopupCaptionInset;
         Card.Margin=new Thickness(inset,cardTop+inset,inset,inset);

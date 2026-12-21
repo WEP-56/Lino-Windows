@@ -238,8 +238,10 @@ static partial class Program
         await Until(() => window.WindowState == WindowState.Minimized, "caption minimize changes actual window state");
         Sys(hwnd, 0xF120);
         await Until(() => window.WindowState == WindowState.Normal, "native restore from minimize");
+        VerifyFrameMaterial(window,false,"restored after minimize");
         Invoke(maximize);
         await Until(() => window.WindowState == WindowState.Maximized, "caption maximize changes actual window state");
+        VerifyFrameMaterial(window,false,"maximized");
         var monitor = Monitor(hwnd);
         win = VisibleBounds(hwnd);
         Check(Near(win,monitor.Work,tolerance), "maximized visible frame uses monitor work area");
@@ -249,6 +251,7 @@ static partial class Program
 
         KeyDown(window,source,Key.F11);
         await Until(() => !caption.IsVisible, "F11 hides title chrome for fullscreen");
+        VerifyFrameMaterial(window,true,"fullscreen");
         var fullscreenFrame = VisibleBounds(hwnd);
         Check(Near(fullscreenFrame,Monitor(hwnd).Display,tolerance),
             "fullscreen uses entire monitor, not work area");
@@ -259,6 +262,7 @@ static partial class Program
         KeyDown(window,source,Key.F11);
         await Until(() => caption.IsVisible && window.WindowState == WindowState.Maximized,
             "fullscreen exit restores previous maximized state and caption");
+        VerifyFrameMaterial(window,false,"fullscreen to maximized");
         Check(Near(VisibleBounds(hwnd),Monitor(hwnd).Work,tolerance),
             "fullscreen exit restores monitor work-area bounds");
         if (OperatingSystem.IsWindowsVersionAtLeast(10,0,22000))
@@ -266,13 +270,16 @@ static partial class Program
 
         Sys(hwnd,0xF120);
         await Until(() => window.WindowState == WindowState.Normal, "native restore returns to normal");
+        VerifyFrameMaterial(window,false,"restore normal");
         Check(Math.Abs(window.Width-normal.Width) <= 2 && Math.Abs(window.Height-normal.Height) <= 2,
             "restored window recovers previous size");
         KeyDown(window,source,Key.F11);
         await Until(() => !caption.IsVisible,"F11 can enter from restored state");
+        VerifyFrameMaterial(window,true,"fullscreen from normal");
         KeyDown(window,source,Key.F11);
         await Until(() => caption.IsVisible && window.WindowState == WindowState.Normal,
             "F11 preserves normal state across round trip");
+        VerifyFrameMaterial(window,false,"fullscreen to normal");
         if (OperatingSystem.IsWindowsVersionAtLeast(10,0,22000))
             Check(Hit(hwnd,Center(maximize))==9,"normal fullscreen round trip preserves the native maximize hit target");
 
@@ -560,12 +567,7 @@ static partial class Program
         if (theme=="Dark" && !SystemParameters.HighContrast)
             Check(Luma(frameFill)<.11 && Luma(surface)<.14, "Dark visible surfaces remain dark");
 
-        Check(WindowChrome.GetWindowChrome(w) is { UseAeroCaptionButtons:false } chrome &&
-            chrome.GlassFrameThickness==new Thickness(0),theme+" exactly one WPF caption owner");
-        var hwnd=new WindowInteropHelper(w).Handle;
-        if(OperatingSystem.IsWindowsVersionAtLeast(10,0,22621) && GetBackdrop(hwnd,38,out var backdrop,sizeof(int))>=0)
-            Check(backdrop==(mica?2:1),theme+" DWM backdrop and visible shell agree");
-        if(SystemParameters.HighContrast)Check(!mica,theme+" high contrast keeps solid chrome");
+        VerifyFrameMaterial(w,false,theme);
 
         Color ink=Composite(Solid(w.Foreground,"actual window foreground"),surface);
         if(!SystemParameters.HighContrast)
@@ -582,6 +584,31 @@ static partial class Program
                 theme+" the real shell glyph, Home text, and input foreground remain readable");
         }
         return (surface,ink);
+    }
+
+    static void VerifyFrameMaterial(MainWindow w,bool fullscreen,string phase)
+    {
+        var hwnd=new WindowInteropHelper(w).Handle;
+        var target=HwndSource.FromHwnd(hwnd)?.CompositionTarget??throw new InvalidOperationException("Missing native frame target.");
+        bool native=OperatingSystem.IsWindowsVersionAtLeast(10,0,22621)&&!SystemParameters.HighContrast&&!fullscreen&&
+            DwmIsCompositionEnabled(out bool composed)>=0&&composed;
+        var frame=Find<Grid>(w,"BrowserFrame");
+        var card=Find<Border>(w,"Card");
+        var home=Find<ScrollViewer>(w,"Home");
+        var chrome=WindowChrome.GetWindowChrome(w);
+        Check((GetWindowLong(hwnd,-20)&0x80000)==0&&!w.AllowsTransparency,phase+" main HWND is not layered");
+        Check(Solid(card.Background,"workspace surface").A==255&&Solid(home.Background,"Home surface").A==255,
+            phase+" webpage workspace and Home remain opaque");
+        Check(fullscreen?chrome==null:chrome is {UseAeroCaptionButtons:false}&&chrome.GlassFrameThickness==new Thickness(native?-1:0),
+            phase+" WPF frame agrees with requested material; single caption owner");
+        byte alpha=(byte)(native?0:255);
+        Check(Solid(frame.Background,"shell background").A==alpha&&Solid(w.Background,"window background").A==alpha&&target.BackgroundColor.A==alpha,
+            phase+" HWND target and visible shell use the correct native/solid backing");
+        if(OperatingSystem.IsWindowsVersionAtLeast(10,0,22621))
+        {
+            int result=GetBackdrop(hwnd,38,out var backdrop,sizeof(int));
+            Check(result>=0&&backdrop==(native?4:1),phase+" DWM attribute confirms "+(native?"Mica Alt":"no backdrop"));
+        }
     }
 
     static Color Solid(object? brush,string role) => brush is SolidColorBrush solid ? solid.Color :
@@ -672,4 +699,6 @@ static partial class Program
     [DllImport("user32.dll", EntryPoint = "GetMonitorInfoW")] static extern int GetMonitorInfo(nint monitor,ref MonitorInfo info);
     [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(nint hwnd,int attribute,out RectI rect,int size);
     [DllImport("dwmapi.dll", EntryPoint="DwmGetWindowAttribute")] static extern int GetBackdrop(nint hwnd,int attribute,out int value,int size);
+    [DllImport("dwmapi.dll")] static extern int DwmIsCompositionEnabled([MarshalAs(UnmanagedType.Bool)]out bool enabled);
+    [DllImport("user32.dll",EntryPoint="GetWindowLongW")] static extern int GetWindowLong(nint hwnd,int index);
 }
