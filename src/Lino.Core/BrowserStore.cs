@@ -6,8 +6,9 @@ using Lino.Core.Privacy;
 namespace Lino.Core;
 
 /// <summary>A per-user local SQLite store. Operations are serialized; session replacements are atomic
-/// and do not rewrite history. File payloads, cookies, passwords, and web storage do not belong here.</summary>
-public sealed class BrowserStore : IDisposable
+/// and do not rewrite history. File payloads, cookies, native-browser passwords, and web storage do not belong here;
+/// the separate local vault table stores only Windows-protected ciphertext.</summary>
+public sealed partial class BrowserStore : IDisposable
 {
     private const int SchemaVersion = 2;
     private const string SessionRevision = "sessionRevision", SettingsRevision = "settingsRevision";
@@ -307,7 +308,7 @@ public sealed class BrowserStore : IDisposable
             else if (ManagedSpaceIntent.ReservesOrdinaryRenderer(space.Preferences) ||
                 space.Preferences.ContainsKey(ProxyEndpoint.Preference) ||
                 space.Preferences.ContainsKey(FixedProxyExceptions.Preference) ||
-                space.Preferences.ContainsKey(BrowserTimeDisplay.Preference) ||
+                space.Preferences.ContainsKey(BrowserTimeDisplay.Preference) || BrowserWebRtcPolicy.IsEnabled(space.Preferences) ||
                 !space.Preferences.TryGetValue(SavedProxyProfiles.Preference,out var binding) ||
                 !Guid.TryParse(binding,out var routeId) || routeId!=expectedRoute.Id)
                 throw new InvalidOperationException("The Space must have an unreserved, exact saved single HTTP binding.");

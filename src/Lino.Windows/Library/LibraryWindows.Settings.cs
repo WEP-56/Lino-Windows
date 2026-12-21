@@ -428,8 +428,11 @@ internal static partial class LibraryWindows
                 space.Preferences["privacy.generalAutofill"]=v.ToString(); SaveSpace();
             });
             Hint(p,L("Changes apply on the next navigation. Turning off password saving does not remove saved passwords or stop their suggestions.","更改在下次导航时生效。关闭密码保存不会删除已保存的密码，也不会停止推荐这些密码。"));
-            AddClearProfileButton(p,w,owner,space,L("Clear saved passwords…","清除已保存的密码…"),CoreWebView2BrowsingDataKinds.PasswordAutosave,
-                L($"Permanently delete browser-saved passwords in {space.Name}? This does not delete passkeys or your website accounts.", $"永久删除 {space.Name} 中由浏览器保存的密码？这不会删除通行密钥或网站账户。"));
+            Hint(p,L("Import and manually reveal entries in the separate local vault. It is not the browser password manager.",
+                "可以在独立的本地保管库中导入并手动显示密码；它与浏览器密码管理独立。"));
+            p.Children.Add(SettingsCard(Button(L("Open local password vault…","打开本地密码保管库…"),()=>owner.OpenLocalPasswordVault(w,space)),glyph:"Lock"));
+            AddClearProfileButton(p,w,owner,space,L("Clear browser-saved passwords…","清除浏览器已保存的密码…"),CoreWebView2BrowsingDataKinds.PasswordAutosave,
+                L($"Permanently delete browser-saved passwords in {space.Name}? This does not delete local vault entries, passkeys or your website accounts.", $"永久删除 {space.Name} 中由浏览器保存的密码？这不会删除本地保管库记录、通行密钥或网站账户。"));
             AddClearProfileButton(p,w,owner,space,L("Clear saved form data…","清除已保存的表单数据…"),CoreWebView2BrowsingDataKinds.GeneralAutofill,
                 L($"Permanently delete saved form data in {space.Name}, including addresses and payment details? Passwords and other Spaces are unaffected.", $"永久删除 {space.Name} 中已保存的表单数据（包括地址和付款信息）？不会影响密码或其他空间。"));
         });

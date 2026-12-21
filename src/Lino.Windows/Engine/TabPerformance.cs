@@ -29,6 +29,7 @@ public sealed partial class TabSurface
     private DispatcherTimer? performancePoll;
     internal Func<int>? BackgroundSleepMinutes { get; set; }
     internal Func<bool>? HoverPreviewsEnabled { get; set; }
+    internal Func<bool>? CanCapturePerformancePreview { get; set; }
     internal Func<string, string, bool>? PerformanceAllowedForTab { get; set; }
 
     // Exact native page and explicit policy only. Never create or revive a
@@ -116,7 +117,7 @@ public sealed partial class TabSurface
                 state.Preview=null;state.PreviewAt=0;
             }
         }
-        if (previews && selected is {} current && PerformanceAllowed(current))
+        if (previews && CanCapturePerformancePreview?.Invoke()!=false && selected is {} current && PerformanceAllowed(current))
             _=CapturePerformancePreviewAsync(current,now);
         int minutes=BackgroundSleepMinutes?.Invoke() ?? 0;
         if (minutes is <1 or >120) return;
@@ -191,7 +192,7 @@ public sealed partial class TabSurface
     private async Task CapturePerformancePreviewAsync(Page p,long now)
     {
         if (!PerformanceAllowed(p) || HoverPreviewsEnabled?.Invoke()!=true ||
-            p!=selected || !p.View.IsVisible || p.Loading || p.Error!=null ||
+            CanCapturePerformancePreview?.Invoke()==false || p!=selected || !p.View.IsVisible || p.Loading || p.Error!=null ||
             p.View.ActualWidth<1 || p.View.ActualHeight<1 || p.View.ActualWidth>4096 || p.View.ActualHeight>4096 ||
             p.Core is not {} core || !Uri.TryCreate(p.Url,UriKind.Absolute,out var url) ||
             url.Scheme is not ("http" or "https")) return;
@@ -210,7 +211,7 @@ public sealed partial class TabSurface
             TrackNativeWork(p.SpaceId,capture);
             await capture;
             if (!PerformanceAllowed(p) || HoverPreviewsEnabled?.Invoke()!=true ||
-                p!=selected || !p.View.IsVisible || p.Loading || p.Navigation!=nav ||
+                CanCapturePerformancePreview?.Invoke()==false || p!=selected || !p.View.IsVisible || p.Loading || p.Navigation!=nav ||
                 p.Url!=address || bytes.Length is <8 or >16_777_216) return;
             bytes.Position=0;
             var bmp=new BitmapImage();

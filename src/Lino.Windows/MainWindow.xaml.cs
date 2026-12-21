@@ -77,6 +77,7 @@ public partial class MainWindow : Window
                 first.Preferences.Remove(ManagedSpaceIntent.Preference);
                 first.Preferences.Remove(FixedProxyExceptions.Preference);
                 first.Preferences.Remove(BrowserTimeDisplay.Preference);
+                first.Preferences.Remove(BrowserWebRtcPolicy.Preference);
             }
         }
         Mark.Data = Geometry.Parse(LinoMark.Data);
@@ -121,6 +122,8 @@ public partial class MainWindow : Window
             session.Spaces.FirstOrDefault(s=>s.Id==id) is { } space &&
             space.Preferences.TryGetValue(BrowserTimeDisplay.Preference,out var zone)
                 ? zone ?? throw new FormatException("Invalid page time-zone setting.") : null;
+        Surface.RestrictNonProxiedWebRtcForSpace = raw => !privateMode && Guid.TryParse(raw,out var id) &&
+            session.Spaces.FirstOrDefault(s=>s.Id==id) is { } target && BrowserWebRtcPolicy.IsEnabled(target.Preferences);
         Surface.DenyLocalFontAccessForSpace = raw => Guid.TryParse(raw,out var id) &&
             session.Spaces.FirstOrDefault(s=>s.Id==id) is { } target && LocalFontPolicy.IsEnabled(target.Preferences);
         Surface.TrackingLevel = raw => Guid.TryParse(raw,out var id) && session.Spaces.FirstOrDefault(s=>s.Id==id) is { } target
@@ -633,7 +636,7 @@ public partial class MainWindow : Window
     private void SetKind(TabState t,TabKind kind){if(!CanWriteWindowSpace(Space.Id)||!profile.Windows.CanAccess(cursor,Space.Id,t.Id))return;t.Kind=kind;t.SavedUrl=kind==TabKind.Normal?null:t.SavedUrl??LocalDetails(t).Url;ProfileChanged();}
     private void RemoveSpace(SpaceState s){
         if(HasManagedPersistentLatch||!CanWriteWindowSpace(s.Id))return;
-        if(session.Spaces.Count<=1||MessageBox.Show(this,L($"Delete “{s.Name}”, its tabs, history, bookmarks and download records? Downloaded files are not removed.",$"删除“{s.Name}”及其标签、历史、书签和下载记录？已下载的文件不会被删除。"),"Lino",MessageBoxButton.YesNo,MessageBoxImage.Warning)!=MessageBoxResult.Yes)return;
+        if(session.Spaces.Count<=1||MessageBox.Show(this,L($"Delete “{s.Name}”, its tabs, history, bookmarks, download records and local vault entries? Downloaded files are not removed.",$"删除“{s.Name}”及其标签、历史、书签、下载记录和本地保管库记录？已下载的文件不会被删除。"),"Lino",MessageBoxButton.YesNo,MessageBoxImage.Warning)!=MessageBoxResult.Yes)return;
         foreach(var t in s.Tabs)ReleaseRenderer(t.Id);
         session.Spaces.Remove(s);ProfileChanged();_=ShowActive();
     }

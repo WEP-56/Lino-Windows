@@ -177,16 +177,18 @@ public partial class MainWindow
     // from FileDrop, or parse arbitrary rich HTML from another process.
     internal static string? DroppedHttpAddress(IDataObject data)
     {
-        string[] formats=["UniformResourceLocatorW","UniformResourceLocator",DataFormats.UnicodeText,DataFormats.Text];
-        try
+        string[] formats=["UniformResourceLocatorW","UniformResourceLocator","text/uri-list","text/x-moz-url",DataFormats.UnicodeText,DataFormats.Text];
+        try { if(data.GetDataPresent(DragFormat,false))return null; }
+        catch(Exception e) when(e is ExternalException or InvalidOperationException or ArgumentException or IOException or NotSupportedException) { return null; }
+
+        foreach(var format in formats)
         {
-            if(data.GetDataPresent(DragFormat,false))return null;
-            foreach(var format in formats)
+            try
             {
                 if(!data.GetDataPresent(format,false))continue;
                 var raw=data.GetData(format,false);
                 string? text=raw as string;
-                if(text==null && (format=="UniformResourceLocatorW"||format=="UniformResourceLocator"))
+                if(text==null && format is ("UniformResourceLocatorW" or "UniformResourceLocator" or "text/uri-list" or "text/x-moz-url"))
                 {
                     byte[]? bytes=raw switch
                     {
@@ -195,18 +197,37 @@ public partial class MainWindow
                         _=>null
                     };
                     if(bytes!=null)
-                        text=format=="UniformResourceLocatorW"?
+                        text=format is "UniformResourceLocatorW" or "text/x-moz-url"?
                             new UnicodeEncoding(false,false,true).GetString(bytes):
                             new UTF8Encoding(false,true).GetString(bytes);
                 }
-                if(text!=null)
+                if(text==null||text.Length>16384)continue;
+                if(format.StartsWith("UniformResourceLocator",StringComparison.Ordinal))text=text.TrimEnd('\0');
+                else if(format=="text/uri-list")
                 {
-                    if(format.StartsWith("UniformResourceLocator",StringComparison.Ordinal))text=text.TrimEnd('\0');
-                    if(LaunchActivation.HttpAddress(text) is { } url)return url;
+                    // Standard URI-list may carry CRLF and comments. A single
+                    // link is the only supported operation, never a batch.
+                    var links=text.TrimEnd('\0').Split('\n').Select(line=>line.TrimEnd('\r'))
+                        .Where(line=>line.Length!=0&&!line.StartsWith('#')).ToArray();
+                    if(links.Length!=1)return null;
+                    text=links[0];
                 }
+                else if(format=="text/x-moz-url")
+                {
+                    // Firefox explicitly supplies one URL and a separate title.
+                    // Neither HTML nor title text will be treated as a URL.
+                    var parts=text.TrimEnd('\0').Split('\n');
+                    if(parts.Length is <1 or >2)return null;
+                    text=parts[0].TrimEnd('\r');
+                }
+                if(LaunchActivation.HttpAddress(text) is { } url)return url;
+            }
+            catch(Exception e) when(e is ExternalException or InvalidOperationException or ArgumentException or IOException or NotSupportedException)
+            {
+                // An unsupported representation does not prevent an explicit
+                // safe URL in another advertised native format.
             }
         }
-        catch(Exception e) when(e is ExternalException or InvalidOperationException or ArgumentException or IOException or NotSupportedException) { }
         return null;
     }
 

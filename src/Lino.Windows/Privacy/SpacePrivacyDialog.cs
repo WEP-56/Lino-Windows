@@ -66,6 +66,22 @@ internal static class SpacePrivacyDialog
         var localFontHint=ToolWindow.Label(L("Deny website requests for the installed font list on the next start. Previously allowed font grants are reset and not restored when turned off. Sites may still infer fonts through CSS or rendering.",
             "下次启动后拒绝网站读取系统字体列表的权限请求。以前允许的字体访问将被重置，关闭后不会恢复旧授权。网站仍可能通过 CSS 或渲染推测字体。"),12.5,muted:true);
         localFontHint.TextWrapping=TextWrapping.Wrap;body.Children.Add(localFontHint);
+        bool allowsWebRtcRestriction=!ManagedSpaceIntent.ReservesOrdinaryRenderer(prefs) &&
+            (BrowserWebRtcPolicy.ProductEnabled || BrowserWebRtcPolicy.IsEnabled(prefs));
+        var webRtcLabel=L("Restrict non-proxied WebRTC UDP","限制 WebRTC 非代理 UDP");
+        var restrictWebRtc=new CheckBox
+        {
+            Content=ToolWindow.Label(webRtcLabel), IsChecked=BrowserWebRtcPolicy.IsEnabled(prefs),
+            Margin=new Thickness(0,3,0,3)
+        };
+        ToolWindow.SwitchStyle(restrictWebRtc);AutomationProperties.SetName(restrictWebRtc,webRtcLabel);
+        if(allowsWebRtcRestriction)
+        {
+            body.Children.Add(ToolWindow.SettingsCard(restrictWebRtc));
+            var hint=ToolWindow.Label(L("Use WebView2's native per-profile WebRTC restriction after restart. Calls may stop working. Ordinary Spaces only; not a guarantee of anonymity or every network path.",
+                "重启后在该空间使用 WebView2 原生 WebRTC 网络限制。通话可能受影响。仅普通空间支持，不保证匿名性或所有网络路径。"),12.5,muted:true);
+            hint.TextWrapping=TextWrapping.Wrap;body.Children.Add(hint);
+        }
         Section(L("Allowed websites","不拦截的网站"));
         body.Children.Add(ToolWindow.Label(L("Skip this network filter on these sites and their subdomains. Separate hostnames with commas.","这些网站及其子域名不使用上述过滤规则，多个域名用逗号分隔。"),12.5,muted:true));
         var allow = ToolWindow.Entry(L("Allowed websites","不拦截的网站"),prefs.GetValueOrDefault(BrowserPrivacy.AllowedSites) ?? "");
@@ -186,6 +202,12 @@ internal static class SpacePrivacyDialog
                 if (timeDisplay.SelectedIndex > 0) draft[BrowserTimeDisplay.Preference]=timeOptions[timeDisplay.SelectedIndex].Tag;
                 else draft.Remove(BrowserTimeDisplay.Preference);
             }
+            bool webRtcChanged=allowsWebRtcRestriction && BrowserWebRtcPolicy.IsEnabled(prefs)!=(restrictWebRtc.IsChecked==true);
+            if(allowsWebRtcRestriction)
+            {
+                if(restrictWebRtc.IsChecked==true) draft[BrowserWebRtcPolicy.Preference]="true";
+                else draft.Remove(BrowserWebRtcPolicy.Preference);
+            }
             bool localFontChanged=LocalFontPolicy.IsEnabled(prefs)!=(denyLocalFonts.IsChecked==true);
             if (denyLocalFonts.IsChecked==true) draft[LocalFontPolicy.Preference]="true";
             else draft.Remove(LocalFontPolicy.Preference);
@@ -200,7 +222,7 @@ internal static class SpacePrivacyDialog
             // its first use. Keep the existing policies for shared catalog
             // changes, language changes and all attempted environments.
             quitOnSave = (proxyChanged && (catalogChanged || requiresProxyRestart(space.Id))) ||
-                !string.Equals(BrowserLanguage.Selection(prefs),chosenLanguage,StringComparison.Ordinal) || timeDisplayChanged || localFontChanged;
+                !string.Equals(BrowserLanguage.Selection(prefs),chosenLanguage,StringComparison.Ordinal) || timeDisplayChanged || localFontChanged || webRtcChanged;
             if (quitOnSave && MessageBox.Show(dialog,
                 L("Apply the new Space settings on the next start? Lino will save and quit now to close the old browser environment. Active downloads can be interrupted.",
                   "要在下次启动时应用新的空间设置吗？Lino 将保存并退出，关闭旧的浏览环境。正在进行的下载可能中断。"),
@@ -224,6 +246,7 @@ internal static class SpacePrivacyDialog
             var originalToggles=toggles.ToDictionary(pair=>pair.Key,pair=>pair.Value.IsChecked);
             var originalStrict=strictTracking.IsChecked;
             var originalLocalFont=denyLocalFonts.IsChecked;
+            var originalWebRtc=restrictWebRtc.IsChecked;
             int originalLanguage=language.SelectedIndex,originalTimeDisplay=timeDisplay.SelectedIndex;
             string originalSites=allow.Text;
             bool applying=false;
@@ -232,7 +255,7 @@ internal static class SpacePrivacyDialog
             {
                 if (applying || !string.IsNullOrWhiteSpace(exceptionText.Text) ||
                     !catalog.SequenceEqual(routes.Profiles) || originalSites!=allow.Text ||
-                    originalLanguage!=language.SelectedIndex || originalTimeDisplay!=timeDisplay.SelectedIndex || originalStrict!=strictTracking.IsChecked || originalLocalFont!=denyLocalFonts.IsChecked ||
+                    originalLanguage!=language.SelectedIndex || originalTimeDisplay!=timeDisplay.SelectedIndex || originalStrict!=strictTracking.IsChecked || originalLocalFont!=denyLocalFonts.IsChecked || originalWebRtc!=restrictWebRtc.IsChecked ||
                     toggles.Any(pair=>originalToggles[pair.Key]!=pair.Value.IsChecked)) return null;
                 try
                 {

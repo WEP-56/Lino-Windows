@@ -30,6 +30,14 @@ internal static class DragInteractionsSmoke
         foreach(var unsafeText in new[]{"javascript:alert(1)","file:///C:/private.txt","C:\\private.txt",
             "shell:AppsFolder","https://user:pass@example.test/","https://one.test/\nhttps://two.test/","search words"})
             Check(Url(new DataObject(DataFormats.UnicodeText,unsafeText))==null,"non-HTTP, credential-bearing or multiline input is refused");
+        Check(Url(new DataObject("text/uri-list","# fixture comment\r\nhttps://example.test/\r\n"))=="https://example.test/",
+            "explicit URI-list with a single link and comment is accepted");
+        Check(Url(new DataObject("text/uri-list","https://one.test/\r\nhttps://two.test/\r\n"))==null,
+            "multiple URI-list links are refused");
+        Check(Url(new DataObject("text/x-moz-url","https://example.test/\nExample title"))=="https://example.test/",
+            "Firefox URL-and-title format uses only the URL");
+        Check(Url(new DataObject(DataFormats.Html,"<a href='https://example.test/'>Page</a>"))==null,
+            "rich HTML alone is not treated as an external URL");
         var spoof=new DataObject();spoof.SetData("LinoBrowser.Tab.Private",Guid.NewGuid().ToString());
         spoof.SetData(DataFormats.UnicodeText,"https://example.test/");
         Check(Url(spoof)==null,"a private drag format cannot fall back to external URL or spoof a tab move");

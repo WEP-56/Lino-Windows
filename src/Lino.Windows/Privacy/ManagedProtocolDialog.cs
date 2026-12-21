@@ -12,7 +12,8 @@ internal static class ManagedProtocolDialog
 {
     // Enable each option independently after real native positive/negative
     // protocol evidence. Never offer unverified advanced routes as ordinary fixed proxies.
-    internal static IReadOnlyList<ManagedProtocol> Enabled {get;}=Array.Empty<ManagedProtocol>();
+    internal static IReadOnlyList<ManagedProtocol> Enabled {get;}=Array.AsReadOnly(new[]
+        {ManagedProtocol.Vless,ManagedProtocol.VMess,ManagedProtocol.Trojan});
 
     internal static ManagedProtocolRoute? Choose(Window owner)
     {
@@ -35,16 +36,19 @@ internal static class ManagedProtocolDialog
         body.Children.Add(ToolWindow.Label(L("Protocol","协议"),12,true));
         var kinds=new ComboBox {ItemsSource=Enabled.Select(Display).ToArray(),MinHeight=32};
         AutomationProperties.SetName(kinds,L("Protocol","协议"));
+        AutomationProperties.SetAutomationId(kinds,"ManagedProtocolKind");
         body.Children.Add(kinds);
         string serverLabel=L("Server and port (host:port)","服务器与端口（host:port）");
         body.Children.Add(ToolWindow.Label(serverLabel,12,true));
         var authority=ToolWindow.Entry(serverLabel,"");
         authority.MaxLength=300;
+        AutomationProperties.SetAutomationId(authority,"ManagedProtocolServer");
         body.Children.Add(authority);
         string secretLabel=L("Credential (UUID or password)","凭据（UUID 或密码）");
         body.Children.Add(ToolWindow.Label(secretLabel,12,true));
         var secret=new PasswordBox {MaxLength=256};
         AutomationProperties.SetName(secret,secretLabel);
+        AutomationProperties.SetAutomationId(secret,"ManagedProtocolSecret");
         body.Children.Add(secret);
 
         var methodArea=new StackPanel {Visibility=Visibility.Collapsed};
@@ -134,6 +138,7 @@ internal static class ManagedProtocolDialog
             dialog.DialogResult=true;
         });
         accept.IsEnabled=false;
+        AutomationProperties.SetAutomationId(accept,"ManagedProtocolConfirm");
         ToolWindow.Accent(accept);
         buttons.Children.Add(accept);
         body.Children.Add(buttons);

@@ -81,6 +81,12 @@ jobs:
           - label: Tab performance and hover preview
             project: Lino.Performance.WindowsSmoke
             option: ''
+          - label: Performance tooltip and settings
+            project: Lino.Performance.WindowsSmoke
+            option: --ui
+          - label: Local secured password vault
+            project: Lino.Engine.WindowsSmoke
+            option: --local-password-vault
           - label: Media card Picture-in-Picture
             project: Lino.Engine.WindowsSmoke
             option: --media-card-pip
@@ -105,7 +111,7 @@ jobs:
           TEST_OPTION: ${{ matrix.option }}
         run: |
           $project = "tests/$env:TEST_PROJECT"
-          if ($env:TEST_OPTION -eq '--agent-find') {
+          if ($env:TEST_OPTION -in @('--agent-find','--agent-page')) {
             $agent = (Resolve-Path 'src/Lino.Agent/bin/Release/net10.0/win-x64/lino-agent.exe').Path
             dotnet run -c Release --project $project -- $env:TEST_OPTION $agent
             exit $LASTEXITCODE

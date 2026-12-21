@@ -247,8 +247,16 @@ internal static class ManagedAdvancedProtocolSmoke
         finally
         {
             CryptographicOperations.ZeroMemory(config);
-            // The unique disposable fixture directory was created above.
-            directory.Delete(recursive:true);
+            // The exact child Job has been closed and its process exited above.
+            // Windows can retain an executable section briefly after process
+            // exit. Retry only this newly created fixture directory; failure
+            // after the bounded release delay still fails the acceptance.
+            for(int retry=0;;retry++)
+            {
+                try {directory.Delete(recursive:true);break;}
+                catch(Exception error) when(retry<19 && error is IOException or UnauthorizedAccessException)
+                {await Task.Delay(200);}
+            }
         }
 
         ManagedProtocolRoute NewRoute(string key,string? ca,string? name)

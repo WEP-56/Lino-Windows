@@ -150,6 +150,7 @@ internal static class ManagedTemporarySpaceDialog
                 dialog.DialogResult=true;
             });
             advanced.IsEnabled=false;
+            AutomationProperties.SetAutomationId(advanced,"ManagedAdvancedRoute");
             choose.Click+=(_,_)=>advanced.IsEnabled=archivePath is not null;
             body.Children.Add(advanced);
         }

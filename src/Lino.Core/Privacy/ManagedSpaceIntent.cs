@@ -39,7 +39,7 @@ public static class ManagedSpaceIntent
         if(ResolveExactSavedRoute(preferences,catalog) is {} single) return new(single);
         if(!allowChain || !preferences.TryGetValue(Preference,out var raw) || raw is null || raw.Length>720 ||
             preferences.ContainsKey(ProxyEndpoint.Preference) || preferences.ContainsKey(FixedProxyExceptions.Preference) ||
-            preferences.ContainsKey(BrowserTimeDisplay.Preference) ||
+            preferences.ContainsKey(BrowserTimeDisplay.Preference) || BrowserWebRtcPolicy.IsEnabled(preferences) ||
             !preferences.TryGetValue(SavedProxyProfiles.Preference,out var binding) ||
             !Guid.TryParse(binding,out var bound) ||
             raw.Split('|',5) is not [HttpChainVersion,var aId,var aEndpoint,var bId,var bEndpoint] ||
@@ -58,6 +58,7 @@ public static class ManagedSpaceIntent
         if (!preferences.TryGetValue(Preference,out var raw) || raw is null || raw.Length>384 ||
             preferences.ContainsKey(ProxyEndpoint.Preference) ||
             preferences.ContainsKey(FixedProxyExceptions.Preference) || preferences.ContainsKey(BrowserTimeDisplay.Preference) ||
+            BrowserWebRtcPolicy.IsEnabled(preferences) ||
             !preferences.TryGetValue(SavedProxyProfiles.Preference,out var binding) ||
             !Guid.TryParse(binding,out var boundId)) return null;
 

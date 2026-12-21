@@ -22,6 +22,7 @@ internal static class Program
     private static int Main(string[] args)
     {
         if(args.SequenceEqual(["--drag"]))return DragInteractionsSmoke.Run();
+        if(args.SequenceEqual(["--native-drag"]))return NativeDragPointerSmoke.Run();
         var folder=Path.Combine(Path.GetTempPath(),"Lino-Normal-Windows-"+Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
         var path=Path.Combine(folder,"session.db");

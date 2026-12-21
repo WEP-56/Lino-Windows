@@ -1,5 +1,7 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Automation;
+using Lino.Windows.Engine;
 using System.Windows.Threading;
 using Lino.Core.Privacy;
 using Lino.Windows;
@@ -37,6 +39,8 @@ internal static partial class ManagedTemporarySpaceWindowSmoke
                     cancel.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     return;
                 }
+                var advanced=controls.OfType<Button>().Single(button=>AutomationProperties.GetAutomationId(button)=="ManagedAdvancedRoute");
+                Require(!advanced.IsEnabled,"advanced protocol selection stays disabled until the runtime is explicitly chosen");
                 var chain=availableChecks.Single();
                 chain.IsChecked=true;
                 var exit=controls.OfType<ComboBox>().Single(box=>box!=first);
@@ -77,6 +81,7 @@ internal static partial class ManagedTemporarySpaceWindowSmoke
         if(expectedEnabled)
         {
             await CheckPlaintextCredentialConsentAsync(owner,profiles[3]);
+            await CheckAdvancedProtocolChooserAsync(owner);
             var pair=SavedHttpProxyChains.Create("Fixture named pair",profiles[0],profiles[1],profiles,[]);
             var unavailable=pair with
             {
@@ -161,5 +166,54 @@ internal static partial class ManagedTemporarySpaceWindowSmoke
         await verify.Task;
         Require(credentials is null,"native credential Cancel creates no credential object");
         Console.WriteLine("PASS native SOCKS5 plaintext risk acknowledgement default off, reversible and Cancel returned no credentials");
+    }
+    private static async Task CheckAdvancedProtocolChooserAsync(MainWindow owner)
+    {
+        Require(ManagedProtocolDialog.Enabled.SequenceEqual(new[]{ManagedProtocol.Vless,ManagedProtocol.VMess,ManagedProtocol.Trojan}),
+            "only the three fully verified advanced protocol options are enabled");
+        var before=owner.OwnedWindows.Cast<Window>().ToHashSet();
+        foreach(bool acceptDraft in new[]{false,true})
+        {
+            var verify=owner.Dispatcher.InvokeAsync(()=>{
+                var dialog=owner.OwnedWindows.Cast<Window>().Single(window=>!before.Contains(window)&&window.IsVisible);
+                try
+                {
+                    var controls=Tree(dialog).ToArray();
+                    T Control<T>(string id) where T:DependencyObject =>
+                        controls.OfType<T>().Single(item=>AutomationProperties.GetAutomationId(item)==id);
+                    var kind=Control<ComboBox>("ManagedProtocolKind");
+                    var server=Control<TextBox>("ManagedProtocolServer");
+                    var secret=Control<PasswordBox>("ManagedProtocolSecret");
+                    var confirm=Control<Button>("ManagedProtocolConfirm");
+                    var cancel=controls.OfType<Button>().Single(button=>button.IsCancel);
+                    Require(kind.SelectedIndex==-1 && kind.Items.Count==ManagedProtocolDialog.Enabled.Count && !confirm.IsEnabled,
+                        "no advanced route defaults or starts by opening its editor");
+                    kind.SelectedIndex=0; // VLESS UUID
+                    secret.Password=Guid.NewGuid().ToString("D");
+                    kind.SelectedIndex=1; // VMess UUID, old secret must disappear
+                    Require(secret.Password.Length==0,"switching the protocol clears its previous credentials");
+                    kind.SelectedIndex=0;
+                    server.Text="127.0.0.1:18222";
+                    secret.Password=Guid.NewGuid().ToString("D");
+                    (acceptDraft?confirm:cancel).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                }
+                finally {if(dialog.IsVisible) dialog.Close();}
+            },DispatcherPriority.Background);
+            ManagedProtocolRoute? route;
+            try {route=ManagedProtocolDialog.Choose(owner);}
+            finally {if(verify.Status==DispatcherOperationStatus.Pending) verify.Abort();}
+            using(route)
+            {
+                await verify.Task;
+                Require(acceptDraft==(route is not null),"Cancel creates no advanced route; explicit valid confirmation creates its transient draft");
+                if(route is not null)
+                {
+                    Require(route.Profile.Name=="VLESS" && route.Profile.Endpoint=="https://127.0.0.1:18222",
+                        "explicit VLESS draft preserves the exact non-secret endpoint");
+                    route.RequireFor(route.Profile);
+                }
+            }
+        }
+        Console.WriteLine("PASS native advanced chooser has no default route, clears credentials on protocol changes, cancels and returns only an explicit transient VLESS draft");
     }
 }

@@ -26,6 +26,7 @@ static class Program
             return CanonicalManagedProfileSmoke.RunHttpChain(chainArchive);
         if(args is [CanonicalManagedProfileSmoke.Switch]) return CanonicalManagedProfileSmoke.Run();
         if(args is [MediaCardPictureInPictureSmoke.Switch]) return MediaCardPictureInPictureSmoke.Run();
+        if(args is [LocalPasswordVaultSmoke.Switch]) return LocalPasswordVaultSmoke.Run();
         if(args is [ExclusiveWebViewUdfSmoke.ChildSwitch,var udfRoot])
             return ExclusiveWebViewUdfSmoke.RunChild(udfRoot);
         if(args is [ExclusiveWebViewPeerSmoke.ChildSwitch,var peerPort])

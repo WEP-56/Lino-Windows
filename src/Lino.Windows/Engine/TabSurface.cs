@@ -238,6 +238,15 @@ public sealed partial class TabSurface : ContentControl, IDisposable
                 await apply;
                 if (page.Closed || IsSpaceRendererBlocked?.Invoke(page.SpaceId)==true) return;
             }
+            if (RestrictNonProxiedWebRtcForSpace?.Invoke(page.SpaceId)==true && !page.PrivateMode)
+            {
+                if(managedOnly)throw new InvalidOperationException("The selected WebRTC restriction is only available in ordinary Spaces.");
+                var guard=WebRtcProfileExtension.VerifyAsync(core,host,ProfileRoot,
+                    work=>TrackNativeWork(page.SpaceId,work),page.Lifetime.Token);
+                TrackNativeWork(page.SpaceId,guard);
+                await guard.WaitAsync(page.Lifetime.Token);
+                if(page.Closed || IsSpaceRendererBlocked?.Invoke(page.SpaceId)==true)return;
+            }
             if (DenyLocalFontAccessForSpace?.Invoke(page.SpaceId)==true)
             {
                 var guard=LocalFontPermissionGuard.InstallAsync(core);
@@ -290,11 +299,15 @@ public sealed partial class TabSurface : ContentControl, IDisposable
         {
             var rawProxy = ProxyForSpace?.Invoke(spaceId);
             WebViewIsolation.RequireCompatibleConfiguration(rawProxy != null);
+            bool restrictWebRtc=IsEphemeralSpace?.Invoke(spaceId)!=true &&
+                RestrictNonProxiedWebRtcForSpace?.Invoke(spaceId)==true;
+            if(restrictWebRtc)WebRtcProfileExtension.RequireCompatibleConfiguration();
             // A native default only; site scrollbar CSS still applies.
             var options = new CoreWebView2EnvironmentOptions
             {
                 ExclusiveUserDataFolderAccess = false,
-                ScrollBarStyle = scrollbarStyle
+                ScrollBarStyle = scrollbarStyle,
+                AreBrowserExtensionsEnabled=restrictWebRtc
             };
             if (LanguageForSpace?.Invoke(spaceId) is { } language)
                 options.Language = language;

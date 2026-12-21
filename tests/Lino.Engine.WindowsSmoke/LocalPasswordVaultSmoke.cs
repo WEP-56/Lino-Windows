@@ -1,0 +1,153 @@
+using System.IO;
+using System.Security.Cryptography;
+using System.Text;
+using Lino.Core;
+using Lino.Windows;
+using Lino.Windows.Privacy;
+using Microsoft.Data.Sqlite;
+
+namespace Lino.Engine.WindowsSmoke;
+
+// Entirely synthetic records, no credentials from the Windows/Chromium profile.
+internal static class LocalPasswordVaultSmoke
+{
+    internal const string Switch="--local-password-vault";
+    internal static int Run()
+    {
+        try
+        {
+            if(Environment.GetEnvironmentVariable("GITHUB_ACTIONS")!="true" ||
+               Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT")!="github-hosted")
+                throw new InvalidOperationException("Requires disposable hosted Windows.");
+            CheckCsv();
+            CheckDpapi();
+            CheckStore();
+            return LocalPasswordVaultUiSmoke.Run();
+        }
+        catch(Exception error){Console.Error.WriteLine(error);return 1;}
+    }
+
+    static void Check(bool okay,string label)
+    {
+        if(!okay)throw new InvalidOperationException("FAIL "+label);
+        Console.WriteLine("PASS "+label);
+    }
+
+    static void Reject(Action action,string label)
+    {
+        bool rejected=false;
+        try {action();}
+        catch(Exception error) when(error is FormatException or CryptographicException or InvalidDataException or InvalidOperationException)
+        {rejected=true;}
+        Check(rejected,label);
+    }
+
+    static void CheckCsv()
+    {
+        using var csv=new StringReader("\uFEFF\"name\",\"url\",\"username\",\"password\"\r\n"+
+            "Example,https://example.invalid/login?session=not-retained,user,\"pass,with \"\"quote\"\"\nline\"\r\n"+
+            "Other,http://localhost:8080/u,other,second\r\n");
+        var rows=VaultCsv.Read(csv);
+        Check(rows.Count==2 && rows[0].Origin=="https://example.invalid" && rows[0].Username=="user" &&
+            rows[0].Password=="pass,with \"quote\"\nline" && rows[1].Origin=="http://localhost:8080",
+            "CSV BOM, RFC-style quotes and multiline, origin and port normalization");
+        Reject(()=>VaultCsv.Read(new StringReader("url,username,password\nfile:///a,user,secret")), "non-web scheme rejected");
+        Reject(()=>VaultCsv.Read(new StringReader("url,username,password\nhttps://user@example.invalid,user,secret")), "URL userinfo rejected");
+        Reject(()=>VaultCsv.Read(new StringReader("url,username,password\nhttps://example.invalid,user,\"invalid")), "unclosed quote rejected");
+        Reject(()=>VaultCsv.Read(new StringReader("url,username,password\nhttps://example.invalid,user,\"a\"b")), "text after closing quote rejected");
+        Reject(()=>VaultCsv.Read(new StringReader("url,username,password,password\nhttps://example.invalid,user,a,b")), "ambiguous headers rejected");
+        Reject(()=>VaultCsv.Read(new StringReader("url,username,password\nhttps://example.invalid,user,"+new string('a',4097))), "oversized field rejected");
+    }
+
+    static void CheckDpapi()
+    {
+        Guid space=Guid.NewGuid(),entry=Guid.NewGuid();
+        string plain="fixture-only-credential-"+Guid.NewGuid().ToString("N")+"-漢字";
+        byte[] bytes=VaultDpapi.Protect(plain,space,entry,secret:true);
+        Check(VaultDpapi.Open(bytes,space,entry,secret:true)==plain,"actual Windows DPAPI CurrentUser roundtrip");
+        Check(bytes.AsSpan().IndexOf(Encoding.UTF8.GetBytes(plain))<0 &&
+              bytes.AsSpan().IndexOf(Encoding.Unicode.GetBytes(plain))<0,"ciphertext contains no literal secret");
+        Reject(()=>VaultDpapi.Open(bytes,Guid.NewGuid(),entry,secret:true),"cross-Space entropy rejected");
+        Reject(()=>VaultDpapi.Open(bytes,space,Guid.NewGuid(),secret:true),"cross-entry entropy rejected");
+        Reject(()=>VaultDpapi.Open(bytes,space,entry,secret:false),"cross-purpose entropy rejected");
+        bytes[bytes.Length/2]^=0x01;
+        Reject(()=>VaultDpapi.Open(bytes,space,entry,secret:true),"tampered DPAPI envelope rejected");
+    }
+    static void CheckStore()
+    {
+        var folder=Directory.CreateTempSubdirectory("Lino-local-vault-fixture-");
+        try
+        {
+            string file=Path.Combine(folder.FullName,"store.db"), csv=Path.Combine(folder.FullName,"fixture.csv");
+            string suffix=Guid.NewGuid().ToString("N");
+            string secret="fixture-secret-"+suffix, username="fixture-user-"+suffix, origin="https://"+suffix+".invalid";
+            File.WriteAllText(csv,"url,username,password\n"+origin+"/path,"+username+","+secret+"\n"+
+                origin+"/other,"+username+",duplicate\nhttps://other.invalid,second,another");
+            Guid first,second,id;
+            using (var store=new BrowserStore(file))
+            {
+                var session=store.LoadSession();
+                first=session.Spaces[0].Id;
+                var other=new SpaceState {Name="Another synthetic Space"};
+                second=other.Id;
+                session.Spaces.Add(other);store.SaveSession(session);
+                var settings=store.LoadSettings();
+                settings.RestoreSession=false;store.SaveSettings(settings);
+                var a=new LocalPasswordVault(store,first);
+                var b=new LocalPasswordVault(store,second);
+                var plan=a.PrepareImport(csv);
+                var stale=a.PrepareImport(csv);
+                Check(plan.SealedEntries.Length==2 && plan.Skipped==1 && a.List().Count==0,
+                    "preview creates encrypted plan only, duplicate target skipped");
+                Check(a.ApplyImport(plan)==2 && a.List().Count==2 && b.List().Count==0,"atomic import into selected Space only");
+                id=a.List().Single(row=>row.Origin==origin).Id;
+                Check(a.Reveal(id)==secret,"selected password revealed from protected store");
+                Reject(()=>b.Reveal(id),"selected credential cannot be revealed in another Space");
+                Reject(()=>a.ApplyImport(stale),"stale import plan does not overwrite existing credentials");
+                Check(a.List().Count==2 && b.PrepareImport(csv).SealedEntries.Length==2,"duplicate detection is Space-local");
+                Reject(()=>b.ApplyImport(plan),"prepared import cannot be retargeted");
+                Check(!store.RemoveVaultEntry(second,id),"another Space cannot delete selected credential");
+                var duplicate=a.PrepareImport(csv);
+                Check(duplicate.SealedEntries.Length==0 && duplicate.Skipped==3,"existing credentials are not overwritten");
+                foreach(string path in new[]{file,file+"-wal",file+"-shm"}.Where(File.Exists))
+                {
+                    using var raw=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete);
+                    using var memory=new MemoryStream();raw.CopyTo(memory);byte[] bytes=memory.ToArray();
+                    foreach(var text in new[]{secret,username,origin})
+                    {
+                        if(bytes.AsSpan().IndexOf(Encoding.UTF8.GetBytes(text))>=0 ||
+                           bytes.AsSpan().IndexOf(Encoding.Unicode.GetBytes(text))>=0)
+                            throw new InvalidOperationException("Plain credential data in SQLite files.");
+                    }
+                }
+                Console.WriteLine("PASS no literal username/origin/password in database, WAL or SHM");
+            }
+            using(var restored=new BrowserProfile(file))
+            {
+                Check(restored.Session.Spaces.Any(item=>item.Id==first) && restored.Session.Spaces.Any(item=>item.Id==second) &&
+                    new LocalPasswordVault(restored.Store,first).Reveal(id)==secret,
+                    "actual app profile restore with tab restore disabled preserves the exact Space vault");
+            }
+            using (var store=new BrowserStore(file))
+            {
+                var a=new LocalPasswordVault(store,first);
+                Check(a.Reveal(id)==secret,"restart keeps DPAPI-encrypted credential usable");
+                var newSpace=new LocalPasswordVault(store,second);
+                Check(newSpace.List().Count==0,"separate Space remains empty");
+                Guid otherId=a.List().Single(row=>row.Id!=id).Id;
+                Check(a.Remove(otherId) && a.List().Count==1,"explicit per-record deletion");
+                var session=store.LoadSession();
+                session.Spaces.RemoveAll(item=>item.Id==first);
+                session.SelectedSpaceId=second;
+                store.SaveSession(session);
+                Check(store.ReadVaultMetadata(first).Count==0 && store.ReadVaultSecret(first,id)==null,
+                    "durable Space deletion cascades its encrypted records");
+            }
+            using var rawDb=new SqliteConnection(new SqliteConnectionStringBuilder{DataSource=file,Pooling=false}.ToString());
+            rawDb.Open();
+            using var version=rawDb.CreateCommand();version.CommandText="PRAGMA user_version";
+            Check(Convert.ToInt32(version.ExecuteScalar())==2,"optional vault table preserves profile schema version");
+        }
+        finally {folder.Delete(recursive:true);}
+    }
+}

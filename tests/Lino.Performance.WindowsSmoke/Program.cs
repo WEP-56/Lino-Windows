@@ -16,10 +16,10 @@ using Microsoft.Web.WebView2.Wpf;
 
 namespace Lino.Performance.WindowsSmoke;
 
-internal static class Program
+internal static partial class Program
 {
     [STAThread]
-    static int Main()
+    static int Main(string[] args)
     {
         if (Environment.GetEnvironmentVariable("GITHUB_ACTIONS")!="true" ||
             Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT")!="github-hosted" ||
@@ -29,6 +29,8 @@ internal static class Program
             return 78;
         }
         FixtureIsolation.RequireCleanOverrides();
+        if (args is ["--ui"]) return RunUi();
+        if (args.Length!=0) return 2;
         using var profile=new BrowserStore(":memory:");
         var settings=profile.LoadSettings();
         Require(settings.BackgroundTabSleepMinutes==0 && settings.TabHoverPreviewEnabled,"Legacy settings must use safe defaults.");

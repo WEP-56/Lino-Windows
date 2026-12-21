@@ -1,0 +1,31 @@
+name: Windows native pointer drag diagnostic
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  pointer-drag:
+    if: github.ref == 'refs/heads/main' && github.repository == 'WEP-56/Lino-Windows'
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - name: Require a fresh hosted desktop
+        if: runner.environment != 'github-hosted'
+        shell: pwsh
+        run: throw 'Native input requires a disposable GitHub-hosted Windows runner.'
+      - uses: actions/checkout@v6
+        if: runner.environment == 'github-hosted'
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        if: runner.environment == 'github-hosted'
+        with:
+          global-json-file: global.json
+      - name: Prepare WebView2 and exercise the real drag gesture
+        if: runner.environment == 'github-hosted'
+        shell: pwsh
+        run: |
+          ./scripts/ensure-webview2-ci.ps1
+          dotnet run -c Release --project tests/Lino.WindowSessions.WindowsSmoke -- --native-drag
+          $code=$LASTEXITCODE
+          if ($code -eq 78) { 'UNSUPPORTED: hosted interactive desktop or pointer preconditions not satisfied.' >> $env:GITHUB_STEP_SUMMARY }
+          exit $code

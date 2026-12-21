@@ -1,0 +1,111 @@
+using System.Runtime.InteropServices;
+using System.Windows;
+
+namespace Lino.Windows.WindowSessionsSmoke;
+
+// Test-only physical input. No click/keyboard press is sent until the
+// exact fixture HWND owns foreground and all points hit owned roots.
+internal static class NativeDragInput
+{
+    internal sealed class Unsupported(string reason):Exception(reason);
+    internal static bool Hosted => OperatingSystem.IsWindows()&&Environment.UserInteractive&&
+        Environment.GetEnvironmentVariable("GITHUB_ACTIONS")=="true"&&
+        Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT")=="github-hosted";
+
+    internal static bool Foreground(nint hwnd)=>Owned(hwnd)&&GetForegroundWindow()==hwnd;
+
+    internal static Task Drag(nint source,nint target,Point from,Point startMove,Point to,bool escape=false)
+    {
+        var a=ScreenPoint.From(from);var b=ScreenPoint.From(startMove);var c=ScreenPoint.From(to);
+        return Task.Run(async ()=>{
+            if(!Hosted||!Foreground(source)||!OwnPoint(source,a)||!OwnPoint(source,b)||!OwnPoint(target,c))
+                throw new Unsupported("fixture foreground or exact hit-test points unavailable");
+            if((GetAsyncKeyState(1)&0x8000)!=0)throw new Unsupported("left mouse button already down");
+            bool held=false;
+            try
+            {
+                Move(source,a);
+                if(!Foreground(source))throw new Unsupported("lost fixture foreground before mouse press");
+                Send(Mouse(0x0002));held=true; // left down
+                await Task.Delay(180);
+                Move(source,b); // large enough to start OLE drag while still in source
+                await Task.Delay(350);
+                if(!Foreground(source)&&!Foreground(target))throw new Unsupported("lost all exact fixture foreground during drag");
+                Move(target,c);
+                await Task.Delay(350);
+                if(!Foreground(source)&&!Foreground(target))throw new Unsupported("lost all exact fixture foreground before drop");
+                if(escape)
+                {
+                    Send(Key(0x1b,0),Key(0x1b,2)); // Escape down/up, owned foreground only
+                    await Task.Delay(200);
+                }
+                if(!OwnPoint(target,c))throw new Unsupported("drop target no longer belongs to fixture");
+                Send(Mouse(0x0004));held=false; // left up
+                await Task.Delay(180);
+            }
+            finally
+            {
+                if(held)
+                {
+                    // Release an input we ourselves pressed; first bring the
+                    // pointer back to an exact fixture root if still present.
+                    if(OwnPoint(source,a))SetCursorPos(a.X,a.Y);
+                    else if(OwnPoint(target,c))SetCursorPos(c.X,c.Y);
+                    SendInput(1,[Mouse(0x0004)],Marshal.SizeOf<Input>());
+                }
+            }
+        });
+    }
+
+    private static void Move(nint hwnd,ScreenPoint point)
+    {
+        if(!OwnPoint(hwnd,point)||!SetCursorPos(point.X,point.Y)||!GetCursorPos(out var actual)||
+            actual.X!=point.X||actual.Y!=point.Y||!OwnPoint(hwnd,actual))
+            throw new Unsupported("could not move pointer to the exact owned target");
+    }
+
+    private static bool Owned(nint hwnd)
+    {
+        if(hwnd==0||!IsWindowVisible(hwnd))return false;
+        GetWindowThreadProcessId(hwnd,out uint pid);
+        return pid==(uint)Environment.ProcessId;
+    }
+
+    private static bool OwnPoint(nint hwnd,ScreenPoint point)
+    {
+        if(!Owned(hwnd))return false;
+        var hit=WindowFromPoint(point);
+        return hit!=0&&(hit==hwnd||GetAncestor(hit,2)==hwnd);
+    }
+
+    private static void Send(params Input[] inputs)
+    {
+        if(SendInput((uint)inputs.Length,inputs,Marshal.SizeOf<Input>())!=(uint)inputs.Length)
+            throw new Unsupported("Windows rejected fixture-owned native input");
+    }
+    private static Input Mouse(uint flags)=>new(){Kind=0,Data=new(){Mouse=new(){Flags=flags}}};
+    private static Input Key(ushort vk,uint flags)=>new(){Kind=1,Data=new(){Keyboard=new(){Vk=vk,Flags=flags}}};
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ScreenPoint(int x,int y)
+    {
+        public int X=x,Y=y;
+        public static ScreenPoint From(Point p)=>new((int)Math.Round(p.X),(int)Math.Round(p.Y));
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Input { public uint Kind; public InputUnion Data; }
+    [StructLayout(LayoutKind.Explicit)]
+    private struct InputUnion { [FieldOffset(0)] public MouseInput Mouse; [FieldOffset(0)] public KeyboardInput Keyboard; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MouseInput { public int X,Y; public uint MouseData,Flags,Time; public UIntPtr Extra; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct KeyboardInput { public ushort Vk,Scan; public uint Flags,Time; public UIntPtr Extra; }
+    [DllImport("user32.dll")] private static extern nint GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern nint WindowFromPoint(ScreenPoint point);
+    [DllImport("user32.dll")] private static extern nint GetAncestor(nint hwnd,uint flags);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(nint hwnd,out uint pid);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(nint hwnd);
+    [DllImport("user32.dll")] private static extern bool SetCursorPos(int x,int y);
+    [DllImport("user32.dll")] private static extern bool GetCursorPos(out ScreenPoint point);
+    [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int vk);
+    [DllImport("user32.dll",SetLastError=true)] private static extern uint SendInput(uint count,Input[] inputs,int size);
+}

@@ -1,0 +1,219 @@
+using System.IO;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using Lino.Core;
+using Lino.Windows.Privacy;
+using Microsoft.Win32;
+
+namespace Lino.Windows;
+
+public partial class MainWindow
+{
+    // Normal browser only. The captured Space is the one explicitly displayed
+    // in Passwords settings; never retarget this dialog to a different Space.
+    internal void OpenLocalPasswordVault(Window owner,SpaceState target,Func<Window,string?>? fixturePicker=null)
+    {
+        if(ExcludesPublicIntegrations || !ready || !session.Spaces.Contains(target) || Space.Id!=target.Id)return;
+        profile.Flush(); // Make the exact Space durable before its FK-protected vault can change.
+        bool Current()=>ready && !ExcludesPublicIntegrations && profile.IsCurrentForManagedStartup &&
+            session.Spaces.Contains(target) && Space.Id==target.Id && !profile.IsSpaceRendererBlocked(target.Id);
+        if(!Current())return;
+        PasswordVaultDialog.Show(owner,new LocalPasswordVault(store,target.Id),target.Name,Current,fixturePicker);
+    }
+}
+
+internal static class PasswordVaultDialog
+{
+    static string L(string en,string zh)=>MainWindow.L(en,zh);
+    sealed record Choice(VaultListing Entry,string Caption)
+    {
+        public override string ToString()=>"(credential selection)";
+    }
+
+    internal static void Show(Window owner,LocalPasswordVault vault,string spaceName,Func<bool> current,Func<Window,string?>? fixturePicker)
+    {
+        // The test host supplies only a synthetic file-picker result. It must
+        // not bypass the real import preview, confirmation, or storage path.
+        if(fixturePicker!=null && (Environment.GetEnvironmentVariable("GITHUB_ACTIONS")!="true" ||
+            Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT")!="github-hosted"))
+            throw new InvalidOperationException("Fixture picker requires a hosted test.");
+        var dialog=new Window {
+            Owner=owner, Title=L("Local password vault","本地密码保管库"), ShowInTaskbar=false,
+            Width=Math.Min(640,SystemParameters.WorkArea.Width),Height=Math.Min(540,SystemParameters.WorkArea.Height),
+            MinWidth=390,MinHeight=320,WindowStartupLocation=WindowStartupLocation.CenterOwner
+        };
+        ToolWindowAppearance.Apply(dialog);
+        AutomationProperties.SetAutomationId(dialog,"LocalPasswordVault");
+        var body=new DockPanel {Margin=new Thickness(20)};
+        var header=new StackPanel {Margin=new Thickness(0,0,0,12)};
+        header.Children.Add(ToolWindow.Label(L("Local password vault","本地密码保管库"),22,true));
+        header.Children.Add(ToolWindow.Label(spaceName,14,true));
+        var description=ToolWindow.Label(L("Stored only for this Space and encrypted for your current Windows account. Imported entries are separate from browser-saved passwords; no automatic filling or export.",
+            "仅属于当前空间，由当前 Windows 帐户加密保护。导入的记录独立于浏览器保存的密码，不会自动填充，也不会导出。"),12,muted:true);
+        description.TextWrapping=TextWrapping.Wrap;header.Children.Add(description);
+        DockPanel.SetDock(header,Dock.Top);body.Children.Add(header);
+        var footer=new StackPanel {Margin=new Thickness(0,12,0,0)};
+        var notice=ToolWindow.Label("",12,muted:true);
+        notice.TextWrapping=TextWrapping.Wrap;footer.Children.Add(notice);
+        var buttons=new WrapPanel {HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,8,0,0)};
+        footer.Children.Add(buttons);
+        DockPanel.SetDock(footer,Dock.Bottom);body.Children.Add(footer);
+        var list=new ListBox {DisplayMemberPath=nameof(Choice.Caption),HorizontalContentAlignment=HorizontalAlignment.Stretch};
+        AutomationProperties.SetAutomationId(list,"VaultEntries");
+        AutomationProperties.SetName(list,L("Imported credentials","已导入的凭据"));
+        body.Children.Add(list);
+        var import=ToolWindow.Button(L("Import CSV…","导入 CSV…"),Import);
+        var reveal=ToolWindow.Button(L("Reveal password…","显示密码…"),Reveal);
+        var delete=ToolWindow.Button(L("Delete…","删除…"),Delete);
+        var close=ToolWindow.Button(L("Close","关闭"),()=>dialog.DialogResult=false);close.IsCancel=true;
+        AutomationProperties.SetAutomationId(import,"VaultImportCsv");
+        AutomationProperties.SetAutomationId(reveal,"VaultReveal");
+        AutomationProperties.SetAutomationId(delete,"VaultDelete");
+        AutomationProperties.SetAutomationId(close,"VaultClose");
+        foreach(var button in new[]{import,reveal,delete,close})
+        {
+            button.Margin=new Thickness(4,2,0,2);
+            buttons.Children.Add(button);
+        }
+        list.SelectionChanged+=(_,_)=>Selection();
+        dialog.Content=body;
+        Refresh();
+        dialog.ShowDialog();
+
+        void Selection()
+        {
+            bool enabled=current() && list.SelectedItem is Choice;
+            reveal.IsEnabled=delete.IsEnabled=enabled;
+        }
+
+        void Refresh()
+        {
+            try
+            {
+                if(!current())throw new InvalidOperationException();
+                var entries=vault.List();
+                list.ItemsSource=entries.Select(item=>new Choice(item,item.Origin+"    "+DisplayUsername(item.Username))).ToArray();
+                notice.Text=entries.Count==0?L("No imported credentials.","尚未导入凭据。"):
+                    L($"{entries.Count} protected entries",$"{entries.Count} 条受保护的记录");
+                import.IsEnabled=true;
+            }
+            catch(Exception error) when(IsVaultError(error))
+            {
+                list.ItemsSource=null;
+                import.IsEnabled=false;
+                notice.Text=L("This Space or its protected vault is unavailable. No changes were made.",
+                    "当前空间或其加密保管库不可用，未修改任何数据。");
+            }
+            Selection();
+        }
+
+        void Import()
+        {
+            if(!current())return;
+            var picker=new OpenFileDialog {
+                Title=L("Choose a local browser password CSV","选择本地浏览器密码 CSV"),
+                Filter=L("CSV files (*.csv)|*.csv","CSV 文件 (*.csv)|*.csv"),
+                CheckFileExists=true,Multiselect=false
+            };
+            string? chosen = fixturePicker!=null ? fixturePicker(dialog) : picker.ShowDialog(dialog)==true ? picker.FileName : null;
+            if(chosen==null)return;
+            try
+            {
+                string path=chosen;
+                // Never fetch a remote path or automatically scan another browser.
+                if(!Path.IsPathFullyQualified(path) || Path.GetPathRoot(path) is not {Length:3} root ||
+                   root[1]!=':' || new DriveInfo(root).DriveType!=DriveType.Fixed ||
+                   !Path.GetExtension(path).Equals(".csv",StringComparison.OrdinalIgnoreCase))
+                    throw new FormatException();
+                if(!current())return;
+                var plan=vault.PrepareImport(path);
+                int count=plan.SealedEntries.Length;
+                if(count==0)
+                {
+                    notice.Text=L("No new credentials. Duplicates were skipped.","没有新凭据，已跳过重复项。");return;
+                }
+                string question=L($"Import {count} new credential(s) into this Space? {plan.Skipped} duplicate(s) will be skipped. The original plaintext CSV will not be deleted.",
+                    $"将 {count} 条新凭据导入当前空间？将跳过 {plan.Skipped} 条重复项。原始明文 CSV 文件不会被删除。");
+                if(MessageBox.Show(dialog,question,dialog.Title,MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No)!=MessageBoxResult.Yes ||
+                   !current())return;
+                vault.ApplyImport(plan);Refresh();
+            }
+            catch(Exception error) when(IsVaultError(error))
+            {
+                notice.Text=L("Import failed. Select a valid UTF-8 password CSV from a local drive; no entries were partially imported.",
+                    "导入失败，请选择本地磁盘上的有效 UTF-8 密码 CSV；不会部分导入。");
+            }
+        }
+
+        void Reveal()
+        {
+            if(!current() || list.SelectedItem is not Choice picked)return;
+            if(MessageBox.Show(dialog,L("Display the selected password on screen? Make sure no one else can see your screen.",
+                "在屏幕上显示所选密码？请确认无人可以看到您的屏幕。"),dialog.Title,MessageBoxButton.YesNo,
+                MessageBoxImage.Warning,MessageBoxResult.No)!=MessageBoxResult.Yes || !current())return;
+            try
+            {
+                string secret=vault.Reveal(picked.Entry.Id);
+                ShowSecret(dialog,secret);
+            }
+            catch(Exception error) when(IsVaultError(error))
+            {
+                notice.Text=L("Windows could not open the selected protected password.","Windows 无法解密所选密码。");
+            }
+        }
+
+        void Delete()
+        {
+            if(!current() || list.SelectedItem is not Choice picked)return;
+            if(MessageBox.Show(dialog,L("Permanently delete this local vault entry? Browser-saved passwords are unaffected.",
+                "永久删除此本地保管库记录？不会影响浏览器保存的密码。"),dialog.Title,MessageBoxButton.YesNo,
+                MessageBoxImage.Warning,MessageBoxResult.No)!=MessageBoxResult.Yes || !current())return;
+            try {vault.Remove(picked.Entry.Id);Refresh();}
+            catch(Exception error) when(IsVaultError(error))
+            {notice.Text=L("The selected entry could not be removed.","无法删除所选记录。");}
+        }
+    }
+
+    static void ShowSecret(Window owner,string secret)
+    {
+        var dialog=new Window {Owner=owner,Title=L("Password","密码"),ShowInTaskbar=false,
+            Width=Math.Min(440,SystemParameters.WorkArea.Width),Height=Math.Min(260,SystemParameters.WorkArea.Height),
+            WindowStartupLocation=WindowStartupLocation.CenterOwner,ResizeMode=ResizeMode.NoResize};
+        ToolWindowAppearance.Apply(dialog);
+        AutomationProperties.SetAutomationId(dialog,"VaultRevealDialog");
+        var stack=new DockPanel {Margin=new Thickness(20)};
+        var hint=ToolWindow.Label(L("Password is visible while this window is open.","此窗口打开期间密码可见。"),12,muted:true);
+        hint.TextWrapping=TextWrapping.Wrap;
+        DockPanel.SetDock(hint,Dock.Top);stack.Children.Add(hint);
+        var close=ToolWindow.Button(L("Close","关闭"),()=>dialog.Close());
+        close.IsCancel=true;close.HorizontalAlignment=HorizontalAlignment.Right;
+        DockPanel.SetDock(close,Dock.Bottom);stack.Children.Add(close);
+        var value=ToolWindow.Label(secret,15);
+        AutomationProperties.SetAutomationId(value,"VaultRevealedPassword");
+        value.TextWrapping=TextWrapping.Wrap;
+        stack.Children.Add(new ScrollViewer {Content=value,VerticalScrollBarVisibility=ScrollBarVisibility.Auto});
+        dialog.Content=stack;
+        // Never place the password into the system clipboard or a persistent
+        // edit buffer. Closing hides it; immutable managed strings may survive
+        // in process memory until GC (same-user process isolation is not claimed).
+        bool closing=false;
+        dialog.Closing+=(_,_)=>{closing=true;value.Text="";};
+        dialog.Deactivated+=(_,_)=>{if(!closing && dialog.IsVisible)dialog.Close();};
+        dialog.ShowDialog();
+    }
+
+    static string DisplayUsername(string value)
+    {
+        if(value.Length==0)return L("(no username)","（无用户名）");
+        // Keep the list readable and prevent control/bidi spoofing in its label.
+        string clean=new(value.Select(c=>char.IsControl(c) || c is '\u061C' or '\u200E' or '\u200F' or
+            >= '\u202A' and <= '\u202E' or >= '\u2066' and <= '\u2069'?' ':c).Take(160).ToArray());
+        return clean+(value.Length>160?"…":"");
+    }
+
+    static bool IsVaultError(Exception error)=>error is IOException or UnauthorizedAccessException or
+        FormatException or System.Text.DecoderFallbackException or System.Security.Cryptography.CryptographicException or
+        System.Text.Json.JsonException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException or
+        ArgumentException or InvalidCastException;
+}

@@ -13,6 +13,7 @@ public partial class MainWindow
         if (privateMode) return;
         Surface.BackgroundSleepMinutes=()=>settings.BackgroundTabSleepMinutes;
         Surface.HoverPreviewsEnabled=()=>settings.TabHoverPreviewEnabled;
+        Surface.CanCapturePerformancePreview=()=>IsActive && IsVisible && WindowState!=WindowState.Minimized;
         Surface.PerformanceAllowedForTab=(space,tab)=>
             ready && !ExcludesPublicIntegrations && !agentFocusPending && !fullscreen && IsEnabled &&
             Guid.TryParse(space,out var spaceId) && Guid.TryParse(tab,out var id) &&

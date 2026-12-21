@@ -165,7 +165,7 @@ public partial class MainWindow
         if (ManagedSpaceIntent.ReservesOrdinaryRenderer(space.Preferences) ||
             space.Preferences.ContainsKey(ProxyEndpoint.Preference) ||
             space.Preferences.ContainsKey(FixedProxyExceptions.Preference) ||
-            space.Preferences.ContainsKey(BrowserTimeDisplay.Preference) ||
+            space.Preferences.ContainsKey(BrowserTimeDisplay.Preference) || BrowserWebRtcPolicy.IsEnabled(space.Preferences) ||
             !space.Preferences.TryGetValue(SavedProxyProfiles.Preference,out var binding) ||
             !Guid.TryParse(binding,out var id)) return null;
         var route=ManagedRecoveryRoutes().SingleOrDefault(candidate=>candidate.Id==id);

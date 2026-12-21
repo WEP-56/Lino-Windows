@@ -145,6 +145,7 @@ internal sealed class ManagedProtocolRoute : IDisposable
 
     internal static (string Pem,string Subject,string Thumbprint) ReadPublicCa(string path)
     {
+        PinnedSingBoxRelease.RejectReparsePath(new FileInfo(path));
         using var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read);
         byte[] bytes=new byte[32769];
         int n=stream.ReadAtLeast(bytes,bytes.Length,throwOnEndOfStream:false);
