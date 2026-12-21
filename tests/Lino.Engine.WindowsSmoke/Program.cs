@@ -25,6 +25,7 @@ static class Program
         if(args is [PinnedSingBoxAcquisitionSmoke.Switch])
             return PinnedSingBoxAcquisitionSmoke.RunAsync().GetAwaiter().GetResult();
         if(args is [SavedSubscriptionHostedSmoke.Switch]) return SavedSubscriptionHostedSmoke.Run();
+        if(args is [CanonicalManagedProfileSmoke.AdvancedReserveSwitch]) return CanonicalManagedProfileSmoke.RunAdvancedReserve();
         if(args is [CanonicalManagedProfileSmoke.AdvancedSwitch,var canonicalAdvancedArchive])
             return CanonicalManagedProfileSmoke.RunAdvanced(canonicalAdvancedArchive);
         if(args is [CanonicalManagedProfileSmoke.HttpChainSwitch,var chainArchive])

@@ -35,6 +35,109 @@ internal static partial class CanonicalManagedProfileSmoke
         catch(Exception error){Console.Error.WriteLine(error);return 1;}
     }
 
+    internal const string AdvancedReserveSwitch="--canonical-managed-advanced-reserve";
+    internal static int RunAdvancedReserve()
+    {
+        if(!OperatingSystem.IsWindows() || !Environment.UserInteractive || RuntimeInformation.ProcessArchitecture!=Architecture.X64 ||
+            Environment.GetEnvironmentVariable("GITHUB_ACTIONS")!="true" || Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT")!="github-hosted" ||
+            Environment.GetEnvironmentVariable("LINO_CANONICAL_ADVANCED_RUNNER")!="github-hosted" || Environment.GetEnvironmentVariable("GITHUB_REF")!="refs/heads/main" ||
+            Environment.GetEnvironmentVariable("GITHUB_WORKFLOW_REF")!="WEP-56/Lino-Windows/.github/workflows/windows-canonical-managed-advanced.yml@refs/heads/main")
+            throw new InvalidOperationException("Affirmative reservation proof requires the dedicated disposable hosted job.");
+        var app=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};
+        app.Startup+=async (_,_)=>
+        {
+            try {await VerifyAffirmativeReserveAsync(app);}
+            catch(Exception error){Console.Error.WriteLine(error);app.Shutdown(1);}
+        };
+        return app.Run();
+    }
+
+    private static async Task VerifyAffirmativeReserveAsync(Application app)
+    {
+        using var budget=new CancellationTokenSource(TimeSpan.FromSeconds(45));var token=budget.Token;
+        var directory=Directory.CreateTempSubdirectory("Lino-Advanced-Affirm-");
+        string database=Path.Combine(directory.FullName,"browser.db");
+        using var ordinarySocket=new Socket(AddressFamily.InterNetwork,SocketType.Stream,ProtocolType.Tcp){ExclusiveAddressUse=true};
+        ordinarySocket.Bind(new IPEndPoint(IPAddress.Loopback,0));
+        using var advancedSocket=new TcpListener(IPAddress.Loopback,0){ExclusiveAddressUse=true};advancedSocket.Start();
+        var ordinary=new SavedProxyProfile(Guid.NewGuid(),"Owned ordinary recovery",$"http://{ordinarySocket.LocalEndPoint}");
+        SavedManagedProxyNode node;
+        using(var secret=new SecureString())
+        {
+            foreach(char c in Guid.NewGuid().ToString("D"))secret.AppendChar(c);
+            using var route=new ManagedProtocolRoute(ManagedProtocol.Vless,$"{advancedSocket.LocalEndpoint}","127.0.0.1",null,secret,null);
+            node=route.ProtectForReuse("Owned affirmative protected node",Guid.NewGuid());
+        }
+        Guid id,tabId;
+        using(var seed=new BrowserStore(database))
+        {
+            var settings=seed.LoadSettings();settings.OnboardingComplete=true;settings.RestoreSession=true;settings.SavedProxies=[ordinary];seed.SaveSettings(settings);
+            var session=seed.LoadSession();var space=session.Spaces.Single();id=space.Id;
+            var tab=new TabState{Url="about:blank",Title="Owned prior tab"};space.Tabs.Add(tab);space.SelectedTabId=tabId=tab.Id;
+            space.Preferences[SavedProxyProfiles.Preference]=ordinary.Id.ToString("D");seed.SaveSession(session);
+            seed.SaveManagedProxyNodes(seed.LoadManagedProxyNodes(),[node]);
+        }
+        var resources=new ResourceDictionary{Source=new Uri("pack://application:,,,/LinoBrowser;component/Visual/Chrome.xaml")};
+        app.Resources.MergedDictionaries.Add(resources);
+        var profile=new BrowserProfile(database);var window=new MainWindow(profile);
+        bool sentYes=false;
+        app.Exit+=(_,exit)=>
+        {
+            try
+            {
+                profile.Dispose();
+                using var check=new BrowserStore(database);
+                var durable=check.LoadSession();var settings=check.LoadSettings();var space=durable.Spaces.Single();
+                if(!sentYes || exit.ApplicationExitCode!=0 || space.Id!=id || space.SelectedTabId!=tabId ||
+                    space.Preferences[SavedProxyProfiles.Preference]!=ordinary.Id.ToString("D") ||
+                    check.ReadManagedStartupRoutePlan(durable,settings,id,allowAdvanced:true)?.AdvancedNode!=node ||
+                    check.ReadManagedStartupRoutePlan(durable,settings,id,allowChain:true)!=null || advancedSocket.Pending())
+                    throw new InvalidOperationException("Affirmative native reserve or exit did not commit only the frozen V4 intent.");
+                Console.WriteLine("PASS actual More menu default-No and explicit Yes saved exact protected V4 reservation, preserved ordinary binding/tab, exited without starting proxy.");
+            }
+            catch(Exception error){Console.Error.WriteLine(error);exit.ApplicationExitCode=1;}
+        };
+        window.Show();var surface=(TabSurface)window.FindName("Surface");
+        await Until(()=>surface.HasReadyDocument(id.ToString(),tabId.ToString(),"about:blank") && !profile.HasPendingNativeSpaceWork(id) && !surface.HasPendingNativeWork(id.ToString()));
+        var more=((StackPanel)window.FindName("ToolbarActions")).Children.OfType<Button>().Single();
+        more.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));ContextMenu? popup=null;
+        await Until(()=>(popup=PresentationSource.CurrentSources.Cast<PresentationSource>().Select(source=>source.RootVisual).OfType<Visual>()
+            .SelectMany(Tree).OfType<ContextMenu>().SingleOrDefault(item=>item.IsOpen && ReferenceEquals(item.PlacementTarget,more))) is not null);
+        var submenu=popup!.Items.OfType<MenuItem>().Single(item=>Equals(item.Header,MainWindow.L("Reserve a saved advanced proxy","预留已保存高级代理")));
+        var choice=submenu.Items.OfType<MenuItem>().Single(item=>item.Header?.ToString()?.Contains(node.Name,StringComparison.Ordinal)==true);
+        nint hwnd=new WindowInteropHelper(window).Handle;
+        var invocation=window.Dispatcher.InvokeAsync(()=>choice.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent)));
+        try
+        {
+            nint dialog=0;await Until(()=>(dialog=OwnReserveDialog(hwnd))!=0);
+            if((ReserveSendMessage(dialog,0x400,0,0).ToInt64()&0xffff)!=7 || !string.Join("\n",StaticReserveTexts(dialog)).Contains(node.Name,StringComparison.Ordinal) ||
+                ManagedSpaceIntent.ReservesOrdinaryRenderer(profile.Store.LoadSession().Spaces.Single().Preferences) || advancedSocket.Pending())
+                throw new InvalidOperationException("Before Yes reserve dialog did not default to No or mutated state.");
+            sentYes=true;
+            if(!ReservePostMessage(dialog,0x111,6,0))throw new InvalidOperationException("Could not affirm this owned fixture dialog.");
+            // Actual product Shutdown dispatches App.Exit and terminates this
+            // fresh hosted process; if it instead returns, fail on timeout.
+            await Task.Delay(TimeSpan.FromSeconds(10),token);
+            throw new InvalidOperationException("Affirmative reservation did not exit.");
+        }
+        finally
+        {
+            if(!sentYes && OwnReserveDialog(hwnd) is var owned && owned!=0)ReservePostMessage(owned,0x111,7,0);
+            if(invocation.Status==DispatcherOperationStatus.Pending)invocation.Abort();
+        }
+        async Task Until(Func<bool> condition)
+        {
+            using var limit=CancellationTokenSource.CreateLinkedTokenSource(token);limit.CancelAfter(TimeSpan.FromSeconds(15));
+            while(!condition())await Task.Delay(40,limit.Token);
+        }
+        static IEnumerable<DependencyObject> Tree(DependencyObject visual)
+        {
+            yield return visual;
+            for(int i=0;i<VisualTreeHelper.GetChildrenCount(visual);i++)
+                foreach(var child in Tree(VisualTreeHelper.GetChild(visual,i)))yield return child;
+        }
+    }
+
     private sealed class CanonicalAdvancedApp(string root,string archive):App
     {
         protected override async void OnStartup(StartupEventArgs args)

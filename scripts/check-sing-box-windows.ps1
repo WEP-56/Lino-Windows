@@ -60,6 +60,10 @@ try {
     if ($LASTEXITCODE -ne 0) {
         throw "Native sing-box fixture failed ($LASTEXITCODE)."
     }
+    if ($CanonicalAdvanced) {
+        & dotnet run -c Release --no-build --project $fixture -- --canonical-managed-advanced-reserve
+        if ($LASTEXITCODE -ne 0) { throw "Actual affirmative reserve fixture failed ($LASTEXITCODE)." }
+    }
 } finally {
     $temp.Delete($true)
 }
