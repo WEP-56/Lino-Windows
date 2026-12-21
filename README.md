@@ -1,47 +1,87 @@
-# Lino Browser for Windows
+<div align="center">
+  <img width="112" height="112" src="src/Lino.Windows/Assets/Lino.png" alt="Lino Browser logo">
+  <h1>Lino Browser for Windows</h1>
+  <p>轻量、原生、低干扰的 Windows 11 浏览器。</p>
+  <p>
+    <a href="https://github.com/WEP-56/Lino-Windows/releases/latest">下载 Windows 版</a>
+    ·
+    <a href="https://github.com/the-lino/LinoBrowser">上游 macOS 版</a>
+  </p>
+</div>
 
-Lino Browser 的非官方 Windows 移植。以 [LinoBrowser macOS 源码](https://github.com/the-lino/LinoBrowser/tree/6350d4030cf241f60efd526d4f69f75fe7427d5c) 为基线。界面以真实原版与 Swift 源码为参照，窗口控制沿用 Windows 的位置和行为。
+<p align="center">
+  <a href="https://github.com/WEP-56/Lino-Windows/releases/tag/v0.1.14"><img src="https://badgen.net/badge/Release/v0.1.14/brightgreen" alt="Release v0.1.14"></a>
+  <a href="https://www.microsoft.com/windows/windows-11"><img src="https://badgen.net/badge/Windows/11%20x64/blue" alt="Windows 11 x64"></a>
+  <a href="https://dotnet.microsoft.com/"><img src="https://badgen.net/badge/.NET/10/purple" alt=".NET 10"></a>
+  <a href="https://developer.microsoft.com/microsoft-edge/webview2/"><img src="https://badgen.net/badge/Engine/WebView2/blue" alt="WebView2"></a>
+  <a href="LICENSE"><img src="https://badgen.net/badge/License/GPL-3.0/green" alt="GPL-3.0"></a>
+</p>
 
-## Windows
+## 概述
 
-解压便携包，运行 `LinoBrowser.exe`。需要 Windows 11 x64 和 [Microsoft Edge WebView2 Evergreen Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。包内包含 .NET 运行时，不需要另装 .NET SDK。项目在本地应用数据目录保存浏览器配置，解压目录不是个人浏览器数据目录。
+Lino Browser for Windows 是 [Lino Browser](https://github.com/the-lino/LinoBrowser) 的非官方 Windows 移植版，采用 C#、WPF 与 Chromium WebView2 构建。保留 Lino 简洁的侧边栏、浏览空间和隐私体验，以 Windows 11 原生设计实现低干扰、轻量的日常浏览。
 
-## 源码构建
+- 下载：[最新正式版](https://github.com/WEP-56/Lino-Windows/releases/latest)
+- 当前版本：`0.1.14`
+- 平台：Windows 11 x64
+- 原项目：[the-lino/LinoBrowser](https://github.com/the-lino/LinoBrowser)（macOS）
 
-使用 .NET 10 SDK。项目以 WPF 承载原生外壳和 WebView2 网页；不把应用界面塞进 HTML。开发版本在 Windows 上运行：
+<!-- 界面预览：待两张经确认的 Windows 浅色、深色实机原图加入仓库后，在此并排展示；不使用 macOS 参考图或未经验证的渲染图。 -->
+
+## 下载与安装
+
+| 版本 | 下载 | 说明 |
+| --- | --- | --- |
+| 安装版 | [Setup.exe](https://github.com/WEP-56/Lino-Windows/releases/download/v0.1.14/Lino-Windows-x64-Setup.exe) | 首次安装时选择目录，保留已安装版本的原路径 |
+| 便携版 | [Portable.zip](https://github.com/WEP-56/Lino-Windows/releases/download/v0.1.14/Lino-Windows-x64-Portable.zip) | 解压后运行 `LinoBrowser.exe` |
+| 其他文件 | [SHA-256 校验](https://github.com/WEP-56/Lino-Windows/releases/download/v0.1.14/SHA256SUMS.txt) · [对应源码](https://github.com/WEP-56/Lino-Windows/archive/refs/tags/v0.1.14.zip) | 验证下载文件，查看该版本的源代码 |
+
+- 系统要求：Windows 11 x64、[Microsoft Edge WebView2 Evergreen Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)；发布包包含 .NET 运行时，无需另外安装 .NET SDK。
+- 本项目是未签名的非官方移植版，首次运行可能触发 Windows SmartScreen 提示。请从本仓库 Releases 下载并核对校验值。
+- 便携版与安装版共享当前 Windows 用户的浏览器数据目录，并非互相隔离的配置。当前没有自动更新功能，更新请手动下载新版本。
+- 安装目录、自定义路径与升级说明：[Windows 安装指南](docs/WINDOWS-INSTALL.md)。
+
+## 亮点
+
+- **原生 Windows 界面**：Fluent 控件、深浅主题、系统窗口管理与可固定或浮出的侧边栏；可使用紧凑的居中地址栏。
+- **浏览空间（Space）**：隔离 Cookie 与网站存储；支持独立的标签、收藏、固定标签、主页快捷方式和浏览偏好。
+- **代理与网络**：按 Space 选择固定代理，管理命名节点、域名直连例外、订阅导入及手动刷新；可按需获取验证过的 sing-box，使用受支持的 VLESS、VMess、Shadowsocks、Trojan、Hysteria2、HTTP/SOCKS5 路由和部分双跳组合。
+- **隐私与广告过滤**：独立的网站语言与时区设置、固定代理出口时区选项、可选的 WebRTC 防泄漏、网络规则、元素隐藏及有限的内置 Scriptlets。
+- **AI Agent 接口**：本机 `lino-agent` CLI 与 stdio MCP 服务。经用户授权后读取当前页面的有限可见内容，执行受支持的点击、填写、选择、滚动与导航操作，连接可撤销。
+- **标签管理与性能**：跨应用链接拖入侧栏/地址栏、标签排序、分离与合并（同一配置与 Space）；自动休眠后台标签，悬停显示网页预览及相关浏览器进程的真实内存占用。
+- **浏览与数据管理**：搜索引擎自定义、地址建议、快速启动器、书签、历史记录、导入、页内查找及下载管理。
+- **密码与媒体**：WebView2 保存/自动填充、按 Space 隔离的本地密码库；媒体卡片、悬浮播放器、受支持站点的媒体控制及原生视频画中画。
+
+Windows 版使用 Chromium 而非 macOS 版的 WebKit。完整设备指纹模拟、部分代理组合与 Scriptlets、实体认证器/Windows Hello 的完整验证、真实透明菜单及签名自动更新仍未全部对齐。详见 [功能对齐与验证范围](docs/reference/WINDOWS-PARITY-STATUS.md)。
+
+## 快速开始
+
+本地开发需要 [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) 与 WebView2 Evergreen Runtime。
 
 ```powershell
+git clone https://github.com/WEP-56/Lino-Windows.git
+cd Lino-Windows
 dotnet run --project src/Lino.Windows/Lino.Windows.csproj
 ```
 
-生成与验收包相同布局的 Windows 文件：
+构建自包含的 Windows x64 目录：
 
 ```powershell
 ./scripts/build-windows.ps1 -Runtime win-x64
 ```
 
-跨平台 Core、页面地址解析、配置及持久化的离线验证可以在安装 SDK 的机器执行。编译 Windows PE 和 WPF 资源不代表已在 Windows 上验证渲染或网站兼容。
+## 开发与文档
 
-## 来源与许可
+| 文档 | 内容 |
+| --- | --- |
+| [移植验收表](docs/PORTING.md) · [上游 v1.3.0 对齐清单](docs/reference/UPSTREAM-1.3-PARITY.md) | Windows 移植取舍、功能与验证边界 |
+| [网络与隐私](docs/PRIVACY-NETWORK.md) · [Scriptlets](docs/SCRIPTLET-SUBSET.md) · [代理时区](docs/PROXY-TIMEZONE.md) | 网络、隐私和过滤范围 |
+| [Agent CLI / MCP](src/Lino.Agent/README.md) | 本机 Agent 接入、授权及支持操作 |
+| [标签性能](docs/PERFORMANCE.md) · [本地密码库](docs/LOCAL-PASSWORD-VAULT.md) · [本地资料库](docs/LOCAL-LIBRARY.md) | 功能使用与边界 |
+| [Windows 原生验证](docs/WINDOWS-CI.md) · [安装指南](docs/WINDOWS-INSTALL.md) · [更新信任](docs/WINDOWS-UPDATE-TRUST.md) | 构建、原生测试与打包 |
 
-原版 Lino Browser（由 Ora Browser 派生）及本移植使用 GPL-3.0。保留原许可、归属及第三方说明，参见 [LICENSE](LICENSE) 与 [上游第三方声明](UPSTREAM-NOTICES.md)。Windows 版使用上游 Lino 应用图标。本项目未获得原作者背书，不冒充官方 Windows 发行版。macOS 与 Windows 渲染核心不同，细节以 [移植验收表](docs/PORTING.md) 为准。
+## 许可证与致谢
 
-## Windows 预发布
+Lino Browser for Windows 采用 [GPL-3.0](LICENSE) 许可证，基于 [the-lino/LinoBrowser](https://github.com/the-lino/LinoBrowser) 移植；上游 Lino 是 [Ora Browser](https://github.com/the-ora/browser) 的修改版分支。保留原项目的应用图标与开源归属。本项目未获原作者背书，不代表官方 Windows 发行版。
 
-[Releases](https://github.com/WEP-56/Lino-Windows/releases) 提供 Setup 安装程序、Portable 免安装包及 SHA-256 校验文件。此 Windows 移植是非官方试用版，未签名，不提供自动更新；需要 Windows 11 x64 和 WebView2 Evergreen Runtime。免安装包也会使用当前 Windows 账户的 Lino 浏览器数据目录；匹配的 GPL-3.0 源码可从发布标签下载。
-
-发布维护者在 GitHub Actions 手动运行 **Windows preview release**。默认仅在托管 Windows runner 构建，并验证解压与安装；仅显式选择发布才会把该次验证通过的产物上传为预发布，无需在用户电脑构建或运行。
-
-后续 Windows Setup 构建将提供安装目录选择：首次安装可浏览或填写完整路径并明确确认；已安装版本保留原路径升级。如需迁移请先卸载再安装到新路径。Portable 不变，详见 [Windows 安装说明](docs/WINDOWS-INSTALL.md)。
-
-## Windows CI
-
-在 Actions 中查看 **Windows proxy and Agent validation**。每次推送 `main`
-或提交 PR，会检查配置、实际 Windows 用户级命名管道与 MCP stdio，并尝试在
-Windows runner 上用合成网页验证正式 WebView2 的分 Space 代理及 Agent 审批。
-日常 CI 只运行测试，不上传便携包、不创建 Release；发布需使用上面的独立手动流程。
-
-两组验证分别报告。没有可用桌面或 Evergreen Runtime 不代表原生测试通过；
-托管 runner 也不代表已验证真实 Windows 11 的云母、DPI 或鼠标手感。
-代理原生测试当前覆盖固定路由与失败边界，不代表用户名密码认证、订阅或
-原版全部协议已实现。Agent 测试也不等于原版的连接管理与工作空间选择已齐全。
+第三方库分别遵循其原有许可证，详见 [上游及第三方归属](UPSTREAM-NOTICES.md) 和 [Windows 版依赖许可](licenses/WINDOWS-NOTICES.md)。
