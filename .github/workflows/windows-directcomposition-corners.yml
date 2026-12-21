@@ -7,6 +7,10 @@ jobs:
   probe:
     runs-on: windows-2025
     timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [dcomp, winrt]
     steps:
       - uses: actions/checkout@v6
         with:
@@ -28,19 +32,21 @@ jobs:
           if (-not $vs) { throw 'Hosted Visual C++ compiler unavailable.' }
           $vcvars = Join-Path $vs 'VC/Auxiliary/Build/vcvars64.bat'
           $source = (Resolve-Path "$project/CompositionTarget.cpp").Path
+          $winrt = (Resolve-Path "$project/WinRtCompositionTarget.cpp").Path
           $out = Join-Path (Resolve-Path "$project/bin/Release/net10.0-windows").Path 'LinoDCompProbe.dll'
-          $build = 'call "' + $vcvars + '" && cl /nologo /EHsc /std:c++17 /LD /Fe:"' + $out + '" "' + $source + '" dcomp.lib user32.lib'
+          $build = 'call "' + $vcvars + '" && cl /nologo /EHsc /std:c++17 /LD /Fe:"' + $out + '" "' + $source + '" "' + $winrt + '" dcomp.lib user32.lib CoreMessaging.lib windowsapp.lib'
           cmd.exe /d /s /c $build
           exit $LASTEXITCODE
       - name: Run native direct composition feasibility probe
         shell: pwsh
         env:
           LINO_DCOMP_ARTIFACTS: ${{ runner.temp }}/lino-dcomp-corners
+          LINO_DCOMP_MODE: ${{ matrix.backend }}
         run: dotnet run -c Release --no-build --project tests/Lino.DirectComposition.WindowsSmoke
       - name: Upload only owned fixture corner patches
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: directcomposition-owned-corners
+          name: directcomposition-owned-corners-${{ matrix.backend }}
           path: ${{ runner.temp }}/lino-dcomp-corners
           if-no-files-found: ignore

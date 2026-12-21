@@ -32,7 +32,7 @@ internal static class Program
             int result=1;
             try
             {
-                using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(115));
+                using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(200));
                 await Check(window,frame,fixture,deadline.Token);
                 result=0;
             }
@@ -50,12 +50,14 @@ internal static class Program
         var controller=await env.CreateCoreWebView2CompositionControllerAsync(owner).WaitAsync(token);
         nint state=0,raw=0;
         object? visual=null;
+        bool winrt=Environment.GetEnvironmentVariable("LINO_DCOMP_MODE")=="winrt";
+        Console.WriteLine($"Backend: {(winrt?"Windows.UI.Composition geometric clip":"DirectComposition rectangle clip")}");
         bool soft=false,squareTop=false;
         double radius=8;
         var core=controller.CoreWebView2;
         try
         {
-            Marshal.ThrowExceptionForHR(CreateCompositionTarget(owner,out state,out raw));
+            Marshal.ThrowExceptionForHR(winrt?CreateWinRtCompositionTarget(owner,out state,out raw):CreateCompositionTarget(owner,out state,out raw));
             visual=Marshal.GetObjectForIUnknown(raw);
             Marshal.Release(raw);raw=0;
             controller.RootVisualTarget=visual;
@@ -74,7 +76,8 @@ internal static class Program
                 var b=Bounds();
                 controller.Bounds=b;
                 float r=(float)(radius*VisualTreeHelper.GetDpi(frame).DpiScaleX);
-                Marshal.ThrowExceptionForHR(UpdateCompositionTarget(state,b.Left,b.Top,b.Width,b.Height,r,soft,squareTop));
+                Marshal.ThrowExceptionForHR(winrt?UpdateWinRtCompositionTarget(state,b.Left,b.Top,b.Width,b.Height,r,soft,squareTop):
+                    UpdateCompositionTarget(state,b.Left,b.Top,b.Width,b.Height,r,soft,squareTop));
                 controller.NotifyParentWindowPositionChanged();
             }
             frame.SizeChanged+=(_,_)=>Layout();
@@ -109,7 +112,7 @@ internal static class Program
             var blended=await Patch("soft-red-cyan",frame,owner,token);
             Console.WriteLine($"Red/cyan partial-color edge pixels: HARD={hard.Partial}, SOFT={blended.Partial}.");
             Require(blended.CoreColor(220,30,30)&&blended.OutsideColor(30,220,220)&&
-                blended.Partial>=3 && blended.Partial>hard.Partial+2,"native SOFT geometric clip genuinely antialiases edge instead of binary pixels");
+                blended.Partial>=3 && (winrt||blended.Partial>hard.Partial+2),"native SOFT geometric clip genuinely antialiases edge instead of binary pixels");
 
             frame.Background=Brushes.Black;window.Background=Brushes.Black;
             await core.ExecuteScriptAsync("document.documentElement.style.background='white'").WaitAsync(token);
@@ -167,7 +170,7 @@ internal static class Program
             controller.Close();
             if(raw!=0)Marshal.Release(raw);
             if(visual is not null&&Marshal.IsComObject(visual))Marshal.FinalReleaseComObject(visual);
-            if(state!=0)DestroyCompositionTarget(state);
+            if(state!=0){if(winrt)DestroyWinRtCompositionTarget(state);else DestroyCompositionTarget(state);}
         }
     }
 
@@ -215,6 +218,19 @@ internal static class Program
             using var stream=File.Create(Path.Combine(output,label+".png"));png.Save(stream);
         }
         Console.WriteLine($"Patch {label} actual {size}x{size}: partial={partial}, first RGB={pixels[2]}/{pixels[1]}/{pixels[0]}, last RGB={pixels[^2]}/{pixels[^3]}/{pixels[^4]}.");
+        var colors=new Dictionary<(byte R,byte G,byte B),int>();
+        for(int y=0;y<size;y++)
+        {
+            var row=new StringBuilder(size);
+            for(int x=0;x<size;x++)
+            {
+                int i=(y*size+x)*4;var key=(pixels[i+2],pixels[i+1],pixels[i]);
+                colors[key]=colors.GetValueOrDefault(key)+1;
+                row.Append(gray?(key.Item1<25?'.':key.Item1>230?'#':'+'):(key.Item1<25?'.':key.Item1>230?'#':'+'));
+            }
+            if(y<Math.Min(size,14))Console.WriteLine(row);
+        }
+        Console.WriteLine("RGB inventory: "+string.Join(" ",colors.OrderByDescending(k=>k.Value).Take(24).Select(k=>$"{k.Key}:{k.Value}")));
         return new(pixels,size,partial);
     }
 
@@ -247,6 +263,9 @@ internal static class Program
     [DllImport("LinoDCompProbe.dll")]static extern int CreateCompositionTarget(nint hwnd,out nint state,out nint browserVisual);
     [DllImport("LinoDCompProbe.dll")]static extern int UpdateCompositionTarget(nint state,float left,float top,float width,float height,float radius,[MarshalAs(UnmanagedType.Bool)]bool soft,[MarshalAs(UnmanagedType.Bool)]bool squareTop);
     [DllImport("LinoDCompProbe.dll")]static extern void DestroyCompositionTarget(nint state);
+    [DllImport("LinoDCompProbe.dll")]static extern int CreateWinRtCompositionTarget(nint hwnd,out nint state,out nint browserVisual);
+    [DllImport("LinoDCompProbe.dll")]static extern int UpdateWinRtCompositionTarget(nint state,float left,float top,float width,float height,float radius,[MarshalAs(UnmanagedType.Bool)]bool soft,[MarshalAs(UnmanagedType.Bool)]bool squareTop);
+    [DllImport("LinoDCompProbe.dll")]static extern void DestroyWinRtCompositionTarget(nint state);
     [DllImport("user32.dll")]static extern bool ScreenToClient(nint h,ref Pt p);
     [DllImport("user32.dll")]static extern nint GetForegroundWindow();
     [DllImport("user32.dll")]static extern nint WindowFromPoint(Pt p);

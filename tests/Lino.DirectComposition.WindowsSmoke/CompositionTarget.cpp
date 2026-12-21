@@ -52,6 +52,11 @@ extern "C" __declspec(dllexport) HRESULT UpdateCompositionTarget(
     CHECK_HR(s->root->SetOffsetX(left));
     CHECK_HR(s->root->SetOffsetY(top));
     CHECK_HR(s->root->SetBorderMode(soft?DCOMPOSITION_BORDER_MODE_SOFT:DCOMPOSITION_BORDER_MODE_HARD));
+    // Microsoft documents linear bitmap interpolation together with SOFT
+    // for antialiasing. Set the explicit mode on both host and leaf.
+    CHECK_HR(s->browser->SetBorderMode(soft?DCOMPOSITION_BORDER_MODE_SOFT:DCOMPOSITION_BORDER_MODE_HARD));
+    CHECK_HR(s->root->SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_LINEAR));
+    CHECK_HR(s->browser->SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_LINEAR));
     CHECK_HR(s->clip->SetLeft(0.f));
     CHECK_HR(s->clip->SetTop(0.f));
     CHECK_HR(s->clip->SetRight(width));
