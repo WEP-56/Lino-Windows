@@ -12,15 +12,48 @@ public sealed partial class BrowserStore
         lock(gate)
         {
             using var tx=db.BeginTransaction(deferred:true);
-            var json=(string?)Scalar("SELECT value FROM app WHERE key=$key",tx,("$key",ManagedProxyNodesKey));
-            if(json is {Length:>9_000_000}) throw new InvalidDataException("Protected managed proxy catalog is too large.");
-            List<SavedManagedProxyNode> nodes=json is null?[]:
-                JsonSerializer.Deserialize<List<SavedManagedProxyNode>>(json)??throw new InvalidDataException("Invalid protected managed proxy catalog.");
-            SavedManagedProxyNodes.Validate(nodes);
-            var revision=ReadRevision(ManagedProxyNodesRevision,tx);
-            if(revision<0) throw new InvalidDataException("Invalid managed proxy catalog revision.");
+            var result=ReadManagedProxyNodeRows(tx);
             tx.Commit();
-            return new(revision,nodes.AsReadOnly());
+            return result;
+        }
+    }
+
+    private ManagedProxyNodeSnapshot ReadManagedProxyNodeRows(Microsoft.Data.Sqlite.SqliteTransaction tx)
+    {
+        var json=(string?)Scalar("SELECT value FROM app WHERE key=$key",tx,("$key",ManagedProxyNodesKey));
+        if(json is {Length:>9_000_000}) throw new InvalidDataException("Protected managed proxy catalog is too large.");
+        List<SavedManagedProxyNode> nodes=json is null?[]:
+            JsonSerializer.Deserialize<List<SavedManagedProxyNode>>(json)??throw new InvalidDataException("Invalid protected managed proxy catalog.");
+        SavedManagedProxyNodes.Validate(nodes);
+        var revision=ReadRevision(ManagedProxyNodesRevision,tx);
+        if(revision<0) throw new InvalidDataException("Invalid managed proxy catalog revision.");
+        return new(revision,nodes.AsReadOnly());
+    }
+
+    public void ReserveManagedAdvancedOnRestart(BrowserSession expectedSession,BrowserSettings expectedSettings,
+        Guid spaceId,ManagedProxyNodeSnapshot expectedCatalog,SavedManagedProxyNode selected)
+    {
+        string marker=ManagedSpaceIntent.EncodeAdvanced(selected);
+        if(spaceId==Guid.Empty || !expectedCatalog.Nodes.Contains(selected)) throw new InvalidOperationException("An exact advanced node is required.");
+        var expected=expectedSession.Spaces.SingleOrDefault(space=>space.Id==spaceId);
+        if(expected is null || string.IsNullOrWhiteSpace(expected.Name) ||
+           !ManagedSpaceIntent.CanReserveAdvanced(expected.Preferences,expectedSettings.SavedProxies))
+            throw new InvalidOperationException("The Space is not eligible for an advanced reservation.");
+        lock(gate)
+        {
+            using var tx=db.BeginTransaction();
+            if(!ManagedRevisionsMatch(expectedSession,expectedSettings,tx)) throw new BrowserStateConflictException();
+            var current=ReadSpaceRow(spaceId,tx)??throw new BrowserStateConflictException();
+            var settings=ReadSettingsRow(tx)??throw new BrowserStateConflictException();
+            var catalog=ReadManagedProxyNodeRows(tx);
+            if(current.Id!=spaceId || current.Name!=expected.Name ||
+               !ManagedSpaceIntent.CanReserveAdvanced(current.Preferences,settings.SavedProxies) ||
+               catalog.Revision!=expectedCatalog.Revision || !catalog.Nodes.Contains(selected)) throw new BrowserStateConflictException();
+            current.Preferences.Add(ManagedSpaceIntent.Preference,marker);
+            NextRevision(SessionRevision,expectedSession.Revision,tx);
+            Exec("UPDATE spaces SET value=$value WHERE key=$id",tx,
+                ("$value",JsonSerializer.Serialize(current)),("$id",Key(spaceId)));
+            tx.Commit();
         }
     }
 

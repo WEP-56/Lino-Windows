@@ -141,6 +141,15 @@ internal sealed class BrowserProfile : IDisposable
         return true;
     }
 
+    internal bool ReserveManagedAdvancedForRestart(Guid spaceId,ManagedProxyNodeSnapshot catalog,SavedManagedProxyNode node)
+    {
+        Flush();
+        if(disposed || stale) return false;
+        Store.ReserveManagedAdvancedOnRestart(Session,Settings,spaceId,catalog,node);
+        stale=true;
+        return true;
+    }
+
     internal bool SaveSettings(){
         if(disposed||stale)return false;
         try{Store.SaveSettings(Settings);return true;}

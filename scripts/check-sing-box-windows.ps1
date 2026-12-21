@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([Parameter(Mandatory)][switch]$DisposableRunner,[switch]$HostedHttpsTrust,[switch]$CanonicalHttpChain,
+param([Parameter(Mandatory)][switch]$DisposableRunner,[switch]$HostedHttpsTrust,[switch]$CanonicalHttpChain,[switch]$CanonicalAdvanced,
     [ValidateSet('Vless','VMess','Shadowsocks','Trojan','Hysteria2')][string]$AdvancedProtocol)
 
 $ErrorActionPreference = 'Stop'
@@ -24,7 +24,13 @@ if ($CanonicalHttpChain -and ($HostedHttpsTrust -or $env:GITHUB_ACTIONS -cne 'tr
     throw 'The canonical HTTP chain fixture requires its dedicated GitHub-hosted main workflow.'
 }
 
-if ($AdvancedProtocol -and ($HostedHttpsTrust -or $CanonicalHttpChain -or $env:GITHUB_ACTIONS -cne 'true' -or
+if ($CanonicalAdvanced -and ($HostedHttpsTrust -or $CanonicalHttpChain -or $AdvancedProtocol -or $env:GITHUB_ACTIONS -cne 'true' -or
+    $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:GITHUB_REF -cne 'refs/heads/main' -or
+    $env:LINO_CANONICAL_ADVANCED_RUNNER -cne 'github-hosted' -or $env:GITHUB_WORKFLOW_REF -cne 'WEP-56/Lino-Windows/.github/workflows/windows-canonical-managed-advanced.yml@refs/heads/main')) {
+    throw 'Canonical advanced acceptance requires its dedicated hosted main workflow.'
+}
+
+if ($AdvancedProtocol -and ($HostedHttpsTrust -or $CanonicalHttpChain -or $CanonicalAdvanced -or $env:GITHUB_ACTIONS -cne 'true' -or
     $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or
     $env:GITHUB_REF -cne 'refs/heads/main' -or
     $env:GITHUB_WORKFLOW_REF -cne 'WEP-56/Lino-Windows/.github/workflows/windows-managed-protocol.yml@refs/heads/main')) {
@@ -44,6 +50,7 @@ try {
     $fixture = Join-Path $root 'tests/Lino.Engine.WindowsSmoke'
     $mode = if ($HostedHttpsTrust) { '--hosted-managed-https-trust' }
         elseif ($CanonicalHttpChain) { '--canonical-managed-http-chain' }
+        elseif ($CanonicalAdvanced) { '--canonical-managed-advanced' }
         else { '--disposable-sing-box-fixture' }
     if ($AdvancedProtocol) {
         & dotnet run -c Release --project $fixture -- --hosted-managed-protocol $archive $AdvancedProtocol

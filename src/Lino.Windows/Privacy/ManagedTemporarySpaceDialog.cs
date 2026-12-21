@@ -286,6 +286,30 @@ internal static class ManagedTemporarySpaceDialog
             AutomationProperties.SetName(acknowledge,L("Accept SOCKS5 plaintext proxy-hop risk","确认 SOCKS5 明文连接风险"));
             body.Children.Add(acknowledge);
         }
+        string? publicCa=null;
+        if(!socks)
+        {
+            var caLabel=ToolWindow.Label(L("Default system certificate trust","默认系统证书信任"),12,muted:true);
+            caLabel.TextWrapping=TextWrapping.Wrap;
+            var choose=ToolWindow.Button(L("Choose public CA PEM…","选择 CA 公钥证书 PEM…"),()=>
+            {
+                var picker=new Microsoft.Win32.OpenFileDialog{Title=L("Choose a trusted public CA certificate","选择可信 CA 公钥证书"),CheckFileExists=true,Multiselect=false,Filter="PEM certificates (*.pem;*.crt)|*.pem;*.crt"};
+                if(picker.ShowDialog(dialog)!=true)return;
+                try
+                {
+                    string path=picker.FileName;
+                    if(!Path.IsPathFullyQualified(path)||Path.GetPathRoot(path) is not {Length:3} root||root[1]!=':'||new DriveInfo(root).DriveType!=DriveType.Fixed)throw new FormatException();
+                    var loaded=ManagedProtocolRoute.ReadPublicCa(path);
+                    string subject=new(loaded.Subject.Where(c=>!char.IsControl(c)).Take(200).ToArray());
+                    if(MessageBox.Show(dialog,L($"Use this public CA instead of default system trust, only for this HTTPS proxy session? The proxy server name must still match. Windows trust will not change.\n\n{subject}\nSHA-256: {loaded.Thumbprint}",$"仅本次 HTTPS 代理会话使用此 CA 取代默认系统证书信任？仍须匹配代理服务器名称，不更改 Windows 信任。\n\n{subject}\nSHA-256: {loaded.Thumbprint}"),title,MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
+                    publicCa=loaded.Pem;caLabel.Text=subject+"\nSHA-256: "+loaded.Thumbprint;
+                }
+                catch(Exception error) when(error is IOException or UnauthorizedAccessException or FormatException or ArgumentException or System.Security.Cryptography.CryptographicException)
+                {MessageBox.Show(dialog,L("Choose one valid PEM public CA certificate, not a private key or bundle.","请选择单个有效的 PEM CA 公钥证书，不支持私钥或证书集合。"),title,MessageBoxButton.OK,MessageBoxImage.Warning);}
+            });
+            var clear=ToolWindow.Button(L("Use system trust","使用系统证书信任"),()=>{publicCa=null;caLabel.Text=L("Default system certificate trust","默认系统证书信任");});
+            var row=new WrapPanel();row.Children.Add(choose);row.Children.Add(clear);body.Children.Add(row);body.Children.Add(caLabel);
+        }
         string userLabel=L("Proxy username","代理用户名");
         string passwordLabel=L("Proxy password","代理密码");
         body.Children.Add(ToolWindow.Label(userLabel,12));
@@ -307,7 +331,7 @@ internal static class ManagedTemporarySpaceDialog
         {
             if(acknowledge is not null && acknowledge.IsChecked!=true) return;
             using var secret=password.SecurePassword;
-            try {credentials=new ManagedUpstreamCredentials(profile,user.Text,secret);}
+            try {credentials=new ManagedUpstreamCredentials(profile,user.Text,secret,publicCa);}
             catch(FormatException)
             {
                 notice.Text=L("Enter a valid username and password for this proxy endpoint.","请输入此代理端点的有效用户名和密码。");

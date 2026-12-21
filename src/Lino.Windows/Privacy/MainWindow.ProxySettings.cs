@@ -250,8 +250,8 @@ public partial class MainWindow
         if (!ManagedPersistentBrowserEnabled || HasManagedPersistentLatch || !CanChangeManagedSpaceIntent(space) ||
             !settings.OnboardingComplete || Active is null || !profile.IsCurrentForManagedStartup ||
             profile.HasRequestedSpaceEnvironment(space.Id)) return null;
-        try {return store.ReadManagedStartupRoutePlan(session,settings,space.Id,allowChain:ManagedPersistentHttpChainEnabled);}
-        catch (Exception ex) when (ex is InvalidOperationException or FormatException or SqliteException or System.Text.Json.JsonException)
+        try {return store.ReadManagedStartupRoutePlan(session,settings,space.Id,allowChain:ManagedPersistentHttpChainEnabled,allowAdvanced:ManagedPersistentAdvancedEnabled);}
+        catch (Exception ex) when (ex is InvalidOperationException or FormatException or SqliteException or System.Text.Json.JsonException or IOException)
         {return null;}
     }
 
@@ -273,7 +273,7 @@ public partial class MainWindow
                     ? L("Choose the official sing-box 1.14.7 Windows x64 runtime, or explicitly get it from GitHub. No automatic start.",
                         "请选择官方 sing-box 1.14.7 Windows x64 运行时，或明确从 GitHub 获取。不会自动启动。")
                     : L("Official runtime selected. Lino rechecks it before starting.","已选择官方运行时，启动时再次校验。");
-        HeldManagedArchiveStatus.Text=route?.Second is not null
+        HeldManagedArchiveStatus.Text=route?.AdvancedNode is { } node ? AdvancedNodeDisplay(node)+"\n\n"+archiveStatus : route?.Second is not null
             ? ManagedChainOrder(route)+"\n\n"+archiveStatus : archiveStatus;
     }
 
@@ -342,6 +342,52 @@ public partial class MainWindow
         if (!CanReserveManagedSpace(space) || CurrentReservableManagedRoute(space)!=choice.Route.First ||
             !ReservableManagedChains(choice.Route.First).Contains(choice)) return;
         ConfirmManagedIntentAndQuit(space,choice.Route.First,disable:false,capturedIntent:null,chainChoice:choice);
+    }
+
+    private sealed record ManagedAdvancedChoice(ManagedProxyNodeSnapshot Catalog,SavedManagedProxyNode Node);
+
+    private static string AdvancedNodeDisplay(SavedManagedProxyNode node)=>
+        $"{node.Name} ({node.Protocol} · {node.Endpoint["https://".Length..]})";
+
+    private IReadOnlyList<ManagedAdvancedChoice> ReservableAdvancedNodes(bool allowAdvanced=false)
+    {
+        if(!allowAdvanced || !CanReserveManagedSpace(Space) ||
+            !ManagedSpaceIntent.CanReserveAdvanced(Space.Preferences,settings.SavedProxies)) return [];
+        try
+        {
+            var catalog=store.LoadManagedProxyNodes();
+            return catalog.Nodes.Select(node=>new ManagedAdvancedChoice(catalog,node)).ToArray();
+        }
+        catch(Exception error) when(error is InvalidOperationException or FormatException or SqliteException or IOException or System.Text.Json.JsonException)
+        {return [];}
+    }
+
+    private void ReserveCurrentManagedAdvanced(ManagedAdvancedChoice choice,bool allowAdvanced=false)
+    {
+        var space=Space;
+        bool InputsAreCurrent()=>!heldManagedStartBusy && ReferenceEquals(Space,space) &&
+            ReservableAdvancedNodes(allowAdvanced).Any(candidate=>candidate.Catalog.Revision==choice.Catalog.Revision && candidate.Node==choice.Node);
+        if(managedIntentConfirmationOpen || !InputsAreCurrent()) return;
+        managedIntentConfirmationOpen=true;
+        try
+        {
+            string detail=L($"Reserve {AdvancedNodeDisplay(choice.Node)} for {space.Name}? After restarting, this Space stays blocked until you explicitly start the exact saved node. Replacing or deleting the node requires explicit recovery with an existing saved ordinary proxy. Save and quit?",
+                $"为 {space.Name} 预留 {AdvancedNodeDisplay(choice.Node)}？重启后，此空间保持暂停，直至您明确启动原保存节点。替换或删除节点后必须明确选择已保存的普通代理恢复。保存并退出？");
+            if(MessageBox.Show(this,detail,L("Reserve advanced proxy and quit","预留高级代理并退出"),MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes) return;
+            if(!InputsAreCurrent() || !profile.ReserveManagedAdvancedForRestart(space.Id,choice.Catalog,choice.Node))
+            {
+                MessageBox.Show(this,L("The route or Space changed; reservation unchanged.","线路或空间已变化，预留不变。"),"Lino",MessageBoxButton.OK,MessageBoxImage.Warning);
+                return;
+            }
+        }
+        catch(BrowserStateConflictException) {profile.ReportConflict();return;}
+        catch(Exception error) when(error is InvalidOperationException or ArgumentException or FormatException or SqliteException or IOException or System.Text.Json.JsonException)
+        {
+            MessageBox.Show(this,L("The route or Space could not be verified; reservation unchanged.","无法验证线路或空间，预留不变。"),"Lino",MessageBoxButton.OK,MessageBoxImage.Warning);
+            return;
+        }
+        finally {managedIntentConfirmationOpen=false;}
+        Application.Current.Shutdown();
     }
 
     private void DisableCurrentManagedSpace()

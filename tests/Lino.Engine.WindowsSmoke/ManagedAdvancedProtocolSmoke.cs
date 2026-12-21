@@ -48,9 +48,10 @@ internal static class ManagedAdvancedProtocolSmoke
         return app.Run();
     }
 
-    private static async Task CheckAsync(string archive,ManagedProtocol kind)
+    internal sealed record CanonicalPeer(int Port,string Secret,string Wrong,string Ca,TcpListener Origin,string Host,string Path,string Title);
+    internal static async Task CheckAsync(string archive,ManagedProtocol kind,Func<CanonicalPeer,CancellationToken,Task>? canonical=null)
     {
-        using var deadline=new CancellationTokenSource(TimeSpan.FromMinutes(3));
+        using var deadline=new CancellationTokenSource(TimeSpan.FromMinutes(canonical is null?3:5));
         var token=deadline.Token;
         using var listener=new TcpListener(IPAddress.Loopback,0){ExclusiveAddressUse=true};
         listener.Start();
@@ -175,6 +176,11 @@ internal static class ManagedAdvancedProtocolSmoke
                     }
                 }
 
+                if(canonical is not null)
+                {
+                    await canonical(new(upstreamPort,secret,wrong,root.ExportCertificatePem(),listener,host,path,title),token);
+                    return;
+                }
                 var resources=new ResourceDictionary {Source=new Uri("pack://application:,,,/LinoBrowser;component/Visual/Chrome.xaml")};
                 Application.Current.Resources.MergedDictionaries.Add(resources);
                 var settings=new BrowserSettings {OnboardingComplete=true,Language="en"};
@@ -346,7 +352,7 @@ internal static class ManagedAdvancedProtocolSmoke
         }
     }
 
-    private static async Task ServeMarkerAsync(TcpListener listener,string host,string path,string title,CancellationToken token)
+    internal static async Task ServeMarkerAsync(TcpListener listener,string host,string path,string title,CancellationToken token)
     {
         using var client=await listener.AcceptTcpClientAsync(token);
         using var stream=client.GetStream();

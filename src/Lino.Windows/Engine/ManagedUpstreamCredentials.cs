@@ -14,10 +14,11 @@ internal sealed class ManagedUpstreamCredentials : IDisposable
     private readonly Guid _profileId;
     private readonly string _endpoint;
     private readonly string _username;
+    internal string? PublicCaPem {get;}
     private SecureString? _password;
     private int _used;
 
-    internal ManagedUpstreamCredentials(SavedProxyProfile profile,string username,SecureString password)
+    internal ManagedUpstreamCredentials(SavedProxyProfile profile,string username,SecureString password,string? publicCaPem=null)
     {
         _profileId=profile.Id;
         _endpoint=ProxyEndpoint.Normalize(profile.Endpoint);
@@ -26,6 +27,8 @@ internal sealed class ManagedUpstreamCredentials : IDisposable
             username.Length is <1 or >128 || (!socks && username.Contains(':')) || username.Any(char.IsControl) ||
             password.Length is <1 or >256)
             throw Invalid();
+        if(socks && publicCaPem is not null) throw Invalid();
+        PublicCaPem=publicCaPem is null?null:ManagedProtocolRoute.ValidatePublicCa(publicCaPem);
         _username=username;
         _password=password.Copy();
         try

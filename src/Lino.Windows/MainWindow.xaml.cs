@@ -342,6 +342,15 @@ public partial class MainWindow : Window
                             Item("Globe",choice.Chain.Name,()=>ReserveCurrentManagedSpaceChain(choice),parent:chains);
                     }
                 }
+                if(ManagedPersistentAdvancedEnabled && CanReserveManagedSpace(Space) && ManagedRecoveryRoutes().Length==0)
+                    Item("Globe",L("Add a saved ordinary recovery proxy before reserving an advanced route…","预留高级代理前，请先添加普通恢复代理…"),OpenSettings);
+                var advanced=ReservableAdvancedNodes(ManagedPersistentAdvancedEnabled);
+                if(advanced.Count!=0)
+                {
+                    var nodes=Item("Globe",L("Reserve a saved advanced proxy","预留已保存高级代理"),null);
+                    foreach(var choice in advanced)
+                        Item("Globe",AdvancedNodeDisplay(choice.Node),()=>ReserveCurrentManagedAdvanced(choice,ManagedPersistentAdvancedEnabled),parent:nodes);
+                }
                 Item("Settings",L("Settings","设置"),OpenSettings,"Ctrl+Comma");
             }
             menu.IsOpen=true;

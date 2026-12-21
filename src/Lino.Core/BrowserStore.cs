@@ -197,15 +197,15 @@ public sealed partial class BrowserStore : IDisposable
         Guid spaceId) => ReadManagedStartupRoutePlan(expectedSession,expectedSettings,spaceId)?.First;
 
     public ManagedStartupRoute? ReadManagedStartupRoutePlan(BrowserSession expectedSession,
-        BrowserSettings expectedSettings,Guid spaceId,bool allowChain=false)
+        BrowserSettings expectedSettings,Guid spaceId,bool allowChain=false,bool allowAdvanced=false)
     {
         if (spaceId==Guid.Empty) return null;
         var candidates=expectedSession.Spaces.Where(space=>space.Id==spaceId).Take(2).ToArray();
         if (candidates.Length!=1 || string.IsNullOrWhiteSpace(candidates[0].Name)) return null;
         var expected=candidates[0];
         var expectedRoute=ManagedSpaceIntent.ResolveExactStartupRoute(expected.Preferences,expectedSettings.SavedProxies,allowChain);
-        if (expectedRoute is null) return null;
-        string expectedMarker=expected.Preferences[ManagedSpaceIntent.Preference];
+        if (!expected.Preferences.TryGetValue(ManagedSpaceIntent.Preference,out var expectedMarker) ||
+            (expectedRoute is null && !allowAdvanced)) return null;
 
         lock (gate)
         {
@@ -217,6 +217,12 @@ public sealed partial class BrowserStore : IDisposable
                 !current.Preferences.TryGetValue(ManagedSpaceIntent.Preference,out var marker) ||
                 !string.Equals(marker,expectedMarker,StringComparison.Ordinal)) return null;
             var route=ManagedSpaceIntent.ResolveExactStartupRoute(current.Preferences,settings.SavedProxies,allowChain);
+            if(allowAdvanced && route is null && expectedRoute is null)
+            {
+                var nodes=ReadManagedProxyNodeRows(tx).Nodes;
+                expectedRoute=ManagedSpaceIntent.ResolveExactAdvancedRoute(expected.Preferences,expectedSettings.SavedProxies,nodes);
+                route=ManagedSpaceIntent.ResolveExactAdvancedRoute(current.Preferences,settings.SavedProxies,nodes);
+            }
             tx.Commit();
             return route==expectedRoute ? route : null;
         }

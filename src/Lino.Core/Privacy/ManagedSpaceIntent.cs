@@ -1,7 +1,7 @@
 namespace Lino.Core.Privacy;
 
 /// <summary>A validated route read, not an authorization to open a browser.</summary>
-public sealed record ManagedStartupRoute(SavedProxyProfile First,SavedProxyProfile? Second=null);
+public sealed record ManagedStartupRoute(SavedProxyProfile First,SavedProxyProfile? Second=null,SavedManagedProxyNode? AdvancedNode=null);
 
 /// <summary>A durable reservation, not an instruction to start a managed route.</summary>
 public static class ManagedSpaceIntent
@@ -10,6 +10,7 @@ public static class ManagedSpaceIntent
     public const string ReservedV1="reserved-v1";
     private const string Version="reserved-v2";
     private const string HttpChainVersion="reserved-v3";
+    private const string AdvancedVersion="reserved-v4";
 
     // Even an unknown or damaged value is reserved. Only absence permits an
     // ordinary browser; unrecognized configuration cannot open a direct route.
@@ -31,6 +32,55 @@ public static class ManagedSpaceIntent
         if(!SavedHttpProxyChains.TryResolveFrozenHops(new(first.Id,a),new(second.Id,b),[first,second],out _,out _))
             throw new FormatException("Two distinct saved HTTP proxy endpoints are required.");
         return $"{HttpChainVersion}|{first.Id:N}|{a}|{second.Id:N}|{b}";
+    }
+
+    internal static string EncodeAdvanced(SavedManagedProxyNode node)
+    {
+        SavedManagedProxyNodes.Validate([node]);
+        string ciphertext=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes(node.ProtectedPayload)));
+        return $"{AdvancedVersion}|{node.Id:N}|{SavedManagedProxyNodes.BindingDigest(node)}|{ciphertext}";
+    }
+
+    public static bool CanReserveAdvanced(IReadOnlyDictionary<string,string> preferences,
+        IReadOnlyList<SavedProxyProfile> ordinaryCatalog) =>
+        !ReservesOrdinaryRenderer(preferences) && CompatibleAdvancedPreferences(preferences,ordinaryCatalog) &&
+        ordinaryCatalog.Where(route=>route is not null).GroupBy(route=>route.Id).Where(group=>group.Count()==1)
+            .Select(group=>group.Single()).Any(ValidRecoveryRoute);
+
+    private static bool ValidRecoveryRoute(SavedProxyProfile route)
+    {
+        if(route.Name is null || route.Endpoint is null) return false;
+        try {return SavedProxyProfiles.Create(route.Name,route.Endpoint,[],route.Id)==route;}
+        catch(Exception error) when(error is ArgumentException or FormatException) {return false;}
+    }
+
+    private static bool CompatibleAdvancedPreferences(IReadOnlyDictionary<string,string> preferences,
+        IReadOnlyList<SavedProxyProfile> ordinaryCatalog)
+    {
+        if(preferences.ContainsKey(ProxyEndpoint.Preference) || preferences.ContainsKey(FixedProxyExceptions.Preference) ||
+           preferences.ContainsKey(BrowserTimeDisplay.Preference) || BrowserWebRtcPolicy.IsEnabled(preferences)) return false;
+        if(!preferences.TryGetValue(SavedProxyProfiles.Preference,out var binding)) return true;
+        if(!Guid.TryParse(binding,out var id) || id==Guid.Empty) return false;
+        var candidates=ordinaryCatalog.Where(x=>x.Id==id).Take(2).ToArray();
+        try {return candidates.Length==1 && ProxyEndpoint.Normalize(candidates[0].Endpoint)==candidates[0].Endpoint;}
+        catch(FormatException) {return false;}
+    }
+
+    internal static ManagedStartupRoute? ResolveExactAdvancedRoute(IReadOnlyDictionary<string,string> preferences,
+        IReadOnlyList<SavedProxyProfile> ordinaryCatalog,IReadOnlyList<SavedManagedProxyNode> nodes)
+    {
+        if(!preferences.TryGetValue(Preference,out var raw) || raw is null || raw.Length>180 ||
+           raw.Split('|',4) is not [AdvancedVersion,var idText,_,_] ||
+           !Guid.TryParseExact(idText,"N",out var id) || !CompatibleAdvancedPreferences(preferences,ordinaryCatalog)) return null;
+        var matches=nodes.Where(node=>node.Id==id).Take(2).ToArray();
+        if(matches.Length!=1) return null;
+        try
+        {
+            var node=matches[0];
+            return raw==EncodeAdvanced(node)?new(new SavedProxyProfile(node.Id,node.Name,node.Endpoint),AdvancedNode:node):null;
+        }
+        catch(FormatException) {return null;}
     }
 
     public static ManagedStartupRoute? ResolveExactStartupRoute(IReadOnlyDictionary<string,string> preferences,

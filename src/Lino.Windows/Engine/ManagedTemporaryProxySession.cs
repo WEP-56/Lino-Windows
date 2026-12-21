@@ -61,8 +61,8 @@ internal sealed class ManagedTemporaryProxySession : IAsyncDisposable
     // A caller can allow V3, but cannot inject hops, credentials, a path for
     // the profile, or a fixture hook. All product callers still allow only V2.
     internal static Task<ManagedTemporaryProxySession> StartReservedPersistentAsync(WebView2 anchor,Guid spaceId,
-        string archivePath,CancellationToken caller,bool allowChain=false) =>
-        StartOwnedAsync(anchor,()=>ManagedWebViewProfileTarget.ReservePersistentPlan(spaceId,allowChain),
+        string archivePath,CancellationToken caller,bool allowChain=false,bool allowAdvanced=false) =>
+        StartOwnedAsync(anchor,()=>ManagedWebViewProfileTarget.ReservePersistentPlan(spaceId,allowChain,allowAdvanced),
             archivePath,caller,null,null,null,null);
 
     internal static Task<ManagedTemporaryProxySession> StartPersistentFixtureAsync(WebView2 anchor,ManagedWebViewProfileTarget target,
@@ -85,6 +85,7 @@ internal sealed class ManagedTemporaryProxySession : IAsyncDisposable
         ManagedWebViewProfileTarget? target=null;
         ManagedTemporaryProxySession? session=null;
         bool anchorAdopted=false;
+        ManagedProtocolRoute? ownedProtocol=null;
         try
         {
             if(!anchor.IsLoaded || PresentationSource.FromVisual(anchor) is null || anchor.CoreWebView2 is not null ||
@@ -94,11 +95,21 @@ internal sealed class ManagedTemporaryProxySession : IAsyncDisposable
             target=launch.Target;
             target.RequireStartPath();
             var selected=launch.Route.First;
+            if(launch.Route.AdvancedNode is { } node)
+            {
+                if(protocol is not null || credentials is not null || launch.Route.Second is not null ||
+                    !target.HasReservedPersistentLease)
+                    throw new InvalidOperationException("Advanced persistent launch requires its exact owned reservation.");
+                ownedProtocol=ManagedProtocolRoute.OpenSaved(node);
+                protocol=ownedProtocol;
+                if(protocol.SavedNodeOrigin!=node) throw new InvalidOperationException("Protected route identity changed.");
+                selected=protocol.Profile;
+            }
             var secondHop=launch.Route.Second;
             var profile=SavedProxyProfiles.Create(selected.Name,selected.Endpoint,[],selected.Id);
             protocol?.RequireFor(profile);
             if(protocol is not null && (credentials is not null || secondHop is not null))
-                throw new FormatException("An advanced route must be an independent temporary-window selection.");
+                throw new FormatException("An advanced route must be a single independent selection.");
             if(secondHop is not null)
             {
                 if(credentials is not null) throw new FormatException("Two-hop launch does not accept upstream credentials.");
@@ -162,6 +173,7 @@ internal sealed class ManagedTemporaryProxySession : IAsyncDisposable
             }
             throw;
         }
+        finally {ownedProtocol?.Dispose();}
     }
 
     private async Task InitializeAsync(CancellationToken token,Action? assertNoUpstreamFixture)

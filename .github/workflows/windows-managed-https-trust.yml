@@ -1,4 +1,4 @@
-name: Windows managed HTTPS system trust gate
+name: Windows managed HTTPS scoped CA authentication gate
 
 on: workflow_dispatch
 
@@ -27,7 +27,7 @@ jobs:
         if: runner.environment == 'github-hosted'
         shell: pwsh
         run: ./scripts/ensure-webview2-ci.ps1
-      - name: Verify actual pinned managed HTTPS window with temporary hosted-only trust
+      - name: Verify actual pinned managed HTTPS window with scoped public CA and auth denial
         if: runner.environment == 'github-hosted'
         env:
           LINO_HOSTED_HTTPS_TRUST: ${{ runner.environment }}

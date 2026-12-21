@@ -230,7 +230,7 @@ internal sealed class ManagedProtocolRoute : IDisposable
         return (cert.ExportCertificatePem(),cert.Subject,cert.GetCertHashString(System.Security.Cryptography.HashAlgorithmName.SHA256));
     }
 
-    private static string ValidatePublicCa(string pem)
+    internal static string ValidatePublicCa(string pem)
     {
         using var cert=ParsePublicCa(pem);
         return cert.ExportCertificatePem();

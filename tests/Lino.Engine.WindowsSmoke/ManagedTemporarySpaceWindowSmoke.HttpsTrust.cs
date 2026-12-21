@@ -59,130 +59,65 @@ internal static partial class ManagedTemporarySpaceWindowSmoke
 
     private static async Task CheckHostedHttpsTrustAsync(string archive)
     {
-        using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(105));
+        using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(150));
         var token=deadline.Token;
-        Console.WriteLine("Hosted HTTPS phase: generate synthetic certificates and create a memory-only owner.");
-        var generated=ManagedConfigRouteSmoke.CreateFixtureHttpsCertificates();
-        using var root=generated.Root;
-        using var leaf=generated.Leaf;
-        using var profile=new BrowserProfile(":memory:",new BrowserSettings{OnboardingComplete=true,Language="en"});
+        using var profile=new BrowserProfile(":memory:",new BrowserSettings{OnboardingComplete=true,Language="en",AgentEnabled=false});
         Application.Current.Resources.MergedDictionaries.Add(new ResourceDictionary
         {
             Source=new Uri("pack://application:,,,/LinoBrowser;component/Visual/Chrome.xaml")
         });
         var owner=new MainWindow(profile);
-        var serverCertificate=SslStreamCertificateContext.Create(leaf,new X509Certificate2Collection{root},offline:true);
+        var owned=Directory.CreateTempSubdirectory("Lino-OwnedHttpsTrust-");
+        ((TabSurface)owner.FindName("Surface")).ConfigureProfileRoot(Path.Combine(owned.FullName,"WebProfile"));
         try
         {
             owner.Show();
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
             RequireHostedHttpsTrustRunner();
-            if(root.HasPrivateKey) throw new InvalidOperationException("Only the generated public CA may be installed.");
-            byte[] publicDer=root.RawData;
-            var temporary=Directory.CreateTempSubdirectory("Lino-HostedHttpsPublicCa-");
-            string publicFile=Path.Combine(temporary.FullName,"synthetic-public-ca.cer");
-            try
+            foreach(var (customCa,wrongName,wrongCredential,scenario) in new[]{
+                (true,false,false,"explicit CA and valid credentials"),
+                (false,false,false,"default trust rejects private CA"),
+                (true,true,false,"explicit CA rejects wrong certificate name"),
+                (true,false,true,"explicit CA and wrong credentials receive 407")})
             {
-                await File.WriteAllBytesAsync(publicFile,publicDer,token);
-                Console.WriteLine("Hosted HTTPS phase: verify this exact synthetic CA was absent from CurrentUser Root.");
-                if(await CountOwnedRootsAsync(root.Thumbprint,publicDer)!=0)
-                    throw new InvalidOperationException("Synthetic CA already exists; no trust changes were made.");
-                try
-                {
-                    Console.WriteLine("Hosted HTTPS phase: add exact public CA with bounded CurrentUser certutil.");
-                    await RunHostedCertutilAsync("-addstore",publicFile);
-                    if(await CountOwnedRootsAsync(root.Thumbprint,publicDer)!=1)
-                        throw new InvalidOperationException("Could not verify the exact synthetic CA in the hosted account.");
-                    Console.WriteLine("Hosted HTTPS phase: start real managed window with default trust.");
-                    await VerifyHostedHttpsWindowAsync(owner,profile,archive,serverCertificate,expectedTrusted:true,token);
-                }
-                finally
-                {
-                    Console.WriteLine("Hosted HTTPS phase: remove the exact temporary CA and verify absence.");
-                    if(await CountOwnedRootsAsync(root.Thumbprint,publicDer)!=0)
-                        await RunHostedCertutilAsync("-delstore",root.Thumbprint);
-                    if(await CountOwnedRootsAsync(root.Thumbprint,publicDer)!=0)
-                        throw new InvalidOperationException("The hosted smoke could not remove its exact temporary CA.");
-                }
+                var generated=ManagedConfigRouteSmoke.CreateFixtureHttpsCertificates(wrongName);
+                using var root=generated.Root;
+                using var leaf=generated.Leaf;
+                if(root.HasPrivateKey)throw new InvalidOperationException("Fixture root must contain public data only.");
+                string? pem=customCa?root.ExportCertificatePem():null;
+                var certificate=SslStreamCertificateContext.Create(leaf,new X509Certificate2Collection{root},offline:true);
+                Console.WriteLine("Hosted HTTPS scenario: "+scenario);
+                await VerifyHostedHttpsWindowAsync(owner,profile,archive,certificate,pem,customCa&&!wrongName,wrongCredential,token);
+                Console.WriteLine("PASS "+scenario);
             }
-            finally
-            {
-                File.Delete(publicFile);
-                Directory.Delete(temporary.FullName);
-            }
-            // A new helper/session must not retain trust after the public root is removed.
-            Console.WriteLine("Hosted HTTPS phase: fresh managed window must reject removed CA.");
-            await VerifyHostedHttpsWindowAsync(owner,profile,archive,serverCertificate,expectedTrusted:false,token);
-            Console.WriteLine("PASS verified actual pinned HTTPS upstream with default Windows trust, exact temporary CA removal, and rejection by a fresh managed window after removal");
+            Console.WriteLine("PASS actual pinned managed HTTPS window with scoped public CA, wrong-name and untrusted-root rejection before HTTP, exact TLS CONNECT auth, and wrong credential 407. No Windows trust changes.");
         }
         finally {owner.Close();}
     }
 
-    private static Task<int> CountOwnedRootsAsync(string thumbprint,byte[] publicDer) =>
-        Task.Run(()=>{
-            RequireHostedHttpsTrustRunner();
-            using var store=new X509Store(StoreName.Root,StoreLocation.CurrentUser);
-            store.Open(OpenFlags.ReadOnly|OpenFlags.OpenExistingOnly);
-            var matches=store.Certificates.Find(X509FindType.FindByThumbprint,thumbprint,validOnly:false);
-            try
-            {
-                if(matches.Cast<X509Certificate2>().Any(certificate=>!certificate.RawData.AsSpan().SequenceEqual(publicDer)))
-                    throw new InvalidOperationException("A conflicting hosted trust entry was present; refusing to mutate it.");
-                return matches.Count;
-            }
-            finally {foreach(var certificate in matches)certificate.Dispose();}
-        }).WaitAsync(TimeSpan.FromSeconds(8));
-
-    private static async Task RunHostedCertutilAsync(string operation,string exactArgument)
-    {
-        RequireHostedHttpsTrustRunner();
-        if(operation is not ("-addstore" or "-delstore"))throw new ArgumentException("Unsupported test store operation.");
-        // Separately owned stock Windows utility. Never queue store mutations
-        // on a thread that can outlive the timeout and race exact cleanup.
-        var start=new ProcessStartInfo(Path.Combine(Environment.SystemDirectory,"certutil.exe"))
-        {
-            UseShellExecute=false,CreateNoWindow=true
-        };
-        start.ArgumentList.Add("-user");
-        if(operation=="-addstore")start.ArgumentList.Add("-f");
-        start.ArgumentList.Add(operation);
-        start.ArgumentList.Add("Root");
-        start.ArgumentList.Add(exactArgument);
-        using var child=Process.Start(start)??throw new InvalidOperationException("Could not start hosted certutil.");
-        using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(12));
-        try { await child.WaitForExitAsync(limit.Token); }
-        catch(OperationCanceledException) when(limit.IsCancellationRequested)
-        {
-            if(!child.HasExited)
-            {
-                try {child.Kill();}
-                catch(InvalidOperationException) when(child.HasExited){}
-            }
-            await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(4));
-            throw new TimeoutException($"Hosted CurrentUser Root {operation} did not complete without interaction.");
-        }
-        if(child.ExitCode!=0)
-            throw new InvalidOperationException($"Hosted CurrentUser Root {operation} returned exit code {child.ExitCode}.");
-    }
-
     private static async Task VerifyHostedHttpsWindowAsync(MainWindow owner,BrowserProfile profile,string archive,
-        SslStreamCertificateContext certificate,bool expectedTrusted,CancellationToken token)
+        SslStreamCertificateContext certificate,string? customCa,bool expectedTrusted,bool wrongCredential,CancellationToken token)
     {
         using var upstream=new TcpListener(IPAddress.Loopback,0){ExclusiveAddressUse=true};
         upstream.Start();
         string nonce=Guid.NewGuid().ToString("N");
         string host="lino-owned-trust-"+nonce+".invalid";
         var destination=new Uri("http://"+host+"/marker/"+nonce);
-        const string title="Owned system-trusted HTTPS upstream marker";
+        const string title="Owned scoped-trust HTTPS upstream marker";
         var route=new SavedProxyProfile(Guid.NewGuid(),"Owned hosted HTTPS upstream",$"https://{upstream.LocalEndpoint}");
-        string user="fixture-"+nonce,password=Guid.NewGuid().ToString("N");
+        string user="fixture-"+nonce,correctPassword=Guid.NewGuid().ToString("N");
+        string password=wrongCredential?"wrong-"+correctPassword:correctPassword;
         using var secret=new SecureString();
         foreach(char value in password)secret.AppendChar(value);
-        using var credentials=new ManagedUpstreamCredentials(route,user,secret);
+        using var credentials=new ManagedUpstreamCredentials(route,user,secret,customCa);
         byte[] auth=Encoding.ASCII.GetBytes(user+":"+password);
         string expectedAuthorization;
         try {expectedAuthorization="Basic "+Convert.ToBase64String(auth);}
         finally {CryptographicOperations.ZeroMemory(auth);}
+        byte[] correctAuth=Encoding.ASCII.GetBytes(user+":"+correctPassword);
+        string validAuthorization;
+        try {validAuthorization="Basic "+Convert.ToBase64String(correctAuth);}
+        finally {CryptographicOperations.ZeroMemory(correctAuth);}
 
         profile.Settings.SavedProxies.Add(route);
         MainWindow? managed=null;
@@ -208,7 +143,7 @@ internal static partial class ManagedTemporarySpaceWindowSmoke
                 if(state.Url==destination.AbsoluteUri && state.Title==title) page.TrySetResult(true);
                 else if(state.Error is {Length:>0}) page.TrySetResult(false);
             }
-            server=ServeHostedHttpsAsync(upstream,certificate,destination,title,expectedAuthorization,expectedTrusted,serveDeadline.Token);
+            server=ServeHostedHttpsAsync(upstream,certificate,destination,title,expectedAuthorization,validAuthorization,expectedTrusted,wrongCredential,serveDeadline.Token);
             surface.PageChanged+=Observe;
             try
             {
@@ -216,8 +151,9 @@ internal static partial class ManagedTemporarySpaceWindowSmoke
                 typeof(MainWindow).GetMethod("OpenUrl",Hidden)!.Invoke(managed,[destination.AbsoluteUri,null]);
                 await (await Task.WhenAny(server,page.Task).WaitAsync(token));
                 await Task.WhenAll(server,page.Task).WaitAsync(token);
-                if(await page.Task!=expectedTrusted)
-                    throw new InvalidOperationException("The managed browser marker did not match the expected system trust outcome.");
+                if(await page.Task!=(expectedTrusted&&!wrongCredential))
+                    throw new InvalidOperationException("The managed browser marker did not match the expected TLS/authentication outcome.");
+                if(upstream.Pending())throw new InvalidOperationException("The owned HTTPS route attempted an unexpected retry.");
             }
             finally {surface.PageChanged-=Observe;}
             int front=managed.ManagedTemporaryPortForFixture??throw new InvalidOperationException("The managed front was not reserved.");
@@ -248,7 +184,7 @@ internal static partial class ManagedTemporarySpaceWindowSmoke
     }
 
     private static async Task ServeHostedHttpsAsync(TcpListener upstream,SslStreamCertificateContext certificate,Uri address,
-        string title,string expectedAuthorization,bool expectedTrusted,CancellationToken token)
+        string title,string expectedAuthorization,string validAuthorization,bool expectedTrusted,bool wrongCredential,CancellationToken token)
     {
         using var tcp=await upstream.AcceptTcpClientAsync(token);
         var first=new byte[1];
@@ -263,11 +199,20 @@ internal static partial class ManagedTemporarySpaceWindowSmoke
             },token);
         }
         catch(Exception error) when(!expectedTrusted && error is (AuthenticationException or IOException)){return;}
-        if(!expectedTrusted) throw new InvalidOperationException("A fresh child unexpectedly authenticated a removed synthetic CA.");
+        if(!expectedTrusted) throw new InvalidOperationException("A fresh child unexpectedly authenticated an untrusted or wrong-name synthetic certificate.");
         string header=await WebViewFrontendGateSmoke.ReadHeaderAsync(tls,token);
         if(!header.StartsWith($"CONNECT {address.Host}:{address.Port} HTTP/1.1\r\n",StringComparison.Ordinal) ||
            !SendsExactAuthorization(header,expectedAuthorization))
             throw new InvalidOperationException("The trusted TLS connection did not carry the exact synthetic authority and credentials.");
+        bool valid=SendsExactAuthorization(header,validAuthorization);
+        if(valid==wrongCredential)throw new InvalidOperationException("The synthetic proxy credential control did not distinguish accepted and refused values.");
+        if(!valid)
+        {
+            // The exact submitted test credentials reached only the TLS proxy;
+            // this owned upstream refuses them and must never receive a GET.
+            await tls.WriteAsync("HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"owned-fixture\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"u8.ToArray(),token);
+            return;
+        }
         await tls.WriteAsync("HTTP/1.1 200 Connection Established\r\n\r\n"u8.ToArray(),token);
         string request=await WebViewFrontendGateSmoke.ReadHeaderAsync(tls,token);
         if(!request.StartsWith($"GET {address.PathAndQuery} HTTP/1.1\r\n",StringComparison.Ordinal) ||

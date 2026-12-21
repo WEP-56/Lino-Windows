@@ -135,8 +135,20 @@ internal static class ManagedSingBoxConfig
             writer.WriteNumber("server_port",outbound.ServerPort);
             if(outbound.Tls is not null)
             {
-                writer.WritePropertyName("tls");
-                JsonSerializer.Serialize(writer,outbound.Tls,Options);
+                writer.WriteStartObject("tls");
+                writer.WriteBoolean("enabled",true);
+                writer.WriteBoolean("insecure",false);
+                writer.WriteString("server_name",outbound.Server);
+                writer.WriteString("min_version","1.2");
+                if(credentials.PublicCaPem is {} pem)
+                {
+                    // sing-box 1.14.7 replaces RootCAs with this exact CA.
+                    // Without an explicit CA the system trust remains intact.
+                    writer.WriteStartArray("certificate");
+                    writer.WriteStringValue(pem);
+                    writer.WriteEndArray();
+                }
+                writer.WriteEndObject();
             }
             if(outbound.Version is not null) writer.WriteString("version",outbound.Version);
             if(outbound.Network is not null) writer.WriteString("network",outbound.Network);

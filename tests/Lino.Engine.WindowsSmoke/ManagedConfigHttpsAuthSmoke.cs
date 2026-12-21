@@ -85,7 +85,7 @@ internal static partial class ManagedConfigRouteSmoke
         ? $"{task.Status} ({string.Join(",",error.Flatten().InnerExceptions.Select(cause=>cause.GetType().Name))})"
         : task.Status.ToString();
 
-    internal static (X509Certificate2 Root,X509Certificate2 Leaf) CreateFixtureHttpsCertificates()
+    internal static (X509Certificate2 Root,X509Certificate2 Leaf) CreateFixtureHttpsCertificates(bool wrongName=false)
     {
         DateTimeOffset now=DateTimeOffset.UtcNow;
         using var rootKey=RSA.Create(2048);
@@ -99,7 +99,8 @@ internal static partial class ManagedConfigRouteSmoke
         using var leafKey=RSA.Create(2048);
         var leafRequest=new CertificateRequest("CN=127.0.0.1",leafKey,HashAlgorithmName.SHA256,RSASignaturePadding.Pkcs1);
         var names=new SubjectAlternativeNameBuilder();
-        names.AddIpAddress(IPAddress.Loopback);
+        if(wrongName)names.AddDnsName("lino-owned-wrong-san.invalid");
+        else names.AddIpAddress(IPAddress.Loopback);
         leafRequest.CertificateExtensions.Add(names.Build());
         leafRequest.CertificateExtensions.Add(new X509BasicConstraintsExtension(false,false,0,true));
         leafRequest.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature,true));
