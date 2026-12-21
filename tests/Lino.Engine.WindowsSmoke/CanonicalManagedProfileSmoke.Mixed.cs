@@ -115,7 +115,7 @@ internal static partial class CanonicalManagedProfileSmoke
         async Task CheckCase(Guid id,Guid tabId,string folder,int mode)
         {
             const BindingFlags hidden=BindingFlags.Instance|BindingFlags.NonPublic;
-            bool rejectEntry=mode==1,reject=mode!=0;int entryCount=0,exitCount=0;
+            bool rejectEntry=mode==1,reject=mode!=0,verified=false;int entryCount=0,exitCount=0;
             using var stop=CancellationTokenSource.CreateLinkedTokenSource(token);CancellationToken ct=stop.Token;
             Task firstTask=ListenAsync(first,async client=>{
                 using var stream=client.GetStream();string? request=await ReadMixedHeaderAsync(stream,ct);
@@ -168,6 +168,8 @@ internal static partial class CanonicalManagedProfileSmoke
                     if(marker is not null)await marker.WaitAsync(token);
                     if(entryCount<1 || (rejectEntry?exitCount!=0:exitCount<1) || unexpected?.IsCompleted==true)
                         throw new InvalidOperationException("Mixed wire did not prove exact hop admission/refusal.");
+                    verified=true;
+                    Console.WriteLine($"Mixed case {mode}: exact native browser/wire result observed before retirement (entry={entryCount}, exit={exitCount}).");
                 }
                 finally{surface.PageChanged-=Observe;}
                 var tab=profile.Session.Spaces.Single(space=>space.Id==id).Tabs.Single(row=>row.Id==tabId);
@@ -178,7 +180,9 @@ internal static partial class CanonicalManagedProfileSmoke
                 try{window.Close();await window.ManagedTemporaryRetirement.WaitAsync(TimeSpan.FromSeconds(20));}
                 finally
                 {
-                    stop.Cancel();await firstTask.WaitAsync(TimeSpan.FromSeconds(5));await bridgeTask.WaitAsync(TimeSpan.FromSeconds(5));
+                    stop.Cancel();
+                    try {await DrainMixedRelayAsync(firstTask,verified);}
+                    finally {await DrainMixedRelayAsync(bridgeTask,verified);}
                     if(marker is not null)try{await marker;}catch(OperationCanceledException) when(stop.IsCancellationRequested){}
                     if(unexpected is not null)try{using var received=await unexpected;throw new InvalidOperationException("Failed mixed route contacted origin.");}catch(OperationCanceledException) when(stop.IsCancellationRequested){}
                 }
@@ -200,7 +204,11 @@ internal static partial class CanonicalManagedProfileSmoke
             }
         }
         catch(OperationCanceledException) when(token.IsCancellationRequested){}
-        finally{await Task.WhenAll(tasks);}
+        finally
+        {
+            var complete=Task.WhenAll(tasks);
+            try{await complete;}catch{if(complete.Exception is { } errors)throw errors.Flatten();throw;}
+        }
         async Task OwnAsync(TcpClient client){using(client)try{await handle(client);}catch(OperationCanceledException) when(token.IsCancellationRequested){}}
     }
     private static async Task<string?> ReadMixedHeaderAsync(NetworkStream stream,CancellationToken token)
@@ -212,11 +220,27 @@ internal static partial class CanonicalManagedProfileSmoke
         }
         throw new InvalidOperationException("Oversize mixed CONNECT header.");
     }
+    // A reset on an already-established TLS relay is a stream termination,
+    // NOT an empty accept or a proof of refusal. Only after independent exact
+    // browser marker/error and hop counters succeeded may this closure be
+    // retired; a partial CONNECT or any other failure still fails the run.
+    private sealed class MixedRelayResetException(IOException cause):IOException("Established mixed TLS relay was reset.",cause) {}
+    private static async Task DrainMixedRelayAsync(Task relay,bool verified)
+    {
+        try{await relay.WaitAsync(TimeSpan.FromSeconds(5));}
+        catch(AggregateException error) when(verified && error.Flatten().InnerExceptions.All(cause=>cause is MixedRelayResetException))
+        {Console.WriteLine("Observed established relay reset during retirement after independently verified exact result.");}
+    }
     private static async Task RelayAsync(NetworkStream a,NetworkStream b,CancellationToken token)
     {
         using var lifetime=CancellationTokenSource.CreateLinkedTokenSource(token);
         var one=a.CopyToAsync(b,lifetime.Token);var two=b.CopyToAsync(a,lifetime.Token);
-        try{await (await Task.WhenAny(one,two));}
-        finally{lifetime.Cancel();try{await Task.WhenAll(one,two);}catch(OperationCanceledException) when(lifetime.IsCancellationRequested){}}
+        try
+        {
+            try{await (await Task.WhenAny(one,two));}
+            finally{lifetime.Cancel();try{await Task.WhenAll(one,two);}catch(OperationCanceledException) when(lifetime.IsCancellationRequested){}}
+        }
+        catch(IOException error) when(error.InnerException is SocketException{SocketErrorCode:SocketError.ConnectionReset})
+        {throw new MixedRelayResetException(error);}
     }
 }
