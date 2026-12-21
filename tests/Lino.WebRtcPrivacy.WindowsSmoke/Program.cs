@@ -19,12 +19,13 @@ internal static class Program
 {
     const uint Cookie=0x2112a442;
     [STAThread]
-    static int Main()
+    static int Main(string[] args)
     {
         if(Environment.GetEnvironmentVariable("GITHUB_ACTIONS")!="true"||
             Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT")!="github-hosted"||
             !Environment.UserInteractive||HasOverrides())
         { Console.WriteLine("UNSUPPORTED: disposable hosted runtime without overrides required.");return 78; }
+        if(args is ["--settings"]) return SettingsProof.Run();
         var app=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};
         var grid=new Grid();
         var win=new Window{Width=580,Height=360,Content=grid,Title="Synthetic Lino WebRTC profile privacy"};

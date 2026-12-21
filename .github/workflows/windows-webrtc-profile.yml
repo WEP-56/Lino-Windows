@@ -22,4 +22,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet run --no-build -c Release --project tests/Lino.WebRtcPrivacy.WindowsSmoke
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          'PASS: owned local STUN and product native profile restriction, same-UDF reversion and isolation. Not a guarantee of all traffic or anonymity.' >> $env:GITHUB_STEP_SUMMARY
+          dotnet run --no-build -c Release --project tests/Lino.WebRtcPrivacy.WindowsSmoke -- --settings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          'PASS: actual Space settings default-off, native default-No confirmation, explicit Save and Quit. Owned local STUN and product native profile restriction, same-UDF reversion and isolation. Not a guarantee of all traffic or anonymity.' >> $env:GITHUB_STEP_SUMMARY

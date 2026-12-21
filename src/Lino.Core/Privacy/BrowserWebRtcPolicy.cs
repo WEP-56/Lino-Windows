@@ -2,8 +2,9 @@ namespace Lino.Core.Privacy;
 
 public static class BrowserWebRtcPolicy
 {
-    // UI stays gated until the product path proves same-profile enable/disable.
-    public const bool ProductEnabled=false;
+    // Native hosted ordinary-Space A/B/A' with same-UDF enable/recovery passed.
+    // Still opt-in per Space; failure to verify the runtime blocks navigation.
+    public const bool ProductEnabled=true;
     public const string Preference="privacy.restrictNonProxiedWebRtc";
 
     public static bool IsEnabled(IReadOnlyDictionary<string,string> preferences) =>

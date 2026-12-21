@@ -9,6 +9,8 @@ using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.Wpf;
 using Microsoft.Win32;
 
+[assembly: InternalsVisibleTo("Lino.WebRtcPrivacy.WindowsSmoke")]
+
 namespace Lino.Windows.Privacy;
 
 /// <summary>
