@@ -1,0 +1,43 @@
+name: Optional hosted native menu Acrylic compositor probe
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  menu-acrylic:
+    if: github.ref == 'refs/heads/main' && github.repository == 'WEP-56/Lino-Windows'
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - name: Refuse non-hosted runners
+        if: runner.environment != 'github-hosted'
+        shell: pwsh
+        run: throw 'This compositor experiment requires a disposable hosted VM.'
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - name: Prepare interactive desktop
+        shell: pwsh
+        run: ./scripts/ensure-webview2-ci.ps1
+      - name: Probe stock WPF menu plus non-layered DWM transient material
+        shell: pwsh
+        env:
+          LINO_HOSTED_MENU_ACRYLIC: ${{ runner.environment }}
+        run: |
+          dotnet run -c Release --project tests/Lino.MenuAcrylic.WindowsSmoke
+          $result = $LASTEXITCODE
+          if ($result -eq 78) {
+            'INCONCLUSIVE: hosted desktop did not prove live Acrylic; no production material change.' >> $env:GITHUB_STEP_SUMMARY
+            exit 0
+          }
+          if ($result -ne 0) { exit $result }
+          'PASS: actual owned menu pixels respond to underlying colors with DWM3, stock input and dismissal unchanged. Feasibility only, not production.' >> $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: menu-acrylic-owned-patches
+          path: ${{ runner.temp }}/lino-menu-owned-patches/*.png
+          if-no-files-found: ignore
+          retention-days: 3
