@@ -69,7 +69,7 @@ internal static class Program
                 if(!stable)throw new InvalidOperationException("Opaque Card pixels changed with wallpaper in the owned window.");
                 bool responds=first.Title.Chroma-second.Title.Chroma>=4&&first.Rail.Chroma-second.Rail.Chroma>=4&&
                     first.Title.Distance(repeat.Title)<=3&&first.Rail.Distance(repeat.Rail)<=3;
-                if(!responds)throw new Inconclusive("DWM accepted Mica Alt, but hosted compositor did not prove repeating wallpaper tint in both exposed patches.");
+                if(!responds)throw new Inconclusive("DWM accepted standard Mica, but hosted compositor did not prove repeating wallpaper tint in both exposed patches.");
                 Console.WriteLine("PASS: actual main-window title and rail pixels respond reproducibly to red/blue/red wallpaper; opaque Card pixels remain unchanged.");
                 rc=0;
             }
@@ -134,10 +134,10 @@ internal static class Program
             window.UpdateLayout();
             nint hwnd=new WindowInteropHelper(window).Handle;
             if(GetForegroundWindow()!=hwnd||!window.IsActive)throw new Inconclusive("Owned fixture is not the active foreground window.");
-            if(DwmGetWindowAttribute(hwnd,38,out int backdrop,sizeof(int))<0||backdrop!=4||
+            if(DwmGetWindowAttribute(hwnd,38,out int backdrop,sizeof(int))<0||backdrop!=2||
                 WindowChrome.GetWindowChrome(window)?.GlassFrameThickness!=new Thickness(-1)||
                 window.AllowsTransparency)
-                throw new Inconclusive("Hosted main window did not acquire expected native Mica Alt geometry.");
+                throw new Inconclusive("Hosted main window did not acquire expected native standard Mica geometry.");
             var frame=(Grid)window.FindName("BrowserFrame");
             var rail=(Grid)window.FindName("RailPane");
             var card=(Border)window.FindName("Card");

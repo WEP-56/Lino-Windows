@@ -6,8 +6,8 @@ This is a runbook, not a record of a Windows desktop run. A Linux cross-build ve
 
 Run the existing `scripts/test-windows-native.ps1` on an interactive x64 desktop with the WebView2 Evergreen Runtime. The smoke fixtures use synthetic local content or disposable profiles, not the normal browser data. The following checks are specifically relevant to the Fluent changes:
 
-- Resolved Fluent palette and Lino ink on owned surfaces, round-trip Light → Dark → Light, System theme after an explicit override, and native Mica Alt main frames on supported Windows and solid fallbacks in both themes. Do not test wallpaper pixels against an RGB magic number.
-- Native caption drag, resize border, caption button roles, maximize hit test, rectangle restoration and fullscreen. On supported Windows 11 with composition enabled, the regular HWND uses WPF full-client glass and requests DWM Mica Alt (backdrop type 4), while keeping native caption buttons disabled and the app's single visible group. Fullscreen, high contrast, unsupported systems and failed requests retain solid fallback. A successful `HTMAXBUTTON` check does **not** observe the Snap flyout.
+- Resolved Fluent palette and Lino ink on owned surfaces, round-trip Light → Dark → Light, System theme after an explicit override, and native standard Mica main frames on supported Windows and solid fallbacks in both themes. Do not test wallpaper pixels against an RGB magic number.
+- Native caption drag, resize border, caption button roles, maximize hit test, rectangle restoration and fullscreen. On supported Windows 11 with composition enabled, the regular HWND uses WPF full-client glass and requests DWM standard Mica (backdrop type 2), using only the native caption buttons and reserving their actual DWM geometry. Fullscreen, high contrast, unsupported systems and failed requests retain solid fallback. A successful `HTMAXBUTTON` check does **not** observe the Snap flyout.
 - When explicitly shown, the address controls remain client hit targets and do not overlap caption buttons. Floating address, preview rail and modal launcher still use independent popup HWNDs.
 - Keyboard focus and Escape behavior on actual launcher, menu, tool-window and Find controls. Site fullscreen still requires real interaction with the loopback page. A theme resource or template assertion does not verify a real pointer gesture or how a GPU compositor renders it.
 
@@ -66,7 +66,7 @@ without substituting WinUI-only APIs for working WPF controls.
   clipboard, IME, Escape and anchored results. Repeat with left/right/hidden
   sidebar, normal/maximized, docked/floating toolbar and mixed DPI. The address
   well and caption hit targets must not overlap.
-- On Windows 11 build 22621+, main browser chrome requests native Mica Alt
+- On Windows 11 build 22621+, main browser chrome requests native standard Mica
   with the same complete glass geometry in WindowChrome and DWM. Its separate
   WebView2 workspace, Home content and PageSeam stay opaque; the navigation rail,
   title band and narrow gutter expose the backdrop. Native-caption auxiliary

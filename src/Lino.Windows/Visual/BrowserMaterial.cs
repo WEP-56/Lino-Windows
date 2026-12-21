@@ -28,9 +28,9 @@ public partial class MainWindow
         if(!fullscreen)SetBrowserFrameChrome(requested);
         if(requested)
         {
-            int micaAlt=4; // DWMSBT_TABBEDWINDOW: Windows 11 Mica Alt.
+            int mica=2; // DWMSBT_MAINWINDOW: standard Windows Mica, softer than Mica Alt.
             var full=new MaterialMargins{Left=-1,Right=-1,Top=-1,Bottom=-1};
-            if(DwmSetWindowAttribute(frameHandle,38,ref micaAlt,sizeof(int))>=0&&
+            if(DwmSetWindowAttribute(frameHandle,38,ref mica,sizeof(int))>=0&&
                 DwmExtendFrameIntoClientArea(frameHandle,ref full)>=0)
             {
                 target.BackgroundColor=Colors.Transparent;

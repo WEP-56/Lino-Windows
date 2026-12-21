@@ -13,7 +13,23 @@ public partial class MainWindow
     private const int NcCalcSize=0x0083, NcHitTest=0x0084, NcMouseMove=0x00A0, NcMouseLeave=0x02A2;
     private const int HitCaption=2, HitMaxButton=9;
     private const uint MonitorNearest=2, PositionFrameChanged=0x20, PositionNoZOrder=0x04, PositionNoActivate=0x10;
-    private const double CaptionBand = 40, CaptionControlReserve = 158;
+    private const double CaptionBand=40, MinimumCaptionReserve=158;
+    private bool NativeCaptionActive=>WindowChrome.GetWindowChrome(this)?.UseAeroCaptionButtons==true;
+    // DWM's caption rectangle is physical and window-relative, including the
+    // invisible resize frame. Reserve it plus a small gutter conservatively.
+    private double CaptionControlReserve
+    {
+        get
+        {
+            if(NativeCaptionActive&&DwmGetCaptionBounds(frameHandle,5,out var rect,Marshal.SizeOf<NativeRect>())>=0&&
+                GetWindowRect(frameHandle,out var frame)&&rect.Right>rect.Left&&rect.Bottom>rect.Top)
+            {
+                double span=(frame.Right-frame.Left-rect.Left)/VisualTreeHelper.GetDpi(this).DpiScaleX;
+                if(span>0&&span<350)return Math.Max(MinimumCaptionReserve,span+12);
+            }
+            return MinimumCaptionReserve;
+        }
+    }
     private static readonly WindowChrome FrameChrome = MakeFrameChrome(material:false);
     private static readonly WindowChrome MaterialFrameChrome = MakeFrameChrome(material:true);
     private double PopupCaptionInset => fullscreen ? 0 : Math.Max(0,CaptionBand-ShellGrid.Margin.Top);
@@ -28,11 +44,11 @@ public partial class MainWindow
             CaptionHeight=CaptionBand-6,
             ResizeBorderThickness=new Thickness(6),
             // Whole-client glass lets WPF own the same frame geometry as DWM.
-            // The native caption buttons remain off independently; Lino owns
-            // its three controls and supplies the native Snap hit-test.
+            // Extended glass still paints the system caption. Only the native
+            // trio is visible in this mode; the opaque fallback owns its own.
             GlassFrameThickness=new Thickness(material?-1:0),
             CornerRadius=new CornerRadius(8),
-            UseAeroCaptionButtons=false
+            UseAeroCaptionButtons=material
         };
         chrome.Freeze();
         return chrome;
@@ -75,6 +91,8 @@ public partial class MainWindow
     {
         var chrome=material?MaterialFrameChrome:FrameChrome;
         if(WindowChrome.GetWindowChrome(this)!=chrome)WindowChrome.SetWindowChrome(this,chrome);
+        CaptionMinimizeButton.Visibility=CaptionMaximizeButton.Visibility=CaptionCloseButton.Visibility=
+            material?Visibility.Collapsed:Visibility.Visible;
         if (HwndSource.FromHwnd(frameHandle) is not { } source) return;
         // HwndSource invokes the most recently added hook first. WindowChrome
         // otherwise answers HTCLIENT over the maximize button before our hook.
@@ -99,6 +117,14 @@ public partial class MainWindow
         if(message==0x031E || message==0x02E0) // DWM composition or monitor DPI changed
             Dispatcher.BeginInvoke(new Action(()=>{ if(ready)ApplyFrameAppearance(IsDarkTheme()); }));
         if(fullscreen)return IntPtr.Zero;
+        bool nativeCaption=NativeCaptionActive;
+        // Microsoft documents handing native caption hit testing to DWM first
+        // when the application extends content into the title bar. Keep its
+        // button hover, click, Snap and accessibility rather than a duplicate.
+        if(nativeCaption&&(message is NcHitTest or NcMouseMove or NcMouseLeave or 0x00A1 or 0x00A2 or 0x00A3)&&
+            DwmDefWindowProc(hwnd,message,wparam,lparam,out var nativeHit)&&
+            (message!=NcHitTest||nativeHit!=IntPtr.Zero))
+        {handled=true;return nativeHit;}
         if(message==NcCalcSize && IsZoomed(hwnd) && lparam!=IntPtr.Zero && TryMonitor(hwnd,out var monitor)){
             // NCCALCSIZE starts with a RECT in both forms. Restrict the custom
             // client area to the current monitor work area, in physical pixels.
@@ -108,10 +134,10 @@ public partial class MainWindow
             handled=true;
             return IntPtr.Zero;
         }
-        if(message==NcHitTest&&CaptionMaximizeButton.IsLoaded&&CaptionMaximizeButton.ActualWidth>0){
+        if(message==NcHitTest){
             long packed=lparam.ToInt64();
             var screen=new Point(unchecked((short)packed),unchecked((short)(packed>>16)));
-            if(ContainsScreen(CaptionMaximizeButton,screen)){
+            if(!nativeCaption&&ContainsScreen(CaptionMaximizeButton,screen)){
                 // Returning HTMAXBUTTON allows Windows 11 to supply its own
                 // Snap Layouts popup and native mouse maximize/restore.
                 handled=true;
@@ -123,7 +149,7 @@ public partial class MainWindow
                 handled=true;
                 return new IntPtr(HitCaption);
             }
-        }else if(message==NcMouseMove && wparam.ToInt64()==HitMaxButton && CaptionMaximizeButton.Tag==null){
+        }else if(!nativeCaption&&message==NcMouseMove && wparam.ToInt64()==HitMaxButton && CaptionMaximizeButton.Tag==null){
             CaptionMaximizeButton.Tag="SnapHover";
             var tracking=new MouseTracking{Size=Marshal.SizeOf<MouseTracking>(),Flags=0x12,Window=hwnd};
             TrackMouseEvent(ref tracking);
@@ -263,4 +289,6 @@ public partial class MainWindow
     private static extern bool SetWindowPos(IntPtr hwnd,IntPtr after,int x,int y,int width,int height,uint flags);
     [DllImport("user32.dll")] [return:MarshalAs(UnmanagedType.Bool)] private static extern bool TrackMouseEvent(ref MouseTracking t);
     [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(IntPtr hwnd,int attribute,ref int value,int size);
+    [DllImport("dwmapi.dll",EntryPoint="DwmGetWindowAttribute")] private static extern int DwmGetCaptionBounds(IntPtr hwnd,int attribute,out NativeRect rect,int size);
+    [DllImport("dwmapi.dll")] [return:MarshalAs(UnmanagedType.Bool)] private static extern bool DwmDefWindowProc(IntPtr hwnd,int message,IntPtr wparam,IntPtr lparam,out IntPtr result);
 }

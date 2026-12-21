@@ -205,11 +205,12 @@ static partial class Program
         double scale = VisualTreeHelper.GetDpi(window).DpiScaleX;
         int tolerance = Math.Max(3, (int)Math.Ceiling(8 * scale));
         RectI win = WindowBounds(hwnd);
-        Check(caption.IsVisible && Center(minimize).Y < viewport.PointToScreen(default).Y,
+        var targets=CaptionTargets(window);
+        Check(caption.IsVisible && targets.Min.Y < viewport.PointToScreen(default).Y,
             "content viewport does not consume the title controls in normal mode");
-        double bandY=Center(minimize).Y;
+        double bandY=targets.Min.Y;
         double from=Math.Max(drag.PointToScreen(default).X,win.Left+12*scale);
-        double to=Center(minimize).X-24*scale;
+        double to=targets.Bounds.Left-12*scale;
         bool foundRunway=false;
         for(double x=from; x+8*scale<to; x+=4*scale)
         {
@@ -219,12 +220,12 @@ static partial class Program
         Check(foundRunway,"an exposed title-band runway returns native HTCAPTION");
         Check(Hit(hwnd, new Point(win.Left + 2, (win.Bottom + win.Top) / 2)) == 10,
             "left frame is native HTLEFT");
-        Check(Center(minimize).X < Center(maximize).X && Center(maximize).X < Center(close).X &&
-            Center(close).X > win.Left + (win.Right-win.Left) * .75,
+        Check(targets.Min.X < targets.Max.X && targets.Max.X < targets.Close.X &&
+            targets.Close.X > win.Left + (win.Right-win.Left) * .75,
             "Windows caption buttons are ordered at top right");
-        Check(Hit(hwnd, Center(minimize)) == 1 && Hit(hwnd, Center(close)) == 1,
-            "custom minimize and close buttons are not consumed as title drag");
-        int maximizeHit = Hit(hwnd, Center(maximize));
+        Check(Hit(hwnd,targets.Min)==(NativeCaption(window)?8:1)&&Hit(hwnd,targets.Close)==(NativeCaption(window)?20:1),
+            "minimize and close are owned by the matching native or fallback caption, not title drag");
+        int maximizeHit=Hit(hwnd,targets.Max);
         if (OperatingSystem.IsWindowsVersionAtLeast(10,0,22000))
             Check(maximizeHit == 9,"Windows 11 maximize hit is native HTMAXBUTTON");
         if (maximizeHit == 9)
@@ -234,19 +235,20 @@ static partial class Program
         else
             throw new InvalidOperationException("Maximize center became a title/resize hit: " + maximizeHit);
 
-        Invoke(minimize);
+        if(NativeCaption(window))Sys(hwnd,0xF020);else Invoke(minimize);
         await Until(() => window.WindowState == WindowState.Minimized, "caption minimize changes actual window state");
         Sys(hwnd, 0xF120);
         await Until(() => window.WindowState == WindowState.Normal, "native restore from minimize");
         VerifyFrameMaterial(window,false,"restored after minimize");
-        Invoke(maximize);
+        if(NativeCaption(window))Sys(hwnd,0xF030);else Invoke(maximize);
         await Until(() => window.WindowState == WindowState.Maximized, "caption maximize changes actual window state");
         VerifyFrameMaterial(window,false,"maximized");
         var monitor = Monitor(hwnd);
         win = VisibleBounds(hwnd);
         Check(Near(win,monitor.Work,tolerance), "maximized visible frame uses monitor work area");
-        Check(caption.IsVisible && Center(close).Y < viewport.PointToScreen(default).Y &&
-              Hit(hwnd,Center(close))==1,
+        targets=CaptionTargets(window);
+        Check(caption.IsVisible && targets.Close.Y < viewport.PointToScreen(default).Y &&
+              Hit(hwnd,targets.Close)==(NativeCaption(window)?20:1),
             "maximized content does not cover or consume caption buttons");
 
         KeyDown(window,source,Key.F11);
@@ -266,7 +268,7 @@ static partial class Program
         Check(Near(VisibleBounds(hwnd),Monitor(hwnd).Work,tolerance),
             "fullscreen exit restores monitor work-area bounds");
         if (OperatingSystem.IsWindowsVersionAtLeast(10,0,22000))
-            Check(Hit(hwnd,Center(maximize))==9,"fullscreen exit preserves the native maximize hit target");
+            Check(Hit(hwnd,CaptionTargets(window).Max)==9,"fullscreen exit preserves the native maximize hit target");
 
         Sys(hwnd,0xF120);
         await Until(() => window.WindowState == WindowState.Normal, "native restore returns to normal");
@@ -281,11 +283,11 @@ static partial class Program
             "F11 preserves normal state across round trip");
         VerifyFrameMaterial(window,false,"fullscreen to normal");
         if (OperatingSystem.IsWindowsVersionAtLeast(10,0,22000))
-            Check(Hit(hwnd,Center(maximize))==9,"normal fullscreen round trip preserves the native maximize hit target");
+            Check(Hit(hwnd,CaptionTargets(window).Max)==9,"normal fullscreen round trip preserves the native maximize hit target");
 
         bool closed = false;
         window.Closed += (_,_) => closed = true;
-        Invoke(close);
+        if(NativeCaption(window))Sys(hwnd,0xF060);else Invoke(close);
         await Until(() => closed, "caption close closes the actual WPF window");
     }
 
@@ -395,10 +397,9 @@ static partial class Program
             "refresh keeps the same vector viewport as navigation buttons after rendering a tab");
         Check(Hit(source.Handle,Center(display))==1 && Hit(source.Handle,Center(copy))==1,
             "visible address controls in the permanent dock are not native caption drag targets");
-        var nativeButtons = new[] { "CaptionMinimizeButton", "CaptionMaximizeButton", "CaptionCloseButton" }
-            .Select(name=>Find<Button>(w,name)).ToArray();
-        Check(Hit(source.Handle,Center(nativeButtons[2]))==1 &&
-              nativeButtons.All(button=>!Overlaps(copy,button) && !Overlaps(display,button)),
+        var captionTargets=CaptionTargets(w);
+        Check(Hit(source.Handle,captionTargets.Close)==(NativeCaption(w)?20:1)&&
+              !Overlaps(copy,captionTargets.Bounds)&&!Overlaps(display,captionTargets.Bounds),
             "visible address and window control groups do not overlap, even with the compact-layout fallback");
         static string CurrentText(Button button)
         {
@@ -411,12 +412,12 @@ static partial class Program
         void VerifyDockedDragBand()
         {
             var nav=Find<StackPanel>(w,"NavButtons");
-            var minimize=Find<Button>(w,"CaptionMinimizeButton");
+            var buttons=CaptionTargets(w);
             double rowY=Center(command).Y;
             double left=nav.PointToScreen(new Point(nav.ActualWidth,0)).X;
             double leftEnd=well.PointToScreen(default).X;
             double right=command.PointToScreen(new Point(command.ActualWidth,0)).X;
-            double rightEnd=minimize.PointToScreen(default).X;
+            double rightEnd=buttons.Bounds.Left;
             if(leftEnd-left>4*dpi)
                 Check(Hit(source.Handle,new Point((left+leftEnd)/2,rowY))==2,
                     "space between navigation and the address capsule returns HTCAPTION");
@@ -425,7 +426,7 @@ static partial class Program
             var overflowHit=Hit(source.Handle,Center(command));
             var addressHit=Hit(source.Handle,Center(display));
             var navigationHit=Hit(source.Handle,Center(nav.Children.OfType<Button>().First()));
-            var maximizeHit=Hit(source.Handle,Center(nativeButtons[1]));
+            var maximizeHit=Hit(source.Handle,buttons.Max);
             Check(overflowHit==1 && addressHit==1 && navigationHit==1 && maximizeHit==9,
                 $"drag gaps do not steal browser input or Windows maximize ({w.WindowState}: menu={overflowHit}, address={addressHit}, nav={navigationHit}, max={maximizeHit})");
         }
@@ -497,7 +498,7 @@ static partial class Program
         {RoutedEvent=Keyboard.PreviewKeyDownEvent});
         Check(editor.Text==""&&AutomationProperties.GetName(editor).Contains("Google",StringComparison.Ordinal),
             "home launcher supports Tab-selected engine aliases without creating a second text box");
-        Find<Button>(w,"CaptionMinimizeButton").Focus();
+        (NativeCaption(w)?Find<Button>(w,"CaptionSidebarPreview"):Find<Button>(w,"CaptionMinimizeButton")).Focus();
         await Until(()=>!editor.IsKeyboardFocusWithin&&!results.IsVisible&&!AutomationProperties.GetName(editor).Contains("Google",StringComparison.Ordinal),
             "leaving Home focus collapses suggestions and clears the engine capsule");
 
@@ -573,7 +574,7 @@ static partial class Program
         if(!SystemParameters.HighContrast)
         {
             var caption=Find<Button>(w,"CaptionMinimizeButton");
-            Color glyph=Composite(Solid(caption.Foreground,"caption foreground"),frameFill);
+            Color glyph=NativeCaption(w)?ink:Composite(Solid(caption.Foreground,"fallback caption foreground"),frameFill);
             Color title=Composite(Solid(Find<TextBlock>(w,"HomeTitle").Foreground,"Home title foreground"),surface);
             var host=Find<ContentControl>(w,"HomeLauncherHost");
             var editor=Descendant<TextBox>(host) ?? throw new InvalidOperationException("Home input not attached.");
@@ -599,15 +600,18 @@ static partial class Program
         Check((GetWindowLong(hwnd,-20)&0x80000)==0&&!w.AllowsTransparency,phase+" main HWND is not layered");
         Check(Solid(card.Background,"workspace surface").A==255&&Solid(home.Background,"Home surface").A==255,
             phase+" webpage workspace and Home remain opaque");
-        Check(fullscreen?chrome==null:chrome is {UseAeroCaptionButtons:false}&&chrome.GlassFrameThickness==new Thickness(native?-1:0),
+        Check(fullscreen?chrome==null:chrome!=null&&chrome.UseAeroCaptionButtons==native&&chrome.GlassFrameThickness==new Thickness(native?-1:0),
             phase+" WPF frame agrees with requested material; single caption owner");
+        var custom=new[]{"CaptionMinimizeButton","CaptionMaximizeButton","CaptionCloseButton"}.Select(n=>Find<Button>(w,n)).ToArray();
+        Check(custom.All(x=>fullscreen||native?!x.IsVisible:x.IsVisible),phase+" no duplicate WPF caption controls in native or fullscreen modes");
+        if(!fullscreen&&native)_=CaptionTargets(w);
         byte alpha=(byte)(native?0:255);
         Check(Solid(frame.Background,"shell background").A==alpha&&Solid(w.Background,"window background").A==alpha&&target.BackgroundColor.A==alpha,
             phase+" HWND target and visible shell use the correct native/solid backing");
         if(OperatingSystem.IsWindowsVersionAtLeast(10,0,22621))
         {
             int result=GetBackdrop(hwnd,38,out var backdrop,sizeof(int));
-            Check(result>=0&&backdrop==(native?4:1),phase+" DWM attribute confirms "+(native?"Mica Alt":"no backdrop"));
+            Check(result>=0&&backdrop==(native?2:1),phase+" DWM attribute confirms "+(native?"standard Mica":"no backdrop"));
         }
     }
 
@@ -634,6 +638,44 @@ static partial class Program
         w.FindName(name) as T ?? throw new InvalidOperationException("Chrome element missing: " + name);
 
     static Point Center(FrameworkElement el) => el.PointToScreen(new Point(el.ActualWidth / 2, el.ActualHeight / 2));
+
+    static bool NativeCaption(MainWindow w)=>WindowChrome.GetWindowChrome(w)?.UseAeroCaptionButtons==true;
+
+    private sealed record CaptionProbe(Point Min,Point Max,Point Close,Rect Bounds);
+    static CaptionProbe CaptionTargets(MainWindow w)
+    {
+        if(!NativeCaption(w))
+        {
+            var buttons=new[]{"CaptionMinimizeButton","CaptionMaximizeButton","CaptionCloseButton"}.Select(n=>Find<Button>(w,n)).ToArray();
+            var bounds=ElementBounds(buttons[0]);foreach(var button in buttons.Skip(1))bounds.Union(ElementBounds(button));
+            return new(Center(buttons[0]),Center(buttons[1]),Center(buttons[2]),bounds);
+        }
+        var hwnd=new WindowInteropHelper(w).Handle;
+        Check(DwmGetWindowAttribute(hwnd,5,out var relative,Marshal.SizeOf<RectI>())>=0&&relative.Right>relative.Left&&relative.Bottom>relative.Top,
+            "native DWM caption has a real nonempty rectangle");
+        var frame=WindowBounds(hwnd);
+        var group=new Rect(frame.Left+relative.Left,frame.Top+relative.Top,relative.Right-relative.Left,relative.Bottom-relative.Top);
+        var visible=VisibleBounds(hwnd);
+        var scan=Rect.Intersect(group,new Rect(visible.Left,visible.Top,visible.Right-visible.Left,visible.Bottom-visible.Top));
+        var hits=new Dictionary<int,List<Point>>{{8,[]},{9,[]},{20,[]}};
+        for(double y=scan.Top+2;y<scan.Bottom-1;y+=3)
+            for(double x=scan.Left+2;x<scan.Right-1;x+=3)
+                if(hits.TryGetValue(Hit(hwnd,new Point(x,y)),out var found))found.Add(new Point(x,y));
+        Point Target(int code)
+        {
+            Check(hits[code].Count>0,$"native caption rectangle contains actual WM_NCHITTEST {code}");
+            var points=hits[code];
+            var center=new Point(points.Average(x=>x.X),points.Average(x=>x.Y));
+            return points.OrderBy(x=>(x-center).LengthSquared).First();
+        }
+        return new(Target(8),Target(9),Target(20),group);
+    }
+    static Rect ElementBounds(FrameworkElement element)=>new(element.PointToScreen(default),element.PointToScreen(new Point(element.ActualWidth,element.ActualHeight)));
+    static bool Overlaps(FrameworkElement element,Rect bounds)
+    {
+        Rect overlap=Rect.Intersect(ElementBounds(element),bounds);
+        return !overlap.IsEmpty&&overlap.Width>1&&overlap.Height>1;
+    }
 
     static bool Overlaps(FrameworkElement a,FrameworkElement b)
     {
