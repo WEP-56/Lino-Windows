@@ -70,6 +70,29 @@ internal static class VaultDpapi
         finally {CryptographicOperations.ZeroMemory(plain);}
     }
 
+    internal static string ProtectManagedProxyPayload(byte[] plain,Guid node,string binding)
+    {
+        if(plain.Length is <1 or >MaxPlaintext) throw new CryptographicException("Invalid protected managed proxy payload.");
+        return Convert.ToBase64String(Transform(plain,ManagedNodeBinding(node,binding),protect:true));
+    }
+
+    internal static byte[] OpenManagedProxyPayload(string protectedPayload,Guid node,string binding)
+    {
+        if(protectedPayload.Length is <4 or >131_072) throw new CryptographicException("Invalid protected managed proxy payload.");
+        byte[] encrypted;
+        try {encrypted=Convert.FromBase64String(protectedPayload);}
+        catch(FormatException){throw new CryptographicException("Invalid protected managed proxy payload.");}
+        if(encrypted.Length is <1 or >MaxCiphertext) throw new CryptographicException("Invalid protected managed proxy payload.");
+        return Transform(encrypted,ManagedNodeBinding(node,binding),protect:false);
+    }
+
+    private static byte[] ManagedNodeBinding(Guid node,string binding)
+    {
+        if(node==Guid.Empty || binding.Length!=64 || binding.Any(c=>!Uri.IsHexDigit(c)))
+            throw new CryptographicException("Invalid managed proxy route binding.");
+        return Utf8.GetBytes($"Lino managed proxy node payload v1:{node:D}:{binding}");
+    }
+
     private static byte[] SubscriptionBinding(Guid source)
     {
         if(source==Guid.Empty) throw new CryptographicException("Invalid protected subscription source.");

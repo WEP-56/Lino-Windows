@@ -49,8 +49,8 @@ internal static class PasswordVaultDialog
         var header=new StackPanel {Margin=new Thickness(0,0,0,12)};
         header.Children.Add(ToolWindow.Label(L("Local password vault","本地密码保管库"),22,true));
         header.Children.Add(ToolWindow.Label(spaceName,14,true));
-        var description=ToolWindow.Label(L("Stored only for this Space and encrypted for your current Windows account. Imported entries are separate from browser-saved passwords; no automatic filling. CSV export is manual and unencrypted.",
-            "仅属于当前空间，由当前 Windows 帐户加密保护。导入的记录独立于浏览器保存的密码，不会自动填充。CSV 导出仅手动执行，且为明文。"),12,muted:true);
+        var description=ToolWindow.Label(L("Stored only for this Space and encrypted for your current Windows account. Vault entries are separate from browser-saved passwords; no automatic filling. CSV export is manual and unencrypted.",
+            "仅属于当前空间，由当前 Windows 帐户加密保护。保管库记录独立于浏览器保存的密码，不会自动填充。CSV 导出仅手动执行，且为明文。"),12,muted:true);
         description.TextWrapping=TextWrapping.Wrap;header.Children.Add(description);
         DockPanel.SetDock(header,Dock.Top);body.Children.Add(header);
         var footer=new StackPanel {Margin=new Thickness(0,12,0,0)};
@@ -61,20 +61,24 @@ internal static class PasswordVaultDialog
         DockPanel.SetDock(footer,Dock.Bottom);body.Children.Add(footer);
         var list=new ListBox {DisplayMemberPath=nameof(Choice.Caption),HorizontalContentAlignment=HorizontalAlignment.Stretch};
         AutomationProperties.SetAutomationId(list,"VaultEntries");
-        AutomationProperties.SetName(list,L("Imported credentials","已导入的凭据"));
+        AutomationProperties.SetName(list,L("Local vault credentials","本地保管库凭据"));
         body.Children.Add(list);
-        Button import=null!, export=null!, reveal=null!, delete=null!;
+        Button add=null!, edit=null!, import=null!, export=null!, reveal=null!, delete=null!;
+        add=ToolWindow.Button(L("Add…","添加…"),()=>EditRecord(false));
+        edit=ToolWindow.Button(L("Edit…","编辑…"),()=>EditRecord(true));
         import=ToolWindow.Button(L("Import CSV…","导入 CSV…"),Import);
         export=ToolWindow.Button(L("Export Space CSV…","导出空间 CSV…"),Export);
         reveal=ToolWindow.Button(L("Reveal password…","显示密码…"),Reveal);
         delete=ToolWindow.Button(L("Delete…","删除…"),Delete);
         var close=ToolWindow.Button(L("Close","关闭"),()=>dialog.DialogResult=false);close.IsCancel=true;
+        AutomationProperties.SetAutomationId(add,"VaultAdd");
+        AutomationProperties.SetAutomationId(edit,"VaultEdit");
         AutomationProperties.SetAutomationId(import,"VaultImportCsv");
         AutomationProperties.SetAutomationId(export,"VaultExportCsv");
         AutomationProperties.SetAutomationId(reveal,"VaultReveal");
         AutomationProperties.SetAutomationId(delete,"VaultDelete");
         AutomationProperties.SetAutomationId(close,"VaultClose");
-        foreach(var button in new[]{import,export,reveal,delete,close})
+        foreach(var button in new[]{add,edit,import,export,reveal,delete,close})
         {
             button.Margin=new Thickness(4,2,0,2);
             buttons.Children.Add(button);
@@ -87,7 +91,7 @@ internal static class PasswordVaultDialog
         void Selection()
         {
             bool enabled=current() && list.SelectedItem is Choice;
-            reveal.IsEnabled=delete.IsEnabled=enabled;
+            edit.IsEnabled=reveal.IsEnabled=delete.IsEnabled=enabled;
             export.IsEnabled=current() && list.Items.Count>0;
         }
 
@@ -98,20 +102,33 @@ internal static class PasswordVaultDialog
                 if(!current())throw new InvalidOperationException();
                 var entries=vault.List();
                 list.ItemsSource=entries.Select(item=>new Choice(item,item.Origin+"    "+DisplayUsername(item.Username))).ToArray();
-                notice.Text=entries.Count==0?L("No imported credentials.","尚未导入凭据。"):
+                notice.Text=entries.Count==0?L("No vault credentials.","尚无保管库凭据。"):
                     L($"{entries.Count} protected entries",$"{entries.Count} 条受保护的记录");
-                import.IsEnabled=true;
+                add.IsEnabled=import.IsEnabled=true;
             }
             catch(Exception error) when(IsVaultError(error))
             {
                 list.ItemsSource=null;
-                import.IsEnabled=false;
+                add.IsEnabled=import.IsEnabled=false;
                 notice.Text=L("This Space or its protected vault is unavailable. No changes were made.",
                     "当前空间或其加密保管库不可用，未修改任何数据。");
             }
             Selection();
         }
 
+        void EditRecord(bool selected)
+        {
+            if(!current())return;
+            var picked=list.SelectedItem as Choice;
+            if(selected && picked==null)return;
+            try
+            {
+                var draft=vault.BeginRecordEdit(selected?picked!.Entry.Id:null);
+                if(VaultRecordEditor.Show(dialog,vault,draft,current))Refresh();
+            }
+            catch(Exception error) when(IsVaultError(error))
+            {notice.Text=L("The selected credential editor is unavailable.","所选凭据编辑器不可用。");}
+        }
         void Import()
         {
             if(!current())return;
@@ -151,8 +168,9 @@ internal static class PasswordVaultDialog
             if(!current())return;
             try
             {
-                Guid[] ids=vault.List().Select(item=>item.Id).ToArray();
-                if(ids.Length==0)return;
+                var exportPlan=vault.PrepareExport();
+                int entries=exportPlan.PreviousMetadata.Length;
+                if(entries==0)return;
                 var picker=new SaveFileDialog {
                     Title=L("Export this Space to a new password CSV","将当前空间导出到新的密码 CSV"),
                     FileName="lino-passwords.csv",DefaultExt=".csv",AddExtension=true,CheckPathExists=true,
@@ -161,11 +179,11 @@ internal static class PasswordVaultDialog
                 string? chosen=fixtureExportPicker!=null ? fixtureExportPicker(dialog) :
                     picker.ShowDialog(dialog)==true ? picker.FileName : null;
                 if(chosen==null || !current())return;
-                string warning=L($"Export {ids.Length} credential(s) from this Space to an UNENCRYPTED CSV? Anyone who can read the file can see the passwords. Choose a private local folder, not a shared or synced directory. An interrupted export may leave a plaintext .tmp file there. Use password-manager import; do not open in a spreadsheet.",
-                    $"将当前空间的 {ids.Length} 条凭据导出为未加密的明文 CSV？任何能读取文件的人都能看到密码。请选择私有本地文件夹，不要放在共享或同步目录。中断可能在该目录留下明文 .tmp 文件。请使用密码管理器导入，不要用电子表格打开。");
+                string warning=L($"Export {entries} credential(s) from this Space to an UNENCRYPTED CSV? Anyone who can read the file can see the passwords. Choose a private local folder, not a shared or synced directory. An interrupted export may leave a plaintext .tmp file there. Use password-manager import; do not open in a spreadsheet.",
+                    $"将当前空间的 {entries} 条凭据导出为未加密的明文 CSV？任何能读取文件的人都能看到密码。请选择私有本地文件夹，不要放在共享或同步目录。中断可能在该目录留下明文 .tmp 文件。请使用密码管理器导入，不要用电子表格打开。");
                 if(MessageBox.Show(dialog,warning,dialog.Title,MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No)!=MessageBoxResult.Yes ||
                     !current())return;
-                int count=vault.ExportPlainCsv(chosen,ids);
+                int count=vault.ExportPlainCsv(chosen,exportPlan);
                 notice.Text=L($"Exported {count} credentials to the chosen unencrypted CSV. Keep it private.",
                     $"已将 {count} 条凭据导出到所选明文 CSV，请妥善保管。");
             }
@@ -246,7 +264,7 @@ internal static class PasswordVaultDialog
         return clean+(value.Length>160?"…":"");
     }
 
-    static bool IsVaultError(Exception error)=>error is IOException or InvalidDataException or UnauthorizedAccessException or
+    internal static bool IsVaultError(Exception error)=>error is IOException or InvalidDataException or UnauthorizedAccessException or
         FormatException or System.Text.DecoderFallbackException or System.Security.Cryptography.CryptographicException or
         System.Text.Json.JsonException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException or
         ArgumentException or InvalidCastException;

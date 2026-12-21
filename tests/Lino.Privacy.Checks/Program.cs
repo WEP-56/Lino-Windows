@@ -495,4 +495,5 @@ RejectNamed(()=>SingBoxListenerImport.Read(new MemoryStream(new byte[SingBoxList
 
 checks += await RemoteSubscriptionChecks.RunAsync();
 checks += ProxySourceCatalogChecks.Run();
+checks += ManagedProxyNodeCatalogChecks.Run();
 Console.WriteLine($"Privacy/proxy: {checks} offline assertions passed; no URLs fetched.");

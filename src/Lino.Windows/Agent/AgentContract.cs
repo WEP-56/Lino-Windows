@@ -47,18 +47,18 @@ internal static class AgentContract
         req["method"] is JsonValue v && v.TryGetValue<string>(out var method) && method is "tab.request_focus" or "tab.request_find" or "tab.request_close";
 
 
-    internal const int MaxPageValue=240;
-    internal sealed record PageRequest(string Method,Guid Space,Guid Tab,Guid? Target,string? Value);
-    internal static bool IsPageRequest(string method) => method is "page.request_read" or "page.request_click" or "page.request_fill" or "page.result";
+    internal const int MaxPageValue=240, PageScrollPixels=400;
+    internal sealed record PageRequest(string Method,Guid Space,Guid Tab,Guid? Target,string? Value,string? Direction=null);
+    internal static bool IsPageRequest(string method) => method is "page.request_read" or "page.request_click" or "page.request_fill" or "page.request_scroll" or "page.result";
     internal static bool ReadPageRequest(JsonObject req,out PageRequest? proposal)
     {
         proposal=null;
         if (req["method"] is not JsonValue m || !m.TryGetValue<string>(out var method) ||
             !IsPageRequest(method) || method=="page.result") return false;
-        bool read=method=="page.request_read",fill=method=="page.request_fill";
+        bool read=method=="page.request_read",fill=method=="page.request_fill",scroll=method=="page.request_scroll";
         if (req.Count!=(read?3:fill?5:4) || !ReadId(req["space"],out var space) || !ReadId(req["tab"],out var tab))return false;
         Guid? target=null;
-        if(!read)
+        if(!read&&!scroll)
         {
             if(!ReadId(req["target"],out var id))return false;
             target=id;
@@ -73,7 +73,17 @@ internal static class AgentContract
             }
             catch(InvalidOperationException){return false;}
         }
-        proposal=new(method,space,tab,target,value);
+        string? direction=null;
+        if(scroll)
+        {
+            try
+            {
+                if(req["direction"] is not JsonValue d || !d.TryGetValue<string>(out direction) ||
+                    direction is not ("up" or "down"))return false;
+            }
+            catch(InvalidOperationException){return false;}
+        }
+        proposal=new(method,space,tab,target,value,direction);
         return true;
     }
 

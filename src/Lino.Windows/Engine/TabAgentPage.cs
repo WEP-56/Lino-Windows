@@ -41,14 +41,9 @@ public sealed partial class TabSurface
         if (!admitted() || !IsAgentDocumentCurrent(document) || selected?.Core is not { } core) return null;
         try
         {
-            var tree = JsonNode.Parse(await core.CallDevToolsProtocolMethodAsync("Page.getFrameTree","{}").WaitAsync(TimeSpan.FromSeconds(4)))!;
-            var frame = (string?)tree["frameTree"]?["frame"]?["id"];
-            if (!admitted() || !IsAgentDocumentCurrent(document) || string.IsNullOrEmpty(frame)) return null;
+            int? context=await CreateAgentWorldAsync(core,document,admitted);
+            if(context is not >0 || !admitted() || !IsAgentDocumentCurrent(document))return null;
             string key="linoAgent_"+Guid.NewGuid().ToString("N");
-            var world = JsonNode.Parse(await core.CallDevToolsProtocolMethodAsync("Page.createIsolatedWorld",
-                JsonSerializer.Serialize(new { frameId=frame, worldName="LinoAgentPage", grantUniveralAccess=false })).WaitAsync(TimeSpan.FromSeconds(4)))!;
-            int? context=(int?)world["executionContextId"];
-            if (context is not >0 || !admitted() || !IsAgentDocumentCurrent(document))return null;
             var result=await EvaluateAgentPageAsync(core,context.Value,BuildInspectionScript(document.Url,key,DateTimeOffset.UtcNow.AddSeconds(3).ToUnixTimeMilliseconds()));
             if (!admitted() || !IsAgentDocumentCurrent(document) ||
                 result is not JsonObject obj || obj["controls"] is not JsonArray records || records.Count>32 ||
@@ -85,6 +80,48 @@ public sealed partial class TabSurface
         catch(Exception e) when(e is COMException or InvalidOperationException or JsonException or NotImplementedException or ArgumentException or TimeoutException)
         { return false; }
     }
+
+    internal async Task<int?> ScrollAgentPageAsync(AgentPageDocument document,string direction,long deadline,Func<bool> admitted)
+    {
+        if(direction is not ("up" or "down") || DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()>=deadline ||
+            !admitted() || !IsAgentDocumentCurrent(document) || selected?.Core is not { } core)return null;
+        try
+        {
+            int? context=await CreateAgentWorldAsync(core,document,admitted);
+            if(context is not >0 || DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()>=deadline ||
+                !admitted() || !IsAgentDocumentCurrent(document))return null;
+            int delta=direction=="up"?-AgentContract.PageScrollPixels:AgentContract.PageScrollPixels;
+            var reply=await EvaluateAgentPageAsync(core,context.Value,BuildScrollScript(document.Url,delta,deadline));
+            if(!admitted() || !IsAgentDocumentCurrent(document) ||
+                reply is not JsonValue result || !result.TryGetValue<int>(out var moved))return null;
+            return moved;
+        }
+        catch(Exception e) when(e is COMException or InvalidOperationException or JsonException or NotImplementedException or ArgumentException or TimeoutException)
+        {return null;}
+    }
+
+    private async Task<int?> CreateAgentWorldAsync(CoreWebView2 core,AgentPageDocument document,Func<bool> admitted)
+    {
+        var tree=JsonNode.Parse(await core.CallDevToolsProtocolMethodAsync("Page.getFrameTree","{}").WaitAsync(TimeSpan.FromSeconds(4)));
+        var frame=(string?)tree?["frameTree"]?["frame"]?["id"];
+        if(!admitted() || !IsAgentDocumentCurrent(document) || string.IsNullOrEmpty(frame))return null;
+        var world=JsonNode.Parse(await core.CallDevToolsProtocolMethodAsync("Page.createIsolatedWorld",
+            JsonSerializer.Serialize(new {frameId=frame,worldName="LinoAgentPage",grantUniveralAccess=false})).WaitAsync(TimeSpan.FromSeconds(4)));
+        return (int?)world?["executionContextId"];
+    }
+
+    private static string BuildScrollScript(string url,int delta,long deadline) =>
+        "(()=>{const expected="+JsonSerializer.Serialize(url)+", delta="+delta.ToString(System.Globalization.CultureInfo.InvariantCulture)+
+        ", deadline="+deadline.ToString(System.Globalization.CultureInfo.InvariantCulture)+";" + """
+        if(Date.now()>=deadline||location.href!==expected||document.readyState==='loading')return null;
+        // Scroll only the top-level viewport, by a fixed browser-selected step.
+        // The agent supplies neither a selector nor executable content.
+        const before=scrollY;
+        window.scrollBy({top:delta,left:0,behavior:'instant'});
+        const moved=Math.round(scrollY-before);
+        return Number.isSafeInteger(moved)&&Math.abs(moved)<=2147483647?moved:null;
+        })()
+        """;
 
     private static async Task<JsonNode?> EvaluateAgentPageAsync(CoreWebView2 core,int context,string expression)
     {

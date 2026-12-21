@@ -22,6 +22,7 @@ internal static class LocalPasswordVaultSmoke
             CheckCsv();
             CheckCsvPaths();
             CheckDpapi();
+            CheckManualEdit();
             CheckStore();
             return LocalPasswordVaultUiSmoke.Run();
         }
@@ -43,6 +44,13 @@ internal static class LocalPasswordVaultSmoke
         Check(rejected,label);
     }
 
+    static void Expect<T>(Action action,string label) where T:Exception
+    {
+        bool rejected=false;
+        try{action();}
+        catch(T){rejected=true;}
+        Check(rejected,label);
+    }
     static void CheckCsv()
     {
         using var csv=new StringReader("\uFEFF\"name\",\"url\",\"username\",\"password\"\r\n"+
@@ -100,6 +108,62 @@ internal static class LocalPasswordVaultSmoke
         bytes[bytes.Length/2]^=0x01;
         Reject(()=>VaultDpapi.Open(bytes,space,entry,secret:true),"tampered DPAPI envelope rejected");
     }
+    static void CheckManualEdit()
+    {
+        using var store=new BrowserStore(":memory:");
+        var session=store.LoadSession();
+        Guid first=session.Spaces[0].Id;
+        var other=new SpaceState {Name="Separate manual fixture"};
+        session.Spaces.Add(other);store.SaveSession(session);
+        var a=new LocalPasswordVault(store,first);
+        var b=new LocalPasswordVault(store,other.Id);
+        var empty=a.BeginRecordEdit(null);
+        Check(empty.Original==null && a.List().Count==0,"manual new-entry draft does not write");
+        Expect<FormatException>(()=>a.SaveRecord(empty,"https://manual.invalid","user",""),"blank add-password rejected");
+        Guid id=a.SaveRecord(empty,"https://manual.invalid/login?secret=discard","user","fixture-original");
+        Check(a.List().Single().Origin=="https://manual.invalid" && a.Reveal(id)=="fixture-original",
+            "manual add seals normalized origin and typed password");
+        Expect<VaultDuplicateException>(()=>a.SaveRecord(a.BeginRecordEdit(null),"https://manual.invalid/other","user","different"),
+            "manual duplicate rejects rather than replacing");
+        Check(a.List().Count==1 && a.Reveal(id)=="fixture-original","duplicate leaves existing record untouched");
+        Reject(()=>b.SaveRecord(a.BeginRecordEdit(id),"https://manual.invalid","user","wrong-space"),
+            "manual edit cannot be retargeted to another Space");
+
+        var old=a.BeginRecordEdit(id);
+        byte[] oldSecret=store.ReadVaultSecret(first,id)!;
+        var staleExport=a.PrepareExport();
+        var folder=Directory.CreateTempSubdirectory("Lino-vault-edit-fixture-");
+        try
+        {
+            string csv=Path.Combine(folder.FullName,"new.csv");
+            File.WriteAllText(csv,"url,username,password\nhttps://new-fixture.invalid,new-user,new-secret");
+            var staleImport=a.PrepareImport(csv);
+            var staleAdd=a.BeginRecordEdit(null);
+            Check(a.SaveRecord(old,"https://manual.invalid","renamed","")==id &&
+                  store.ReadVaultSecret(first,id)!.AsSpan().SequenceEqual(oldSecret) &&
+                  a.Reveal(id)=="fixture-original","metadata-only edit preserves exact old password ciphertext");
+            Expect<BrowserStateConflictException>(()=>a.SaveRecord(old,"https://manual.invalid","stale-user","wrong"),
+                "stale exact-record editor rejected even with same GUID");
+            Expect<BrowserStateConflictException>(()=>a.ApplyImport(staleImport),"stale import refuses changed encrypted metadata with same IDs");
+            string staleCsv=Path.Combine(folder.FullName,"stale.csv");
+            Expect<BrowserStateConflictException>(()=>a.ExportPlainCsv(staleCsv,staleExport),"stale export refuses changed encrypted metadata");
+            Check(!File.Exists(staleCsv),"stale export publishes nothing");
+            Expect<BrowserStateConflictException>(()=>a.SaveRecord(staleAdd,"https://manual.invalid","renamed","duplicate"),
+                "stale add cannot introduce another edited record identity");
+            Guid second=a.SaveRecord(a.BeginRecordEdit(null),"https://another.invalid","another","fixture-second");
+            Expect<VaultDuplicateException>(()=>a.SaveRecord(a.BeginRecordEdit(id),"https://another.invalid","another","wrong"),
+                "edit rejects selecting another existing identity");
+            Check(a.Reveal(second)=="fixture-second" && a.Reveal(id)=="fixture-original",
+                "duplicate edit preserves both records");
+
+            var exact=a.BeginRecordEdit(id);
+            Check(a.SaveRecord(exact,"https://manual.invalid","renamed","fixture-replacement")==id &&
+                a.Reveal(id)=="fixture-replacement" && !store.ReadVaultSecret(first,id)!.AsSpan().SequenceEqual(oldSecret),
+                "explicit replacement updates selected protected password only");
+            Check(b.List().Count==0 && a.Reveal(second)=="fixture-second","another entry and Space remain untouched");
+        }
+        finally{folder.Delete(recursive:true);}
+    }
     static void CheckStore()
     {
         var folder=Directory.CreateTempSubdirectory("Lino-local-vault-fixture-");
@@ -141,17 +205,17 @@ internal static class LocalPasswordVaultSmoke
                 File.WriteAllText(otherCsv,"url,username,password\nhttps://isolated-space.invalid,isolated-user,isolated-password");
                 b.ApplyImport(b.PrepareImport(otherCsv));
                 string export=Path.Combine(folder.FullName,"export.csv");
-                Guid[] ids=a.List().Select(row=>row.Id).ToArray();
-                Check(a.ExportPlainCsv(export,ids)==2,"explicit export writes exactly the current Space");
+                var exportPlan=a.PrepareExport();
+                Check(a.ExportPlainCsv(export,exportPlan)==2,"explicit export writes exactly the current Space");
                 var imported=VaultCsv.Read(export);
                 Check(imported.Count==2 && imported.Single(row=>row.Origin==origin).Password==secret &&
                     imported.All(row=>row.Origin!="https://isolated-space.invalid"),
                     "export round-trips quotes and newline exactly and excludes other Space");
                 byte[] original=File.ReadAllBytes(export);
-                Reject(()=>a.ExportPlainCsv(export,ids),"existing CSV cannot be overwritten");
+                Reject(()=>a.ExportPlainCsv(export,exportPlan),"existing CSV cannot be overwritten");
                 Check(File.ReadAllBytes(export).AsSpan().SequenceEqual(original),"existing export unchanged");
                 string wrong=Path.Combine(folder.FullName,"wrong.csv");
-                Reject(()=>b.ExportPlainCsv(wrong,ids),"confirmed export snapshot cannot be retargeted");
+                Reject(()=>b.ExportPlainCsv(wrong,exportPlan),"confirmed export snapshot cannot be retargeted");
                 Check(!File.Exists(wrong) && Directory.GetFiles(folder.FullName,".lino-vault-export-*.tmp").Length==0,
                     "rejected export does not publish a file or leave plaintext temp");
                 string incomplete=Path.Combine(folder.FullName,"failed.csv");

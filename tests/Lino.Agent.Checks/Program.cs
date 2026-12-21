@@ -80,7 +80,7 @@ int calls = 0;
 Task<JsonObject> Call(JsonObject req) { calls++; return Task.FromResult(AgentContract.Query(req, spaces)); }
 Task<JsonObject?> Rpc(string json) => Mcp.Handle(JsonNode.Parse(json), Call);
 Check(await Rpc("""{"jsonrpc":"2.0","method":"notifications/initialized"}""") == null, "notification");
-Check((await Rpc("""{"jsonrpc":"2.0","id":"abc","method":"tools/list"}"""))!["result"]!["tools"]!.AsArray().Count == 13, "advertised tools including explicit connect and disconnect");
+Check((await Rpc("""{"jsonrpc":"2.0","id":"abc","method":"tools/list"}"""))!["result"]!["tools"]!.AsArray().Count == 14, "advertised tools including explicit connect and disconnect");
 Check((await Rpc("""{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"lino_tab","arguments":{"action":"list","space":"s1"}}}"""))!["result"]!["content"]![0]!["text"]?.ToString().Contains("sub.example") == true, "MCP reads actual scope");
 Check((await Rpc("""{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"lino_tab","arguments":{"action":"open"}}}"""))!["error"] != null && calls == 1,"read-only method boundary");
 var focusArgs = new JsonObject {
@@ -201,6 +201,17 @@ foreach(var invalid in new[]{"hello\nworld","hello\u202eworld",new string('x',Ag
 pageArgs["value"]="safe";pageArgs["selector"]="#secret";forwarded=null;
 Check((await FocusRpc(pageArgs,"lino_request_page_fill"))!["error"]!=null && forwarded==null,"arbitrary page selectors rejected");
 Check(AgentContract.PageLabel("hello\u001b\u202eworld\nagain",32,true)=="helloworld\nagain","page text strips controls and bidi formatting");
+var scrollArgs=new JsonObject { ["space"]=focusArgs["space"]!.DeepClone(),["tab"]=focusArgs["tab"]!.DeepClone(),["direction"]="down" };
+await FocusRpc(scrollArgs,"lino_request_page_scroll");
+Check((string?)forwarded?["method"]=="page.request_scroll"&&AgentContract.ReadPageRequest(forwarded!,out var scroll)&&
+    scroll is {Direction:"down",Target:null,Value:null},"strict fixed-step scroll proposal");
+foreach(var bad in new[]{"left","DOWN","down 2000","", "1"})
+{
+    scrollArgs["direction"]=bad;forwarded=null;
+    Check((await FocusRpc(scrollArgs,"lino_request_page_scroll"))!["error"]!=null&&forwarded==null,"unrecognized scroll direction denied");
+}
+scrollArgs["direction"]="up";scrollArgs["delta"]=10000;forwarded=null;
+Check((await FocusRpc(scrollArgs,"lino_request_page_scroll"))!["error"]!=null&&forwarded==null,"client-selected scroll delta denied");
 using var ms = new MemoryStream();
 await AgentContract.WriteAsync(ms,list,AgentContract.ReplyLimit,default); ms.Position=0;
 Check(JsonNode.DeepEquals(list,await AgentContract.ReadAsync(ms,AgentContract.ReplyLimit,default)),"frame round trip");

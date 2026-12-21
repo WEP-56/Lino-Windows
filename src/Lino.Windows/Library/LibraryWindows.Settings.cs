@@ -151,8 +151,8 @@ internal static partial class LibraryWindows
             SwitchStyle(draft);
             var pageExplanation=new StackPanel();
             pageExplanation.Children.Add(Label(L("Allow page action requests","允许网页操作请求"),13,true));
-            pageExplanation.Children.Add(Label(L("Always ask to read visible page text, click a visible control, or fill an ordinary text field. Private Spaces, password fields, direct form submission and arbitrary scripts are excluded.",
-                "读取可见网页文本、点击控件或填写普通文本框前均需确认。不支持隐私空间、密码、主动提交表单和任意脚本。"),12,muted:true));
+            pageExplanation.Children.Add(Label(L("Always ask to read visible page text, click a visible control, fill an ordinary text field, or scroll the page. Private Spaces, password fields, direct form submission and arbitrary scripts are excluded.",
+                "读取可见网页文本、点击控件、填写普通文本框或滚动网页前均需确认。不支持隐私空间、密码、主动提交表单和任意脚本。"),12,muted:true));
             var pageActions=new CheckBox { IsChecked=settings.AgentPageActionsEnabled, IsEnabled=settings.AgentEnabled };
             AutomationProperties.SetName(pageActions,L("Allow page action requests","允许网页操作请求"));
             SwitchStyle(pageActions);
@@ -413,6 +413,8 @@ internal static partial class LibraryWindows
             p.Children.Add(SettingsCard(manage));
             p.Children.Add(SettingsCard(Button(L("Saved subscription sources…","已保存订阅源…"),
                 ()=>owner.OpenSavedProxySubscriptions(w)),glyph:"Globe"));
+            p.Children.Add(SettingsCard(Button(L("Saved advanced proxy nodes…","已保存高级代理节点…"),
+                ()=>owner.OpenSavedManagedProxyNodes(w)),glyph:"Lock"));
             var chains=Button(L("Manage saved HTTP pairs…","管理已保存的 HTTP 代理组合…"),()=>
                 Lino.Windows.Privacy.SavedHttpProxyChainDialog.Edit(w,()=>settings.SavedProxies,
                     ()=>settings.SavedHttpChains ?? [],owner.SaveNamedHttpPairs));

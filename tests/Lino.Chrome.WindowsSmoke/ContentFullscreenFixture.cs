@@ -87,7 +87,15 @@ sealed class ContentFullscreenFixture : IDisposable
                     <a href="https://example.invalid/">Foreign link</a>
                     """ : destination=="/agent-navigation-destination" ?
                     "<!doctype html><title>Agent navigation destination</title><p>AGENT-NAVIGATION-DESTINATION</p>"
-                    : "<!doctype html><title>Fullscreen fixture next tab</title><p>Second local tab</p>";
+                    : destination=="/agent-scroll" ? """
+                    <!doctype html><meta charset=utf-8><title>Agent scroll ready</title>
+                    <style>html{scroll-behavior:auto}body{margin:0;height:2000px;font:16px sans-serif}
+                    #top{position:absolute;left:20px;top:12px}#action{position:absolute;left:20px;top:48px}
+                    #lower{position:absolute;left:20px;top:600px}</style>
+                    <p id=top>AGENT-SCROLL-TOP</p><button type=button id=action>Top action</button>
+                    <p id=lower>AGENT-SCROLL-BELOW</p>
+                    <script>window.addEventListener('scroll',()=>document.title='Agent scroll '+Math.round(scrollY));</script>
+                    """ : "<!doctype html><title>Fullscreen fixture next tab</title><p>Second local tab</p>";
                 var body = Encoding.UTF8.GetBytes(contents);
                 await socket.WriteAsync(Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n"),token);
                 await socket.WriteAsync(body,token);

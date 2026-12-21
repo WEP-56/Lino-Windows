@@ -87,10 +87,69 @@ internal static class LocalPasswordVaultUiSmoke
             {
                 var list=Find<ListBox>(dialog,"VaultEntries");
                 var import=Find<Button>(dialog,"VaultImportCsv");
+                var add=Find<Button>(dialog,"VaultAdd");
+                var edit=Find<Button>(dialog,"VaultEdit");
                 var export=Find<Button>(dialog,"VaultExportCsv");
                 var reveal=Find<Button>(dialog,"VaultReveal");
                 var delete=Find<Button>(dialog,"VaultDelete");
                 Assert(list.Items.Count==0 && !export.IsEnabled && !reveal.IsEnabled && !delete.IsEnabled,"empty real vault hides actions");
+                Assert(add.IsEnabled && !edit.IsEnabled,"empty Space exposes Add but not Edit");
+                await Editor(add,async (editor,website,user,password,save,cancel)=>{
+                    website.Text="https://manual-ui.invalid";user.Text="manual";password.Password="not-saved";
+                    Click(cancel);await Task.CompletedTask;
+                });
+                Assert(list.Items.Count==0 && profile.Store.ReadVaultMetadata(first.Id).Count==0,
+                    "canceling actual add editor writes nothing");
+                await Editor(add,async (editor,website,user,password,save,cancel)=>{
+                    website.Text="https://manual-ui.invalid/login";user.Text="manual";password.Password="synthetic-manual";
+                    Click(save);await Task.CompletedTask;
+                });
+                var vault=new LocalPasswordVault(profile.Store,first.Id);
+                Guid manualId=vault.List().Single().Id;
+                Assert(list.Items.Count==1 && vault.Reveal(manualId)=="synthetic-manual","actual add editor saves typed password");
+                await Editor(add,async (editor,website,user,password,save,cancel)=>{
+                    website.Text="https://manual-ui.invalid/path";user.Text="manual";password.Password="duplicate";
+                    Click(save);
+                    Assert(editor.IsVisible && password.Password=="" &&
+                        !string.IsNullOrEmpty(Find<TextBlock>(editor,"VaultCredentialNotice").Text),
+                        "duplicate add stays in editor, clears typed secret and reports failure");
+                    Click(cancel);await Task.CompletedTask;
+                });
+                Assert(vault.List().Count==1 && vault.Reveal(manualId)=="synthetic-manual",
+                    "duplicate add leaves old password intact");
+
+                list.SelectedIndex=0;
+                byte[] before=profile.Store.ReadVaultSecret(first.Id,manualId)!;
+                await Editor(edit,async (editor,website,user,password,save,cancel)=>{
+                    Assert(website.Text=="https://manual-ui.invalid" && user.Text=="manual" && password.Password=="",
+                        "actual edit loads metadata but never the password");
+                    user.Text="not-saved";password.Password="not-saved";
+                    await ConfirmClick(editor,save,yes:false);
+                    Assert(editor.IsVisible && password.Password=="" && vault.Reveal(manualId)=="synthetic-manual",
+                        "edit default No discards newly typed secret without replacement");
+                    Click(cancel);
+                });
+                Assert(vault.List().Single().Username=="manual","cancel after declined edit leaves metadata");
+                await Editor(edit,async (editor,website,user,password,save,cancel)=>{
+                    Assert(password.Password=="","metadata-only edit begins with blank password box");
+                    user.Text="renamed";
+                    await ConfirmClick(editor,save,yes:true);
+                });
+                Assert(vault.List().Single().Username=="renamed" && vault.Reveal(manualId)=="synthetic-manual" &&
+                    profile.Store.ReadVaultSecret(first.Id,manualId)!.AsSpan().SequenceEqual(before),
+                    "confirmed metadata-only edit keeps original ciphertext");
+                list.SelectedIndex=0;
+                await Editor(edit,async (editor,website,user,password,save,cancel)=>{
+                    Assert(password.Password=="","password replacement never loads existing password");
+                    password.Password="synthetic-new-password";
+                    await ConfirmClick(editor,save,yes:true);
+                });
+                Assert(vault.Reveal(manualId)=="synthetic-new-password" && vault.List().Single().Id==manualId,
+                    "confirmed replacement updates the same exact record");
+                list.SelectedIndex=0;
+                await ConfirmClick(dialog,delete,yes:true);
+                Assert(list.Items.Count==0 && vault.List().Count==0,"manual record deletion isolates existing import fixture");
+
                 Click(import); // synthetic file selection canceled
                 Assert(list.Items.Count==0 && profile.Store.ReadVaultMetadata(first.Id).Count==0,"file picker cancel does not import");
                 await ConfirmClick(dialog,import,yes:false);
@@ -118,6 +177,25 @@ internal static class LocalPasswordVaultUiSmoke
                 Assert(list.Items.Count==1,"declining delete keeps existing record");
             }
             finally {if(dialog.IsVisible)dialog.Close();}
+
+            async Task Editor(Button open,Func<Window,TextBox,TextBox,PasswordBox,Button,Button,Task> drive)
+            {
+                Task input=Inside();
+                Click(open);
+                await input;
+
+                async Task Inside()
+                {
+                    var editor=await WaitWindow(dialog,"VaultCredentialEditor");
+                    try
+                    {
+                        await drive(editor,Find<TextBox>(editor,"VaultCredentialOrigin"),
+                            Find<TextBox>(editor,"VaultCredentialUsername"),Find<PasswordBox>(editor,"VaultCredentialPassword"),
+                            Find<Button>(editor,"VaultCredentialSave"),Find<Button>(editor,"VaultCredentialCancel"));
+                    }
+                    finally {if(editor.IsVisible)editor.Close();}
+                }
+            }
         }
 
         async Task SecondDialog()
@@ -126,7 +204,7 @@ internal static class LocalPasswordVaultUiSmoke
             try
             {
                 Assert(Find<ListBox>(dialog,"VaultEntries").Items.Count==0 &&
-                    !Find<Button>(dialog,"VaultExportCsv").IsEnabled && !Find<Button>(dialog,"VaultReveal").IsEnabled && !Find<Button>(dialog,"VaultDelete").IsEnabled,
+                    !Find<Button>(dialog,"VaultEdit").IsEnabled && !Find<Button>(dialog,"VaultExportCsv").IsEnabled && !Find<Button>(dialog,"VaultReveal").IsEnabled && !Find<Button>(dialog,"VaultDelete").IsEnabled,
                     "switching to a distinct Space exposes none of the imported credentials");
             }
             finally {if(dialog.IsVisible)dialog.Close();}

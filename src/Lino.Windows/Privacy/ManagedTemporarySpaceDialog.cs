@@ -11,7 +11,7 @@ namespace Lino.Windows.Privacy;
 internal static class ManagedTemporarySpaceDialog
 {
     internal sealed record Selection(SavedProxyProfile Profile,string ArchivePath,ManagedUpstreamCredentials? Credentials=null,
-        SavedProxyProfile? SecondHop=null,SavedHttpProxyChain? Preset=null,ManagedProtocolRoute? Protocol=null);
+        SavedProxyProfile? SecondHop=null,SavedHttpProxyChain? Preset=null,ManagedProtocolRoute? Protocol=null,SavedManagedProxyNode? SavedNode=null);
 
     // Enable only after the real window-to-pinned-child HTTPS path is verified.
     private static readonly bool SessionHttpsAuthenticationEnabled=false;
@@ -30,7 +30,8 @@ internal static class ManagedTemporarySpaceDialog
 
     // Only collects a draft. The launcher must revalidate the live catalog and
     // verify the archive before starting any process or opening a window.
-    internal static Selection? Choose(Window owner, IReadOnlyList<SavedProxyProfile> catalog,IReadOnlyList<SavedHttpProxyChain> presets)
+    internal static Selection? Choose(Window owner, IReadOnlyList<SavedProxyProfile> catalog,IReadOnlyList<SavedHttpProxyChain> presets,
+        IReadOnlyList<SavedManagedProxyNode>? savedNodes=null)
     {
         var choices = new List<SavedProxyProfile>();
         foreach (var item in catalog.GroupBy(profile => profile.Id).Where(group => group.Count() == 1).Select(group => group.Single()))
@@ -143,6 +144,21 @@ internal static class ManagedTemporarySpaceDialog
             AutomationProperties.SetAutomationId(advanced,"ManagedAdvancedRoute");
             choose.Click+=(_,_)=>advanced.IsEnabled=archivePath is not null;
             body.Children.Add(advanced);
+        }
+        if(savedNodes is {Count:>0})
+        {
+            var saved=ToolWindow.Button(L("Use saved advanced node…","使用已保存高级节点…"),()=>{
+                if(archivePath is not {} path) return;
+                var protocol=SavedManagedProxyNodesDialog.ChooseForLaunch(dialog,savedNodes);
+                if(protocol is null) return;
+                if(protocol.SavedNodeOrigin is not {} node) {protocol.Dispose();return;}
+                result=new(protocol.Profile,path,Protocol:protocol,SavedNode:node);
+                dialog.DialogResult=true;
+            });
+            saved.IsEnabled=false;
+            AutomationProperties.SetAutomationId(saved,"ManagedSavedAdvancedRoute");
+            choose.Click+=(_,_)=>saved.IsEnabled=archivePath is not null;
+            body.Children.Add(saved);
         }
         var buttons = new StackPanel
         {

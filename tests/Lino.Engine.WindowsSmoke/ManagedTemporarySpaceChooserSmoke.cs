@@ -101,6 +101,7 @@ internal static partial class ManagedTemporarySpaceWindowSmoke
         {
             await CheckPlaintextCredentialConsentAsync(owner,profiles[3]);
             await CheckAdvancedProtocolChooserAsync(owner);
+            await CheckSavedManagedNodeCatalogAsync(owner);
             var pair=SavedHttpProxyChains.Create("Fixture named pair",profiles[0],profiles[1],profiles,[]);
             var unavailable=pair with
             {

@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.IO;
 using System.Net;
 using System.Runtime.InteropServices;
@@ -7,6 +8,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using Lino.Core.Privacy;
+using Lino.Windows.Privacy;
 
 namespace Lino.Windows.Engine;
 
@@ -30,6 +32,7 @@ internal sealed class ManagedProtocolRoute : IDisposable
     private readonly string? method, caPem;
 
     internal SavedProxyProfile Profile {get;}
+    internal SavedManagedProxyNode? SavedNodeOrigin {get;private set;}
     internal string Label=>protocol switch
     {
         ManagedProtocol.Vless=>"VLESS",ManagedProtocol.VMess=>"VMess",ManagedProtocol.Shadowsocks=>"Shadowsocks",
@@ -82,6 +85,76 @@ internal sealed class ManagedProtocolRoute : IDisposable
         }
         catch(EncoderFallbackException) {Dispose();throw Invalid();}
         catch {Dispose();throw;}
+    }
+
+    internal SavedManagedProxyNode ProtectForReuse(string label,Guid id)
+    {
+        RequireFor(Profile);
+        var metadata=new SavedManagedProxyNode(id,ProxySubscriptionSources.NormalizeName(label),protocol.ToString(),
+            Profile.Endpoint,protocol==ManagedProtocol.Shadowsocks?null:serverName,method,"");
+        string binding=SavedManagedProxyNodes.BindingDigest(metadata);
+        // Sized ahead of any secret write. The optional public CA is stored
+        // within the encrypted payload too; no plaintext secret/config file.
+        var buffer=new ArrayBufferWriter<byte>(256*1024);
+        byte[]? plain=null;
+        try
+        {
+            using(var writer=new Utf8JsonWriter(buffer))
+            {
+                writer.WriteStartObject();
+                UseSecret(secret??throw Invalid(),chars=>writer.WriteString("credential",chars.AsSpan()));
+                if(caPem is not null) writer.WriteString("ca",caPem);
+                writer.WriteEndObject();
+                writer.Flush();
+            }
+            plain=buffer.WrittenSpan.ToArray();
+            var protectedPayload=VaultDpapi.ProtectManagedProxyPayload(plain,id,binding);
+            var saved=metadata with {ProtectedPayload=protectedPayload};
+            SavedManagedProxyNodes.Validate([saved]);
+            return saved;
+        }
+        finally
+        {
+            if(plain is not null) CryptographicOperations.ZeroMemory(plain);
+            buffer.Clear();
+        }
+    }
+
+    internal static ManagedProtocolRoute OpenSaved(SavedManagedProxyNode node)
+    {
+        SavedManagedProxyNodes.Validate([node]);
+        if(!Enum.TryParse<ManagedProtocol>(node.Protocol,out var kind) || !Enum.IsDefined(kind)) throw Invalid();
+        byte[] plain=VaultDpapi.OpenManagedProxyPayload(node.ProtectedPayload,node.Id,SavedManagedProxyNodes.BindingDigest(node));
+        var chars=new char[256];
+        using var credential=new SecureString();
+        try
+        {
+            var reader=new Utf8JsonReader(plain);
+            if(!reader.Read() || reader.TokenType!=JsonTokenType.StartObject ||
+                !reader.Read() || reader.TokenType!=JsonTokenType.PropertyName || !reader.ValueTextEquals("credential"u8) ||
+                !reader.Read() || reader.TokenType!=JsonTokenType.String) throw Invalid();
+            int length=reader.CopyString(chars.AsSpan());
+            if(length<1) throw Invalid();
+            for(int i=0;i<length;i++) credential.AppendChar(chars[i]);
+            if(!reader.Read()) throw Invalid();
+            string? ca=null;
+            if(reader.TokenType==JsonTokenType.PropertyName && reader.ValueTextEquals("ca"u8))
+            {
+                if(!reader.Read() || reader.TokenType!=JsonTokenType.String) throw Invalid();
+                ca=reader.GetString();
+                if(!reader.Read()) throw Invalid();
+            }
+            if(reader.TokenType!=JsonTokenType.EndObject || reader.Read()) throw Invalid();
+            var route=new ManagedProtocolRoute(kind,node.Endpoint["https://".Length..],node.TlsServerName,node.Cipher,credential,ca);
+            if(route.Profile.Endpoint!=node.Endpoint ||
+                (kind==ManagedProtocol.Shadowsocks?null:route.serverName)!=node.TlsServerName || route.method!=node.Cipher)
+            {route.Dispose();throw Invalid();}
+            route.SavedNodeOrigin=node;
+            return route;
+        }
+        catch(Exception error) when(error is JsonException or ArgumentException)
+        {throw Invalid();}
+        finally {Array.Clear(chars);CryptographicOperations.ZeroMemory(plain);}
     }
 
     internal void RequireFor(SavedProxyProfile selected,int ingressPort=0)

@@ -181,6 +181,24 @@ internal static class Program
                 var rows=await view.CoreWebView2.Profile.GetBrowserExtensionsAsync().WaitAsync(token);
                 phase="fresh raw count";
                 Console.WriteLine($"Fresh raw native inventory count={rows.Count}; no fixture extension installed.");
+                // This is an owned disposable profile, never an actual user
+                // profile. Print only the runtime's components' public IDs,
+                // names and enabled status, plus numeric storage location if
+                // present, not any profile paths/preferences or browsing data.
+                string exactProfile=Path.GetFullPath(view.CoreWebView2.Profile.ProfilePath);
+                string relative=Path.GetRelativePath(udf,exactProfile);
+                Require(!Path.IsPathRooted(relative)&&relative!=".."&&
+                    !relative.StartsWith(".."+Path.DirectorySeparatorChar,StringComparison.Ordinal),
+                    "Inventory diagnostic profile escaped its disposable UDF.");
+                for(int i=0;i<rows.Count;i++)
+                {
+                    var item=rows[i];
+                    Console.WriteLine("Fresh runtime extension: "+JsonSerializer.Serialize(new
+                    {
+                        id=item.Id,name=item.Name,enabled=item.IsEnabled,
+                        storedLocation=ComponentLocation(exactProfile,item.Id)
+                    }));
+                }
             }
             catch(Exception error)
             {
@@ -317,6 +335,31 @@ internal static class Program
             BinaryPrimitives.WriteUInt32BigEndian(reply.AsSpan(28,4),0x7f000001^Cookie);
             await udp.SendAsync(reply.AsMemory(),packet.RemoteEndPoint,token).ConfigureAwait(false);
         }
+    }
+
+    static int? ComponentLocation(string syntheticProfile,string id)
+    {
+        // Diagnostic only. Chromium internal preference schema is not a
+        // supported product authorization API. Read only exact files under
+        // the disposable profile and return the one numeric location field.
+        foreach(string name in new[]{"Secure Preferences","Preferences"})
+        {
+            string path=Path.Combine(syntheticProfile,name);
+            if(!File.Exists(path)||(File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0||
+                new FileInfo(path).Length>4*1024*1024)continue;
+            try
+            {
+                using var document=JsonDocument.Parse(File.ReadAllBytes(path));
+                if(document.RootElement.TryGetProperty("extensions",out var extensions)&&
+                    extensions.ValueKind==JsonValueKind.Object&&extensions.TryGetProperty("settings",out var settings)&&
+                    settings.ValueKind==JsonValueKind.Object&&settings.TryGetProperty(id,out var item)&&
+                    item.ValueKind==JsonValueKind.Object&&item.TryGetProperty("location",out var value)&&
+                    value.ValueKind==JsonValueKind.Number&&value.TryGetInt32(out int location))return location;
+            }
+            catch(IOException){}
+            catch(JsonException){}
+        }
+        return null;
     }
 
     static bool HasOverrides()

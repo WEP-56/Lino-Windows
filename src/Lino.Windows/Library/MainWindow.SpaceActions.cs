@@ -28,9 +28,17 @@ public partial class MainWindow
         bool IsLive(SavedProxyProfile profile)=>settings.SavedProxies.Count(p=>p.Id==profile.Id)==1 &&
             settings.SavedProxies.Contains(profile);
         var secondHop=selection.SecondHop;
+        bool ProtectedNodeIsLive()
+        {
+            if(protocol?.SavedNodeOrigin!=selection.SavedNode) return false;
+            if(selection.SavedNode is not {} selected) return true;
+            var nodes=store.LoadManagedProxyNodes().Nodes;
+            return nodes.Count(node=>node.Id==selected.Id)==1 && nodes.Contains(selected);
+        }
         bool SelectionIsLive()=>protocol is not null
-            ? selection.Profile==protocol.Profile && secondHop is null && selection.Preset is null && credentials is null
-            : IsLive(selection.Profile) && (secondHop is null || IsLive(secondHop)) &&
+            ? selection.Profile==protocol.Profile && secondHop is null && selection.Preset is null && credentials is null &&
+                ProtectedNodeIsLive()
+            : selection.SavedNode is null && IsLive(selection.Profile) && (secondHop is null || IsLive(secondHop)) &&
             (selection.Preset is null || (credentials is null &&
                 ManagedTemporarySpaceDialog.SelectPreset(selection.Preset,selection.ArchivePath,settings.SavedProxies,
                     settings.SavedHttpChains ?? []) is { } resolved && resolved.Profile==selection.Profile && resolved.SecondHop==secondHop));
@@ -123,7 +131,7 @@ public partial class MainWindow
         Closed+=OnOwnerClosed;
         try
         {
-            var selection=ManagedTemporarySpaceDialog.Choose(this,settings.SavedProxies,settings.SavedHttpChains ?? []);
+            var selection=ManagedTemporarySpaceDialog.Choose(this,settings.SavedProxies,settings.SavedHttpChains ?? [],store.LoadManagedProxyNodes().Nodes);
             using var credentials=selection?.Credentials; // Also clean up if the owner closed in the dialog.
             using var protocol=selection?.Protocol;
             if (selection is null || ownerClosed.IsCancellationRequested) return;

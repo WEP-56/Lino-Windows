@@ -49,7 +49,7 @@ internal static class VaultCsv
             var row=rows.Current;
             if(row.Length==1 && row[0].Length==0)continue;
             if(result.Count>=MaxRows || row.Length!=headers.Length || !TryOrigin(row[url],out var origin) ||
-               row[username].Any(char.IsControl) || row[password].Length==0 || row[password].Contains('\0'))
+               !ValidUsername(row[username]) || !ValidPassword(row[password]))
                 throw Invalid();
             result.Add(new(origin!,row[username],row[password]));
         }
@@ -57,7 +57,9 @@ internal static class VaultCsv
         return result;
     }
 
-    static bool TryOrigin(string value,out string? origin)
+    internal static bool ValidUsername(string username) =>username.Length<=MaxFieldChars && !username.Any(char.IsControl);
+    internal static bool ValidPassword(string password) =>password.Length is >0 and <=MaxFieldChars && !password.Contains('\0');
+    internal static bool TryOrigin(string value,out string? origin)
     {
         origin=null;
         if(value.Length is <=0 or >2048 || value.Any(char.IsControl) ||

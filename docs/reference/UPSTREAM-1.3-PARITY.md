@@ -1,5 +1,7 @@
 # Upstream parity target: Lino 1.3.0
 
+For the newer Windows development evidence, see [Windows parity status](WINDOWS-PARITY-STATUS.md). The comparison below documents the earlier baseline and should not be read as the current capability inventory.
+
 The active target is [macOS v1.3.0](https://github.com/the-lino/LinoBrowser/releases/tag/v1.3.0), commit `3a698f4b1d841c7267b9ba433fd7e7431e8a5f2f` (also the macOS default-branch head when checked). It is nine commits ahead of `6350d403`. The [1.3.0 release notes](https://github.com/the-lino/LinoBrowser/blob/3a698f4b1d841c7267b9ba433fd7e7431e8a5f2f/docs/release-notes/v1.3.0.zh-Hans.html) describe the delta. Existing reference captures remain historical; they are not claimed as 1.3.0 screenshots.
 
 | Priority | Capability | Windows implementation and acceptance needed |

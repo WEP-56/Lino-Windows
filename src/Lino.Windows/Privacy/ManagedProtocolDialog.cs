@@ -15,10 +15,10 @@ internal static class ManagedProtocolDialog
     internal static IReadOnlyList<ManagedProtocol> Enabled {get;}=Array.AsReadOnly(new[]
         {ManagedProtocol.Vless,ManagedProtocol.VMess,ManagedProtocol.Shadowsocks,ManagedProtocol.Trojan,ManagedProtocol.Hysteria2});
 
-    internal static ManagedProtocolRoute? Choose(Window owner)
+    internal static ManagedProtocolRoute? Choose(Window owner,bool saving=false)
     {
         if(Enabled.Count==0) return null;
-        string title=L("Advanced proxy (this window only)","高级代理（仅限本窗口）");
+        string title=saving?L("Advanced protected node","高级受保护节点"):L("Advanced proxy (this window only)","高级代理（仅限本窗口）");
         var dialog=new Window
         {
             Owner=owner,Title=title,ShowInTaskbar=false,WindowStartupLocation=WindowStartupLocation.CenterOwner,
@@ -28,8 +28,11 @@ internal static class ManagedProtocolDialog
         var body=new StackPanel();
         dialog.Content=ToolWindow.DialogContent(body);
         body.Children.Add(ToolWindow.Label(title,24,true));
-        var description=ToolWindow.Label(L("This temporary route is never saved. No raw configuration, insecure TLS, transport plugins or persistent proxy settings.",
-            "仅在临时窗口使用此配置，不保存。此处不支持原始配置、不安全 TLS、传输插件或持久代理设置。"),12,muted:true);
+        var description=ToolWindow.Label(saving
+            ? L("Credentials and optional CA are protected for this Windows account. The node is not activated or bound to an ordinary Space by saving it.",
+                "凭据和可选 CA 由当前 Windows 账户保护。保存节点不会激活线路，也不会绑定普通空间。")
+            : L("This temporary route is never saved. No raw configuration, insecure TLS, transport plugins or persistent proxy settings.",
+                "仅在临时窗口使用此配置，不保存。此处不支持原始配置、不安全 TLS、传输插件或持久代理设置。"),12,muted:true);
         description.TextWrapping=TextWrapping.Wrap;
         body.Children.Add(description);
 
@@ -118,7 +121,7 @@ internal static class ManagedProtocolDialog
         cancel.IsDefault=true;
         buttons.Children.Add(cancel);
         ManagedProtocolRoute? result=null;
-        var accept=ToolWindow.Button(L("Use route","使用该线路"),()=>
+        var accept=ToolWindow.Button(saving?L("Keep protected draft","保留受保护草稿"):L("Use route","使用该线路"),()=>
         {
             if(kinds.SelectedIndex<0) return;
             var selected=Enabled[kinds.SelectedIndex];

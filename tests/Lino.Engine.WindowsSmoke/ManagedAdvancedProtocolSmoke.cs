@@ -184,7 +184,33 @@ internal static class ManagedAdvancedProtocolSmoke
                 await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
                 try
                 {
-                    using var positive=NewRoute(secret,ss?null:root.ExportCertificatePem(),ss?null:"127.0.0.1");
+                    using var draft=NewRoute(secret,ss?null:root.ExportCertificatePem(),ss?null:"127.0.0.1");
+                    var savedNode=draft.ProtectForReuse("Owned protected "+kind,Guid.NewGuid());
+                    var catalog=parent.Store.SaveManagedProxyNodes(parent.Store.LoadManagedProxyNodes(),[savedNode]);
+                    var current=parent.Store.LoadManagedProxyNodes().Nodes.Single();
+                    if(current!=savedNode) throw new InvalidOperationException("Protected node catalog did not roundtrip.");
+                    try
+                    {
+                        using var copied=ManagedProtocolRoute.OpenSaved(current with {Endpoint="https://127.0.0.1:1"});
+                        throw new InvalidOperationException("A copied proxy ciphertext opened for a changed authority.");
+                    }
+                    catch(CryptographicException) {}
+                    // Validate that a now-deleted protected selection cannot
+                    // start the actual MainWindow/child, even with a decrypted
+                    // in-memory route object from before the deletion.
+                    using(var stale=ManagedProtocolRoute.OpenSaved(current))
+                    {
+                        var removed=parent.Store.SaveManagedProxyNodes(catalog,[]);
+                        var unexpected=await owner.OpenManagedTemporarySpaceAsync(new(stale.Profile,archive,Protocol:stale,SavedNode:current),token);
+                        if(unexpected is not null)
+                        {
+                            unexpected.Close();
+                            await unexpected.ManagedTemporaryRetirement.WaitAsync(token);
+                            throw new InvalidOperationException("A deleted protected node opened a window.");
+                        }
+                        catalog=parent.Store.SaveManagedProxyNodes(removed,[savedNode]);
+                    }
+                    using var positive=ManagedProtocolRoute.OpenSaved(catalog.Nodes.Single());
                     using var positiveStop=CancellationTokenSource.CreateLinkedTokenSource(token);
                     var serve=ServeMarkerAsync(listener,host,path,title,positiveStop.Token);
                     try
@@ -197,7 +223,7 @@ internal static class ManagedAdvancedProtocolSmoke
                         positiveStop.Cancel();
                         try {await serve;} catch(OperationCanceledException) when(positiveStop.IsCancellationRequested) {}
                     }
-                    Console.WriteLine($"PASS actual {kind} managed MainWindow carried its owned origin marker.");
+                    Console.WriteLine($"PASS actual {kind} managed MainWindow carried its owned origin marker using the protected saved node; changed/deleted node refused.");
 
                     using var watch=CancellationTokenSource.CreateLinkedTokenSource(token);
                     var unexpected=listener.AcceptTcpClientAsync(watch.Token).AsTask();
@@ -227,7 +253,7 @@ internal static class ManagedAdvancedProtocolSmoke
                         catch(OperationCanceledException) when(watch.IsCancellationRequested) {}
                     }
                     Console.WriteLine($"PASS actual {kind} bad credentials{(ss?"":", wrong host and untrusted certificate")} failed without reaching the owned origin.");
-                    if(settings.SavedProxies.Count!=0 || parent.Session.Spaces.Any(space=>parent.Store.GetHistory(space.Id).Count!=0))
+                    if(settings.SavedProxies.Count!=0 || !parent.Store.LoadManagedProxyNodes().Nodes.SequenceEqual([savedNode]) || parent.Session.Spaces.Any(space=>parent.Store.GetHistory(space.Id).Count!=0))
                         throw new InvalidOperationException("Session-only route leaked into normal catalog or history.");
                 }
                 finally
@@ -274,7 +300,7 @@ internal static class ManagedAdvancedProtocolSmoke
             bool closed=false;
             try
             {
-                window=await owner.OpenManagedTemporarySpaceAsync(new(route.Profile,archive,Protocol:route),limit.Token)
+                window=await owner.OpenManagedTemporarySpaceAsync(new(route.Profile,archive,Protocol:route,SavedNode:route.SavedNodeOrigin),limit.Token)
                     ?? throw new InvalidOperationException("The actual protocol route returned no managed window.");
                 window.Closed+=(_,_)=>closed=true;
                 if(!window.IsPrivateWindow || window.IsLocalAgentListening || window.ManagedTemporaryPortForFixture is not int port)

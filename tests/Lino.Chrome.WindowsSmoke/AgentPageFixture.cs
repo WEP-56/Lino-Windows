@@ -122,7 +122,7 @@ static partial class Program
                 var init=await Exchange("initialize",new JsonObject { ["protocolVersion"]="2025-06-18" });
                 Check(init["result"]?["protocolVersion"] is not null,"real shipping MCP initialized over stdio");
                 var advertised=(await Exchange("tools/list",new JsonObject()))["result"]?["tools"] as JsonArray;
-                Check(advertised is not null && new[]{"lino_request_page_read","lino_request_page_click","lino_request_page_fill","lino_page_result"}.All(
+                Check(advertised is not null && new[]{"lino_request_page_read","lino_request_page_click","lino_request_page_fill","lino_request_page_scroll","lino_page_result"}.All(
                     name=>advertised.Any(tool=>(string?)tool?["name"]==name)),"shipping MCP advertises page tools");
                 await ExpectTool("lino_request_page_read",Args(),true,"[SESSION_REQUIRED]");
                 await ExpectTool("lino_connect",new JsonObject(),false,"Nothing was granted yet.");
@@ -160,18 +160,45 @@ static partial class Program
                     state.TabId==tab&&state.Url==server.Origin+"/agent-navigation-destination",
                     "the approved same-origin link opens the exact owned destination in the same tab");
                 Check(server.DocumentRequests>before,"approved MCP link caused the owned document request");
+                // A separate bounded viewport operation: synthetic page extends
+                // below the visible viewport and records exact native scrollY.
+                surface.Navigate(server.Origin+"/agent-scroll");
+                await Until(()=>state is { IsLoading:false,Error:null,Title:"Agent scroll ready" }&&state.TabId==tab,
+                    "owned scroll fixture loaded in the same normal tab");
+                var top=ReadObservation(await McpProposal("lino_request_page_read",Args(),true,false,"AGENT-SCROLL-TOP"));
+                Check(!top.ToJsonString().Contains("AGENT-SCROLL-BELOW"),"below-viewport text not exported before scrolling");
+                var priorTarget=Target(top,"Top action");
+                await McpProposal("lino_request_page_scroll",ScrollArgs("down"),false,true,"[PAGE_DECLINED]");
+                Check(state.Title=="Agent scroll ready","declined scroll leaves actual viewport unchanged");
+                cooldown.SetValue(null,null);
+                await ExpectTool("lino_request_page_click",Args(priorTarget),true,"[PAGE_UNAVAILABLE]");
+                top=ReadObservation(await McpProposal("lino_request_page_read",Args(),true,false,"AGENT-SCROLL-TOP"));
+                priorTarget=Target(top,"Top action");
+                await McpProposal("lino_request_page_scroll",ScrollArgs("down"),true,false,"Observed delta: 400 CSS pixels");
+                await Until(()=>state.Title=="Agent scroll 400","actual native page scrollY reached 400 CSS pixels");
+                cooldown.SetValue(null,null);
+                await ExpectTool("lino_request_page_click",Args(priorTarget),true,"[PAGE_UNAVAILABLE]");
+                var lower=ReadObservation(await McpProposal("lino_request_page_read",Args(),true,false,"AGENT-SCROLL-BELOW"));
+                Check(!lower.ToJsonString().Contains("AGENT-SCROLL-TOP"),"new read observes only the changed viewport");
+                await McpProposal("lino_request_page_scroll",ScrollArgs("up"),true,false,"Observed delta: -400 CSS pixels");
+                await Until(()=>state.Title=="Agent scroll 0","actual native page scrollY returned to zero");
+                await McpProposal("lino_request_page_read",Args(),true,false,"AGENT-SCROLL-TOP");
                 await ExpectTool("lino_disconnect",new JsonObject(),false,"Local connection revoked.");
                 await ExpectTool("lino_request_page_read",Args(),true,"[SESSION_REQUIRED]");
                 client.StandardInput.Close();
                 await client.WaitForExitAsync(token);
                 Check(client.ExitCode==0,"shipping MCP shutdown completes");
-                Console.WriteLine("PASS shipping lino-agent stdio: real native connection, page read/click/fill, one-time result receipts, scoped same-origin navigation and revoke.");
+                Console.WriteLine("PASS shipping lino-agent stdio: real native connection, page read/click/fill, one-time result receipts, scoped same-origin navigation, exact viewport scroll, fresh refs and revoke.");
             }
             finally
             {
                 if(!client.HasExited)client.Kill();
             }
 
+            JsonObject ScrollArgs(string direction)
+            {
+                var args=Args(); args["direction"]=direction;return args;
+            }
             JsonObject Args(Guid? target=null,string? value=null)
             {
                 var args=new JsonObject { ["space"]=space,["tab"]=tab };

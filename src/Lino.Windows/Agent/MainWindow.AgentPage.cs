@@ -64,7 +64,7 @@ public partial class MainWindow
             return (reply,null);
         }
         if (!AgentContract.ReadPageRequest(request,out var proposal) || proposal is null)
-            return (AgentContract.Error("INVALID_PARAMS","Provide only the exact Space, tab and applicable control ID/value."),null);
+            return (AgentContract.Error("INVALID_PARAMS","Provide only the exact Space, tab and applicable control ID/value or scroll direction."),null);
         if (proposal.Space!=grantedSpace || agentHost is not { } host || agentFocusPending ||
             agentPageFinishedAt is { } last && agentPageNow()-last<2000)
             return (unavailable,null);
@@ -89,8 +89,8 @@ public partial class MainWindow
         TabSurface.AgentPageSnapshot? snapshot=null;
         TabSurface.AgentPageControl? control=null;
         long? targetUntil=null;
-        bool read=proposal.Method=="page.request_read";
-        if(!read)
+        bool read=proposal.Method=="page.request_read",scroll=proposal.Method=="page.request_scroll";
+        if(!read&&!scroll)
         {
             if(agentPageSelection is not { } selection || selection.Claim!=claim ||
                 agentPageNow()>=selection.Until || !selection.Current() ||
@@ -102,10 +102,10 @@ public partial class MainWindow
             control=target;
         }
 
-        var work=new AgentPageWork(claim,Guid.NewGuid(),read ? Current : Scope);
+        var work=new AgentPageWork(claim,Guid.NewGuid(),read || scroll ? Current : Scope);
         agentPageWork=work;
         _=ExpireReceiptAsync(work);
-        // An attempted click/fill spends the snapshot even if denied; re-read to get
+        // An attempted click/fill/scroll spends the snapshot even if denied; re-read to get
         // current refs. No retries or deferred operation on a different document.
         agentPageSelection=null;
         agentFocusPending=true;
@@ -126,6 +126,9 @@ public partial class MainWindow
                 var prompt=read
                     ? L($"A local tool wants to read visible text and eligible controls from this page:\n\n{title}\n{site}\n\nVisible page text may contain private information. A bounded excerpt will be sent to the approved local tool. Allow this read?",
                         $"本地工具请求读取以下网页的可见文本和可操作控件：\n\n{title}\n{site}\n\n可见文本也可能包含隐私信息。有限文字将发送给已授权的本地工具。允许本次读取吗？")
+                    : scroll
+                        ? L($"Scroll {proposal.Direction} by {AgentContract.PageScrollPixels} CSS pixels in this top-level page?\n\n{title}\n{site}\n\nThe site may react to scrolling.",
+                            $"在当前网页中{(proposal.Direction=="up"?"向上":"向下")}滚动 {AgentContract.PageScrollPixels} CSS 像素？\n\n{title}\n{site}\n\n网站可能响应滚动操作。")
                     : proposal.Value is null
                         ? L($"Click the visible {control!.Kind} on this page?\n\nControl: {control.Label}\n{title}\n{site}\n\nThe website may perform its own action or navigate.",$"点击当前页面中可见的控件？\n\n控件：{control.Label}\n{title}\n{site}\n\n网站可能执行自身操作或导航。")
                         : L($"Fill this visible text field on the page?\n\nField: {control!.Label}\n{title}\n{site}\n\nProposed text (quoted): [{proposal.Value}]\n\nThis does not submit the form, but the website may react to typing.",
@@ -152,11 +155,19 @@ public partial class MainWindow
                 else
                 {
                     long now=agentPageNow();
-                    long budget=Math.Min(3000,Math.Min(work.Started+120_000-now,targetUntil!.Value-now));
+                    long budget=Math.Min(3000,Math.Min(work.Started+120_000-now,targetUntil is { } until ? until-now : long.MaxValue));
                     if(budget<=0){work.Reply=unavailable;return;}
                     // WaitAsync cannot cancel queued native CDP calls. Carry a
                     // deadline into isolated JS so a late call cannot click or fill.
                     long deadline=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()+budget;
+                    if(scroll)
+                    {
+                        int? moved=await w.Surface.ScrollAgentPageAsync(document,proposal.Direction!,deadline,Approved);
+                        work.Reply=moved is int delta && Approved() ? new JsonObject { ["ok"]=true,["status"]="completed",
+                            ["text"]=$"The approved viewport scroll was dispatched. Observed delta: {delta} CSS pixels. Inspect again for fresh controls." }
+                            : AgentContract.Error("PAGE_STALE","The page changed, or scroll could not be confirmed. Do not retry automatically.");
+                        return;
+                    }
                     bool applied=await w.Surface.ActOnAgentPageAsync(snapshot!,control!,proposal.Value,deadline,Approved);
                     work.Reply=applied ? new JsonObject { ["ok"]=true,["status"]="completed",
                         ["text"]="The approved page command was dispatched. Website effects were not verified; inspect again for fresh controls." }
