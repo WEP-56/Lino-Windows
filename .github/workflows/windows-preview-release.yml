@@ -145,9 +145,9 @@ jobs:
 
           $setup = Join-Path $release 'Lino-Windows-x64-Setup.exe'
           $portable = Join-Path $release 'Lino-Windows-x64-Portable.zip'
-          Copy-Item -LiteralPath (OneFile $packages '*-Setup.exe').FullName -Destination $setup
+          ./scripts/build-setup-wrapper.ps1 -VelopackSetup (OneFile $packages '*-Setup.exe').FullName -Destination $setup -Version $env:RELEASE_VERSION
           Copy-Item -LiteralPath (OneFile $packages '*-Portable.zip').FullName -Destination $portable
-          AssertPE $setup
+          if ((AssertPE $setup -ReportMachine) -ne 0x8664) { throw 'Expected x64 native Setup chooser.' }
 
           $portablePayload = Join-Path $root 'portable'
           Expand-Archive -LiteralPath $portable -DestinationPath $portablePayload
@@ -208,7 +208,7 @@ jobs:
           This is an **unofficial, unsigned Windows preview** for testing, not a release of the upstream macOS project. Windows SmartScreen may show a warning.
 
           - Requires **Windows 11 x64** and the **Microsoft Edge WebView2 Evergreen Runtime**. .NET is included.
-          - Run **Setup.exe** to install, or extract **Portable.zip** and run **LinoBrowser.exe**. Portable does not require installation but still uses the normal per-user Lino browser data folder.
+          - Run **Setup.exe**, choose or edit an installation folder, then select Install. Existing installations keep their registered location; uninstall and reinstall to move the application. Portable is unchanged: extract **Portable.zip** and run **LinoBrowser.exe**; it still uses the normal per-user browser data folder.
           - This release does **not** check for or apply automatic updates.
           ### New in 0.1.14
           - Restores the softer standard Windows Mica with the established custom caption. Material is reapplied after actual layout and sidebar/window changes; the duplicate native caption and strong Mica Alt tint are removed. Snap and solid fullscreen fallback remain available.

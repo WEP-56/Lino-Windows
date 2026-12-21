@@ -32,6 +32,8 @@ dotnet run --project src/Lino.Windows/Lino.Windows.csproj
 
 发布维护者在 GitHub Actions 手动运行 **Windows preview release**。默认仅在托管 Windows runner 构建，并验证解压与安装；仅显式选择发布才会把该次验证通过的产物上传为预发布，无需在用户电脑构建或运行。
 
+后续 Windows Setup 构建将提供安装目录选择：首次安装可浏览或填写完整路径并明确确认；已安装版本保留原路径升级。如需迁移请先卸载再安装到新路径。Portable 不变，详见 [Windows 安装说明](docs/WINDOWS-INSTALL.md)。
+
 ## Windows CI
 
 在 Actions 中查看 **Windows proxy and Agent validation**。每次推送 `main`
