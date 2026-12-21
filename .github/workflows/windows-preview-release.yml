@@ -211,7 +211,10 @@ jobs:
           - Run **Setup.exe** to install, or extract **Portable.zip** and run **LinoBrowser.exe**. Portable does not require installation but still uses the normal per-user Lino browser data folder.
           - This release does **not** check for or apply automatic updates.
           ### New in 0.1.14
-          - Main browser chrome uses native Mica Alt with whole-frame WPF glass; the webpage surface, existing workspace shadow, caption buttons, Snap, and fullscreen solid fallback remain unchanged.
+          - Restores the softer standard Windows Mica with the established custom caption. Material is reapplied after actual layout and sidebar/window changes; the duplicate native caption and strong Mica Alt tint are removed. Snap and solid fullscreen fallback remain available.
+          - Real 8-DIP rounded workspace and native WebView2 corner region, matching the original independent workspace shadow. Find-bar junction, resize, tab switching, high contrast and both kinds of fullscreen follow the correct geometry.
+          - Tab close buttons stay visible and clickable during row hover and keyboard focus, including real browser-title refreshes; they hide and cease hit-testing when focus and pointer leave.
+          - Optional **Native Acrylic menus (experimental)** under Settings > General > Appearance uses the DWM transient material behind supported app-owned stock menus and submenus. Off by default; unsupported/policy/geometry changes fall back to opaque Fluent menus. Hosted interaction and compositor feasibility are tested, but real translucent pixels remain a physical Windows 11 acceptance item. OS/WebView2 menus and other popup types are unchanged.
 
           ### Included from 0.1.13
           - Five basic advanced proxy protocols: VLESS, VMess, Shadowsocks AEAD, Trojan and Hysteria2; protected saved nodes; manual local/HTTPS subscription import and refresh, session HTTPS/SOCKS5 authentication, persistent protected Space routing and named HTTP-to-VLESS TCP chains.

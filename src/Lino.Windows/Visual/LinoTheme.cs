@@ -18,6 +18,7 @@ internal static class LinoTheme
             ? LinoPalette.Luminance(Rgb(SystemColors.WindowColor)) < .45
             : appearance switch { "Light" => false, "Dark" => true, _ => SystemPrefersDark() };
 #pragma warning disable WPF0001 // The WPF theme API remains experimental in .NET 10.
+        ExperimentalMenuAcrylic.ThemeChanged(IsDark,highContrast);
         var mode = highContrast ? ThemeMode.System : IsDark ? ThemeMode.Dark : ThemeMode.Light;
         if (app.ThemeMode != mode) app.ThemeMode = mode;
 #pragma warning restore WPF0001

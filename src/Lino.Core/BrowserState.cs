@@ -73,6 +73,7 @@ public sealed class BrowserSettings
     public bool AutoPictureInPicture { get; set; } = true;
     public bool RestoreSession { get; set; } = true;
     public string Theme { get; set; } = "System";
+    public bool ExperimentalMenuAcrylic { get; set; }
     public bool ShowSidebar { get; set; } = true;
     public bool ShowToolbar { get; set; } = true;
     public bool ShowFullAddress { get; set; } = true;
