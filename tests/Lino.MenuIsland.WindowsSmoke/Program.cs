@@ -38,33 +38,48 @@ internal static class Program
         if(string.IsNullOrWhiteSpace(temp)||!Directory.Exists(temp))return 78;
         var directory=Path.Combine(temp,"lino-island-menu-owned-patches");Directory.CreateDirectory(directory);
         AppDomain.CurrentDomain.UnhandledException+=(_,e)=>{Console.Error.WriteLine("Managed unhandled: "+e.ExceptionObject);Console.Error.Flush();};
-        var app=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};
-        app.Startup+=async(_,_)=>{
-            int rc=1;
-            try{await Run(directory);rc=0;}
-            catch(Inconclusive e){Console.WriteLine("INCONCLUSIVE: "+e.Message);rc=78;}
-            catch(Exception e){Console.Error.WriteLine(e);}
-            finally{app.Shutdown(rc);}
-        };
-        return app.Run();
+        try
+        {
+            LogPolicy();
+            if(SystemParameters.HighContrast||Microsoft.Win32.Registry.GetValue(
+                @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize","EnableTransparency",null) is int value&&value==0)
+                throw new Inconclusive("OS preference disallows transparency; no OS settings changed.");
+            if(!DesktopAcrylicController.IsSupported())throw new Inconclusive("DesktopAcrylicController not supported.");
+            Mark("initialize CsWinRT wrappers before WPF");
+            WinRT.ComWrappersSupport.InitializeComWrappers();
+            // Match the official WinForms island host: initialize WinUI's
+            // dispatcher/application/metadata before constructing the host app.
+            Mark("create WinUI dispatcher queue");
+            var queue=Microsoft.UI.Dispatching.DispatcherQueueController.CreateOnCurrentThread();
+            Mark("WinUI dispatcher queue created");
+            Mark("construct WinUI Application");
+            var xamlApp=new IslandXamlApp();
+            Mark("WinUI Application constructed");
+            ComponentDispatcher.ThreadFilterMessage+=OnMessage;
+            try
+            {
+                var app=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};
+                app.Startup+=async(_,_)=>{
+                    int rc=1;
+                    try{await Run(directory);rc=0;}
+                    catch(Inconclusive e){Console.WriteLine("INCONCLUSIVE: "+e.Message);rc=78;}
+                    catch(Exception e){Console.Error.WriteLine(e);}
+                    finally{app.Shutdown(rc);}
+                };
+                return app.Run();
+            }
+            finally
+            {
+                ComponentDispatcher.ThreadFilterMessage-=OnMessage;
+                xamlApp.CloseManager();GC.KeepAlive(queue);
+            }
+        }
+        catch(Inconclusive e){Console.WriteLine("INCONCLUSIVE: "+e.Message);return 78;}
+        catch(Exception e){Console.Error.WriteLine(e);return 1;}
     }
 
     static async Task Run(string output)
     {
-        LogPolicy();
-        if(SystemParameters.HighContrast||Microsoft.Win32.Registry.GetValue(
-            @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize","EnableTransparency",null) is int value&&value==0)
-            throw new Inconclusive("OS preference disallows transparency; no OS settings changed.");
-        if(!DesktopAcrylicController.IsSupported())throw new Inconclusive("DesktopAcrylicController not supported.");
-        Mark("create WinUI dispatcher queue");
-        var queue=Microsoft.UI.Dispatching.DispatcherQueueController.CreateOnCurrentThread();
-        Mark("WinUI dispatcher queue created");
-        // Official XAML Island host pattern: WinUI runtime/metadata on the WPF
-        // STA and pretranslate native content messages in the actual WPF pump.
-        Mark("construct WinUI Application");
-        var xamlApp=new IslandXamlApp();
-        Mark("WinUI Application constructed");
-        ComponentDispatcher.ThreadFilterMessage+=OnMessage;
         var background=new Grid{Background=new SolidColorBrush(Red)};
         var owner=new Window{Content=background,Width=780,Height=540,WindowStartupLocation=WindowStartupLocation.CenterScreen,Title="Owned WPF island backing"};
         DesktopWindowXamlSource? island=null;
@@ -161,8 +176,6 @@ internal static class Program
         finally
         {
             menu?.Hide();island?.Dispose();owner.Close();
-            ComponentDispatcher.ThreadFilterMessage-=OnMessage;
-            xamlApp.CloseManager();GC.KeepAlive(queue);
         }
     }
     private static bool VisibleForeground(nint exact,X.FrameworkElement item)
@@ -248,14 +261,22 @@ internal static class Program
             Mark("WinUI Application constructor body entered");
             manager=WindowsXamlManager.InitializeForCurrentThread();
             Mark("WinUI WindowsXamlManager initialized");
-            EnsureResources();
         }
-        void EnsureResources()
+        protected override void OnLaunched(X.LaunchActivatedEventArgs args)
         {
-            if(!Resources.MergedDictionaries.Any(d=>d is XC.XamlControlsResources))
-                Resources.MergedDictionaries.Add(new XC.XamlControlsResources());
+            Mark("WinUI OnLaunched construct XamlControlsResources");
+            try
+            {
+                var resources=new XC.XamlControlsResources();
+                Mark("WinUI XamlControlsResources constructed");
+                Resources.MergedDictionaries.Add(resources);
+                Mark("WinUI XamlControlsResources added");
+            }
+            catch(Exception e)
+            {
+                Console.Error.WriteLine($"WinUI resource initialization 0x{e.HResult:X8}: {e}");Console.Error.Flush();throw;
+            }
         }
-        protected override void OnLaunched(X.LaunchActivatedEventArgs args){Mark("WinUI OnLaunched");EnsureResources();}
         IXamlType IXamlMetadataProvider.GetXamlType(Type type)=>metadata.GetXamlType(type);
         IXamlType IXamlMetadataProvider.GetXamlType(string name)=>metadata.GetXamlType(name);
         XmlnsDefinition[] IXamlMetadataProvider.GetXmlnsDefinitions()=>metadata.GetXmlnsDefinitions();
