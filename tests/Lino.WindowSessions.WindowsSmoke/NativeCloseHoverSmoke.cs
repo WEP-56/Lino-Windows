@@ -5,6 +5,8 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Threading;
 using Lino.Core;
 using Lino.Core.Privacy;
 using Lino.Engine.WindowsSmoke;
@@ -78,15 +80,37 @@ internal static class NativeCloseHoverSmoke
                     if(DateTime.UtcNow>focusDeadline)throw new NativeDragInput.Unsupported("exact fixture foreground unavailable");
                     await Task.Delay(50);
                 }
+                await Dispatcher.Yield(DispatcherPriority.ContextIdle);
+                window.UpdateLayout();
                 TabRow Current()=>FindRow(window,hoverTitle);
                 FrameworkElement Elsewhere()=>((Panel)window.FindName("TabList")).Children.OfType<Button>().First();
-                Point RowPoint()=>Current().Item.PointToScreen(new Point(42,Current().Item.ActualHeight/2));
+                Point RowPoint()
+                {
+                    var row=Current();
+                    if(PresentationSource.FromVisual(row.Item)==null||row.Item.ActualWidth<60||row.Item.ActualHeight<20)
+                        throw new InvalidOperationException("Current fixture row has no valid presented geometry.");
+                    var point=row.Item.PointToScreen(new Point(42,row.Item.ActualHeight/2));
+                    if(window.InputHitTest(window.PointFromScreen(point)) is not DependencyObject hit||!Inside(hit,row.Grid))
+                        throw new InvalidOperationException("Exact intended point does not hit current row: "+Describe(window,row,point));
+                    return point;
+                }
                 Point ClosePoint()=>Centre(Current().Close);
+                async Task Reveal(string label)
+                {
+                    var point=RowPoint();
+                    Console.WriteLine("Before native hover: "+Describe(window,Current(),point));
+                    NativeDragInput.Hover(hwnd,point);
+                    try {await Until(()=>Visible(Current())&&Current().Grid.IsMouseOver,label);}
+                    catch(TimeoutException)
+                    {
+                        Console.Error.WriteLine("After hover timeout: "+Describe(window,Current(),point));throw;
+                    }
+                }
 
                 NativeDragInput.Hover(hwnd,Centre(Elsewhere()));
-                await Until(()=>Hidden(Current()),"non-hovered close is both invisible and non-hit-testable");
-                NativeDragInput.Hover(hwnd,RowPoint());
-                await Until(()=>Visible(Current())&&Current().Grid.IsMouseOver,"native pointer hover reveals close");
+                await Until(()=>Hidden(Current())&&Elsewhere().IsMouseOver,"non-hovered close is both invisible and non-hit-testable");
+                await Dispatcher.Yield(DispatcherPriority.ContextIdle);
+                await Reveal("native pointer hover reveals close");
                 await Task.Delay(1300); // longer than previous fade and tooltip delay
                 Check(Visible(Current())&&Current().Grid.IsMouseOver,"close remains visible/hittable beyond completed hover animations");
 
@@ -125,8 +149,7 @@ internal static class NativeCloseHoverSmoke
                 await Until(()=>!Current().Grid.IsKeyboardFocusWithin&&Hidden(Current()),"keyboard focus leave restores both hidden and non-hittable state");
 
                 // Close remains a live affordance and not an invisible region.
-                NativeDragInput.Hover(hwnd,RowPoint());
-                await Until(()=>Visible(Current()),"hover again after keyboard traversal reveals close");
+                await Reveal("hover again after keyboard traversal reveals close");
                 NativeDragInput.Hover(hwnd,ClosePoint());
                 await Until(()=>Current().Close.IsMouseOver&&Visible(Current()),"exact close target under native pointer");
                 NativeDragInput.Click(hwnd,ClosePoint());
@@ -157,6 +180,28 @@ internal static class NativeCloseHoverSmoke
         var item=grid.Children.OfType<Button>().Single(b=>AutomationProperties.GetName(b)==title);
         var close=grid.Children.OfType<Button>().Single(b=>AutomationProperties.GetName(b)=="Close tab");
         return new(grid,item,close);
+    }
+    private static bool Inside(DependencyObject? element,DependencyObject root)
+    {
+        while(element!=null)
+        {
+            if(ReferenceEquals(element,root))return true;
+            element=element is Visual or System.Windows.Media.Media3D.Visual3D?VisualTreeHelper.GetParent(element):LogicalTreeHelper.GetParent(element);
+        }
+        return false;
+    }
+    private static string Describe(MainWindow win,TabRow row,Point intended)
+    {
+        var cursor=NativeDragInput.CursorPoint;
+        string Name(object? element)=>element is DependencyObject d
+            ? d.GetType().Name+"["+AutomationProperties.GetName(d)+"]":element?.GetType().Name??"null";
+        var hit=win.InputHitTest(win.PointFromScreen(intended));
+        var nativeHit=Mouse.DirectlyOver;
+        var origin=PresentationSource.FromVisual(row.Item)==null?new Point(-1,-1):row.Item.PointToScreen(new Point(0,0));
+        var opacitySource=DependencyPropertyHelper.GetValueSource(row.Close,UIElement.OpacityProperty);
+        var hitSource=DependencyPropertyHelper.GetValueSource(row.Close,UIElement.IsHitTestVisibleProperty);
+        return $"intended={intended}, cursor={cursor}, row origin={origin}, size={row.Item.ActualWidth}x{row.Item.ActualHeight}, hit={Name(hit)}, inRow={Inside(hit as DependencyObject,row.Grid)}, mouse={Name(nativeHit)}, inRow={Inside(nativeHit as DependencyObject,row.Grid)}, " +
+            $"hover grid/item/close={row.Grid.IsMouseOver}/{row.Item.IsMouseOver}/{row.Close.IsMouseOver}, keyboard={row.Grid.IsKeyboardFocusWithin}, visible={row.Close.IsVisible}, opacity={row.Close.Opacity} ({opacitySource.BaseValueSource},animated={opacitySource.IsAnimated}), hitTest={row.Close.IsHitTestVisible} ({hitSource.BaseValueSource}), enabled={row.Close.IsEnabled}";
     }
     private static Point Centre(FrameworkElement element)=>element.PointToScreen(new Point(element.ActualWidth/2,element.ActualHeight/2));
     private static bool Visible(TabRow row)=>row.Close.IsVisible&&row.Close.IsHitTestVisible&&row.Close.Opacity>.999&&

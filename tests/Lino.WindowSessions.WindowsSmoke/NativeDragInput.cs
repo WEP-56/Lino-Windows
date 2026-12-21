@@ -13,11 +13,24 @@ internal static class NativeDragInput
         Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT")=="github-hosted";
 
     internal static bool Foreground(nint hwnd)=>Owned(hwnd)&&GetForegroundWindow()==hwnd;
+    internal static Point CursorPoint => GetCursorPos(out var p) ? new Point(p.X,p.Y) : new Point(double.NaN,double.NaN);
 
     internal static void Hover(nint hwnd,Point point)
     {
-        if(!Hosted||!Foreground(hwnd))throw new Unsupported("fixture foreground unavailable for hover");
-        Move(hwnd,ScreenPoint.From(point));
+        var exact=ScreenPoint.From(point);
+        if(!Hosted||!Foreground(hwnd)||!OwnPoint(hwnd,exact))
+            throw new Unsupported("fixture foreground or exact hover target unavailable");
+        // Send native movement rather than relying on SetCursorPos to
+        // synthesize a WPF hover event when no mouse button is pressed.
+        int left=GetSystemMetrics(76),top=GetSystemMetrics(77),width=GetSystemMetrics(78),height=GetSystemMetrics(79);
+        if(width<2||height<2||exact.X<left||exact.X>=left+width||exact.Y<top||exact.Y>=top+height)
+            throw new Unsupported("hover target not inside virtual desktop");
+        int x=(int)Math.Round((exact.X-left)*65535.0/(width-1));
+        int y=(int)Math.Round((exact.Y-top)*65535.0/(height-1));
+        Send(new Input{Kind=0,Data=new(){Mouse=new(){X=x,Y=y,Flags=0x0001|0x4000|0x8000}}});
+        if(!GetCursorPos(out var actual)||Math.Abs(actual.X-exact.X)>1||Math.Abs(actual.Y-exact.Y)>1||
+            !Foreground(hwnd)||!OwnPoint(hwnd,actual))
+            throw new Unsupported("native hover movement did not reach exact fixture root");
     }
 
     internal static void Click(nint hwnd,Point point)
@@ -127,5 +140,6 @@ internal static class NativeDragInput
     [DllImport("user32.dll")] private static extern bool SetCursorPos(int x,int y);
     [DllImport("user32.dll")] private static extern bool GetCursorPos(out ScreenPoint point);
     [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int vk);
+    [DllImport("user32.dll")] private static extern int GetSystemMetrics(int index);
     [DllImport("user32.dll",SetLastError=true)] private static extern uint SendInput(uint count,Input[] inputs,int size);
 }
