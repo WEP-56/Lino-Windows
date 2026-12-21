@@ -1,0 +1,29 @@
+name: Windows remote subscription HTTPS proof
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  remote-subscription:
+    if: github.ref == 'refs/heads/main' && github.repository == 'WEP-56/Lino-Windows'
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - name: Require fresh GitHub-hosted runner
+        if: runner.environment != 'github-hosted'
+        shell: pwsh
+        run: throw 'A disposable GitHub-hosted Windows runner is required.'
+      - uses: actions/checkout@v6
+        if: runner.environment == 'github-hosted'
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        if: runner.environment == 'github-hosted'
+        with:
+          global-json-file: global.json
+      - name: Retrieve exact public commit fixture using product HTTPS policy
+        if: runner.environment == 'github-hosted'
+        shell: pwsh
+        run: dotnet run -c Release --project tests/Lino.Privacy.Checks -- --hosted-remote-subscription

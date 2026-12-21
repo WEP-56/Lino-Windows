@@ -135,14 +135,14 @@ internal static partial class Program
                             {
                                 "Asia/Shanghai" => "zh-CN",
                                 "Asia/Tokyo" => "ja",
-                                "Asia/Singapore" => "en-SG",
+                                "Asia/Singapore" => "en-US",
                                 "Europe/London" => "en-GB",
                                 "America/New_York" or "America/Los_Angeles" => "en-US",
                                 _ => baselineLanguage
                             };
                             if(space==normal && baselineLanguage is null) baselineLanguage=actualLanguage;
                             else Require(string.Equals(actualLanguage,expected,StringComparison.OrdinalIgnoreCase),
-                                "Actual Accept-Language header did not match selected-zone/default expectation.");
+                                $"Actual primary Accept-Language '{actualLanguage}' differed from '{expected}' for owned {space.Name}.");
                             return new(value.GetProperty("zone").GetString()!,
                                 value.GetProperty("winter").GetInt32(), value.GetProperty("summer").GetInt32());
                         }

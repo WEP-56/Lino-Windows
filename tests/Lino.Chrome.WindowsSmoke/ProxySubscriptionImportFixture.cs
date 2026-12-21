@@ -42,6 +42,10 @@ internal static class ProxySubscriptionImportFixture
             return true;
         };
 
+        await RemoteTrialAsync();
+        Need(saves==0 && store.LoadSettings().SavedProxies.SequenceEqual([existing]),
+            "Canceling remote subscription left no persisted URL or new node.");
+        Console.WriteLine("PASS native remote subscription dialog requires explicit fetch, refuses a local address, clears masked token and cancels without Save");
         await TrialAsync(confirmDraft:false,saveCatalog:true);
         Need(saves==0 && store.LoadSettings().SavedProxies.SequenceEqual([existing]),
             "Canceling a subscription preview left no settings write or new node.");
@@ -55,6 +59,46 @@ internal static class ProxySubscriptionImportFixture
             SavedProxyProfiles.Resolve(store.LoadSession().Spaces.Single().Preferences,stored.SavedProxies)==existing.Endpoint,
             "Explicit Save imported just the supported node and did not change the current Space route.");
         Console.WriteLine("PASS native local subscription preview, cancel boundaries and explicit catalog Save without route activation");
+
+        async Task RemoteTrialAsync()
+        {
+            var before=owner.OwnedWindows.Cast<Window>().ToHashSet();
+            Exception? innerError=null;
+            var automate=owner.Dispatcher.InvokeAsync(()=>{
+                var outer=owner.OwnedWindows.Cast<Window>().Single(window=>!before.Contains(window)&&window.IsVisible);
+                try
+                {
+                    var inspect=owner.Dispatcher.InvokeAsync(()=>{
+                        var dialog=outer.OwnedWindows.Cast<Window>().Single(window=>window.IsVisible);
+                        try
+                        {
+                            var url=Find<PasswordBox>(dialog,"RemoteSubscriptionUrl");
+                            var fetch=Find<Button>(dialog,"RemoteSubscriptionFetch");
+                            var confirm=Find<Button>(dialog,"RemoteSubscriptionConfirm");
+                            Need(!fetch.IsEnabled && !confirm.IsEnabled,"Remote input opens without automatic fetch.");
+                            url.Password="https://127.0.0.1/path?token=synthetic";
+                            Need(fetch.IsEnabled && !confirm.IsEnabled,"Typing a remote URL must not begin fetching or create a draft.");
+                            Click(fetch);
+                            // Validation rejects this local IP before any network.
+                            Need(url.Password.Length==0 && !confirm.IsEnabled && !fetch.IsEnabled && saves==0,
+                                "Rejected remote fetch retained a token, wrote settings, or offered a draft.");
+                            Click(Descendants(dialog).OfType<Button>().Single(button=>button.IsCancel));
+                        }
+                        catch(Exception error) {innerError=error;}
+                        finally {if(dialog.IsVisible) dialog.Close();}
+                    },DispatcherPriority.Background);
+                    try {Click(Find<Button>(outer,"ProxyRemoteSubscription"));}
+                    finally {if(inspect.Status==DispatcherOperationStatus.Pending) inspect.Abort();}
+                    inspect.Task.GetAwaiter().GetResult();
+                    if(innerError is not null) throw innerError;
+                    Click(Find<Button>(outer,"ProxyCatalogCancel"));
+                }
+                finally {if(outer.IsVisible) outer.Close();}
+            },DispatcherPriority.Background);
+            try {edit.Invoke(null,[owner,read,spaces,pairs,save]);}
+            finally {if(automate.Status==DispatcherOperationStatus.Pending) automate.Abort();}
+            await automate.Task;
+        }
 
         async Task TrialAsync(bool confirmDraft,bool saveCatalog)
         {

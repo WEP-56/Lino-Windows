@@ -21,13 +21,14 @@ static partial class Program
     [STAThread]
     static int Main(string[] args)
     {
-        if (args is not ([] or ["--content-fullscreen"] or ["--find-in-page"] or ["--agent-find"] or ["--agent-find",_] or ["--agent-page"] or [PasswordPolicySwitch]))
+        if (args is not ([] or ["--content-fullscreen"] or ["--find-in-page"] or ["--agent-find"] or ["--agent-find",_] or ["--agent-page"] or ["--agent-page",_] or [PasswordPolicySwitch]))
         {
-            Console.Error.WriteLine("Expected no arguments, --content-fullscreen, --find-in-page, --agent-find [path to lino-agent.exe], or --password-policy.");
+            Console.Error.WriteLine("Expected no arguments, --content-fullscreen, --find-in-page, --agent-find [path to lino-agent.exe], --agent-page [path to lino-agent.exe], or --password-policy.");
             return 2;
         }
 
         bool agentFind=args.FirstOrDefault()=="--agent-find";
+        bool agentPage=args.FirstOrDefault()=="--agent-page";
 
         if (!AppContext.TryGetSwitch("Switch.System.Windows.Appearance.DisableFluentThemeWindowBackdrop",out var disabled) || !disabled)
             throw new InvalidOperationException("The test host must use the production Fluent backdrop switch.");
@@ -57,7 +58,7 @@ static partial class Program
                 }
                 // The private constructor uses an in-memory session and a unique temp profile.
                 // Use it with no site open; layout tests require no sites, microphones, or media.
-                if(agentFind || args is ["--agent-page"]) {
+                if(agentFind || agentPage) {
                     (window,fixtureProfile,fixtureDirectory)=CreateAgentFixtureWindow();
                 } else window = (MainWindow)typeof(MainWindow).GetConstructor(
                     BindingFlags.NonPublic | BindingFlags.Instance, null,
@@ -69,7 +70,8 @@ static partial class Program
                 window.Show();
                 if (args.Length==0) await Run(window).WaitAsync(TimeSpan.FromSeconds(30));
                 else if(agentFind)await RunAgentFind(window,args.ElementAtOrDefault(1)).WaitAsync(TimeSpan.FromSeconds(210));
-                else if(args[0]=="--agent-page")await RunAgentPage(window).WaitAsync(TimeSpan.FromSeconds(180)); else if(args[0]=="--find-in-page")await RunFind(window).WaitAsync(TimeSpan.FromSeconds(35));
+                else if(agentPage)await RunAgentPage(window,args.ElementAtOrDefault(1)).WaitAsync(TimeSpan.FromSeconds(240));
+                else if(args[0]=="--find-in-page")await RunFind(window).WaitAsync(TimeSpan.FromSeconds(35));
                 else await RunContentFullscreen(window).WaitAsync(TimeSpan.FromMinutes(5));
             }
             catch (Exception ex) { Console.Error.WriteLine(ex); rc = 1; }

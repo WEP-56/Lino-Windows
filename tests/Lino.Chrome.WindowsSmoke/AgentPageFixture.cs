@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.IO;
 using System.Reflection;
 using System.Text.Json.Nodes;
 using System.Windows.Interop;
@@ -9,7 +11,7 @@ namespace Lino.Chrome.WindowsSmoke;
 
 static partial class Program
 {
-    static async Task RunAgentPage(MainWindow window)
+    static async Task RunAgentPage(MainWindow window,string? mcpExecutable)
     {
         using var server=new ContentFullscreenFixture();
         var surface=Find<TabSurface>(window,"Surface");
@@ -102,6 +104,136 @@ static partial class Program
         Check(state.Title=="Agent fixture ready","Yes after revocation cannot click");
         Check((string?)(await RequestFixtureAgent(Request("page.request_read"),claim))["code"]=="SESSION_REQUIRED","revocation denies page requests");
         Console.WriteLine("PASS native page actions: explicit default-No approval, visible text, eligible refs, actual click/fill, stale reload, target/receipt expiry, scope and revocation during confirmation.");
+
+        if(mcpExecutable is not null)
+        {
+            // Use the real shipping CLI client, the same production browser pipe,
+            // and another real connection approval. Never inject a connection grant.
+            typeof(MainWindow).GetField("agentConnectionFinishedAt",FixtureStatic)!.SetValue(null,null);
+            using var client=Process.Start(new ProcessStartInfo(Path.GetFullPath(mcpExecutable),"mcp")
+            {
+                UseShellExecute=false, RedirectStandardInput=true,RedirectStandardOutput=true,CreateNoWindow=true
+            }) ?? throw new InvalidOperationException("Could not start the shipping Agent helper.");
+            using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(75));
+            var token=timeout.Token;
+            int rpcId=0;
+            try
+            {
+                var init=await Exchange("initialize",new JsonObject { ["protocolVersion"]="2025-06-18" });
+                Check(init["result"]?["protocolVersion"] is not null,"real shipping MCP initialized over stdio");
+                var advertised=(await Exchange("tools/list",new JsonObject()))["result"]?["tools"] as JsonArray;
+                Check(advertised is not null && new[]{"lino_request_page_read","lino_request_page_click","lino_request_page_fill","lino_page_result"}.All(
+                    name=>advertised.Any(tool=>(string?)tool?["name"]==name)),"shipping MCP advertises page tools");
+                await ExpectTool("lino_request_page_read",Args(),true,"[SESSION_REQUIRED]");
+                await ExpectTool("lino_connect",new JsonObject(),false,"Nothing was granted yet.");
+                await Answer(true);
+                var listed=await ExpectTool("lino_tab",new JsonObject(),false,tab);
+                Check(listed.Contains(server.Origin,StringComparison.Ordinal),"shipping MCP lists actual owned active tab");
+                var wrong=Args();wrong["space"]=Guid.NewGuid().ToString();
+                await ExpectTool("lino_request_page_read",wrong,true,"[PAGE_UNAVAILABLE]");
+                await McpProposal("lino_request_page_read",Args(),false,true,"[PAGE_DECLINED]");
+
+                var observed=ReadObservation(await McpProposal("lino_request_page_read",Args(),true,false,"AGENT-VISIBLE-MARKER"));
+                Check(observed["controls"]!.AsArray().Count==2 &&
+                    !observed.ToJsonString().Contains("PASSWORD-FIXTURE-MARKER") &&
+                    !observed.ToJsonString().Contains("EXISTING-FIELD-VALUE"),"shipping read preserves bounded preview and secret exclusions");
+                var target=Target(observed,"Click marker");
+                await McpProposal("lino_request_page_click",Args(target),false,true,"[PAGE_DECLINED]");
+                Check(state.Title=="Agent fixture ready","MCP default-No decline does not click");
+                observed=ReadObservation(await McpProposal("lino_request_page_read",Args(),true,false,"AGENT-VISIBLE-MARKER"));
+                await McpProposal("lino_request_page_click",Args(Target(observed,"Click marker")),true,false,"approved page command was dispatched");
+                await Until(()=>state.Title=="Agent fixture clicked","shipping MCP click changed real DOM title");
+                observed=ReadObservation(await McpProposal("lino_request_page_read",Args(),true,false,"AGENT-VISIBLE-MARKER"));
+                await McpProposal("lino_request_page_fill",Args(Target(observed,"Enter ordinary text"),"hello Lino"),true,false,"approved page command was dispatched");
+                await Until(()=>state.Title=="Agent fixture filled","shipping MCP fill triggered real input listener");
+
+                // Same tab, new owned local document. Test a genuine bounded
+                // same-origin link action from the real MCP, not direct URL navigation.
+                surface.Navigate(server.Origin+"/agent-navigation");
+                await Until(()=>state is { IsLoading:false,Error:null,Title:"Agent navigation source" }&&state.TabId==tab,
+                    "same tab reached the owned navigation fixture");
+                observed=ReadObservation(await McpProposal("lino_request_page_read",Args(),true,false,"AGENT-NAVIGATION-SOURCE"));
+                Check(observed["controls"]!.AsArray().Count==1,"only current same-origin link offered");
+                int before=server.DocumentRequests;
+                await McpProposal("lino_request_page_click",Args(Target(observed,"Open owned page")),true,false,"approved page command was dispatched");
+                await Until(()=>state is { IsLoading:false,Error:null,Title:"Agent navigation destination" }&&
+                    state.TabId==tab&&state.Url==server.Origin+"/agent-navigation-destination",
+                    "the approved same-origin link opens the exact owned destination in the same tab");
+                Check(server.DocumentRequests>before,"approved MCP link caused the owned document request");
+                await ExpectTool("lino_disconnect",new JsonObject(),false,"Local connection revoked.");
+                await ExpectTool("lino_request_page_read",Args(),true,"[SESSION_REQUIRED]");
+                client.StandardInput.Close();
+                await client.WaitForExitAsync(token);
+                Check(client.ExitCode==0,"shipping MCP shutdown completes");
+                Console.WriteLine("PASS shipping lino-agent stdio: real native connection, page read/click/fill, one-time result receipts, scoped same-origin navigation and revoke.");
+            }
+            finally
+            {
+                if(!client.HasExited)client.Kill();
+            }
+
+            JsonObject Args(Guid? target=null,string? value=null)
+            {
+                var args=new JsonObject { ["space"]=space,["tab"]=tab };
+                if(target is { } id)args["target"]=id.ToString();
+                if(value is not null)args["value"]=value;
+                return args;
+            }
+            async Task<JsonObject> Exchange(string method,JsonObject parameters)
+            {
+                var rpc=new JsonObject { ["jsonrpc"]="2.0",["id"]=++rpcId,["method"]=method,["params"]=parameters };
+                await client.StandardInput.WriteLineAsync(rpc.ToJsonString().AsMemory(),token);
+                await client.StandardInput.FlushAsync(token);
+                string? line=await client.StandardOutput.ReadLineAsync(token);
+                var reply=line is null?null:JsonNode.Parse(line) as JsonObject;
+                if((int?)reply?["id"]!=rpcId||reply is null||reply["error"] is not null)
+                    throw new InvalidOperationException("Unexpected shipping MCP reply for "+method);
+                return reply;
+            }
+            async Task<(bool Error,string Text)> Tool(string name,JsonObject args)
+            {
+                var reply=await Exchange("tools/call",new JsonObject { ["name"]=name,["arguments"]=args.DeepClone() });
+                var result=reply["result"];
+                if((bool?)result?["isError"] is not bool error||(string?)result?["content"]?[0]?["text"] is not string text)
+                    throw new InvalidOperationException("Missing actual shipping MCP tool result: "+name);
+                return (error,text);
+            }
+            async Task<string> ExpectTool(string name,JsonObject args,bool error,string marker)
+            {
+                var outcome=await Tool(name,args);
+                Check(outcome.Error==error&&outcome.Text.Contains(marker,StringComparison.Ordinal),"shipping MCP "+name+" reports "+marker);
+                return outcome.Text;
+            }
+            async Task<string> McpProposal(string name,JsonObject args,bool accept,bool error,string marker)
+            {
+                cooldown.SetValue(null,null);
+                string proposal=await ExpectTool(name,args,false,"No page action has run.");
+                Check(!proposal.Contains("AGENT-VISIBLE-MARKER",StringComparison.Ordinal),"shipping MCP proposal has no page disclosure");
+                // The public tool describes the receipt in its textual result.
+                int index=proposal.IndexOf("with receipt ",StringComparison.Ordinal);
+                Check(index>=0&&Guid.TryParseExact(proposal.AsSpan(index+13,36),"D",out _),"shipping MCP returns complete receipt ID");
+                string receipt=proposal.Substring(index+13,36);
+                await Answer(accept);
+                JsonObject Query()=>new() { ["receipt"]=receipt };
+                (bool Error,string Text) outcome=(false,"");
+                for(int i=0;i<100;i++)
+                {
+                    outcome=await Tool("lino_page_result",Query());
+                    if(!outcome.Text.StartsWith("Pending person approval",StringComparison.Ordinal))break;
+                    await Task.Delay(100,token);
+                }
+                Check(outcome.Error==error&&outcome.Text.Contains(marker,StringComparison.Ordinal),
+                    "shipping MCP result reports "+marker);
+                await ExpectTool("lino_page_result",Query(),true,"[PAGE_UNAVAILABLE]");
+                return outcome.Text;
+            }
+            static JsonObject ReadObservation(string text)
+            {
+                int separator=text.IndexOf('\n');
+                if(separator<0)throw new InvalidOperationException("Missing approved observation body.");
+                return JsonNode.Parse(text[(separator+1)..])!.AsObject();
+            }
+        }
 
         async Task<JsonObject> Propose(JsonObject request,bool accept,Func<Task>? whilePrompt=null)
         {

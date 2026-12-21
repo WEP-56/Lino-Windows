@@ -78,8 +78,8 @@ internal static class SpacePrivacyDialog
             (Tag:"",Label:L("Follow system","跟随系统")),
             (Tag:BrowserLanguage.MatchTimeDisplay,Label:L("Match selected website time zone","匹配所选网页时区"))
         }.Concat(BrowserLanguage.Choices).ToArray();
-        body.Children.Add(ToolWindow.Label(L("Matching uses the manually selected page time zone, not a proxy address lookup. UTC or system time uses the default language.",
-            "匹配手动选择的网页时区，不查询代理地址。UTC 或系统时区使用默认语言。"),12.5,muted:true));
+        body.Children.Add(ToolWindow.Label(L("Matching uses the manually selected page time zone, not a proxy address lookup. Singapore uses supported English (US); UTC or system time uses the default language.",
+            "匹配手动选择的网页时区，不查询代理地址。新加坡使用 WebView2 支持的美式英语，UTC 或系统时区使用默认语言。"),12.5,muted:true));
         var language = new ComboBox { ItemsSource=languageOptions.Select(option=>option.Label).ToArray(),
             SelectedIndex=Array.FindIndex(languageOptions,option=>option.Tag==(BrowserLanguage.Selection(prefs) ?? "")),
             MinHeight=30,Margin=new Thickness(0,6,0,0) };

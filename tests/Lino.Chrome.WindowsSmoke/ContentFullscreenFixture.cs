@@ -80,7 +80,14 @@ sealed class ContentFullscreenFixture : IDisposable
                     document.querySelector('#click').onclick=()=>document.title='Agent fixture clicked';
                     document.querySelector('#ordinary').oninput=e=>{if(e.target.value==='hello Lino')document.title='Agent fixture filled';};
                     </script>
-                    """ : "<!doctype html><title>Fullscreen fixture next tab</title><p>Second local tab</p>";
+                    """ : destination=="/agent-navigation" ? """
+                    <!doctype html><meta charset=utf-8><title>Agent navigation source</title>
+                    <p>AGENT-NAVIGATION-SOURCE</p>
+                    <a href="/agent-navigation-destination">Open owned page</a>
+                    <a href="https://example.invalid/">Foreign link</a>
+                    """ : destination=="/agent-navigation-destination" ?
+                    "<!doctype html><title>Agent navigation destination</title><p>AGENT-NAVIGATION-DESTINATION</p>"
+                    : "<!doctype html><title>Fullscreen fixture next tab</title><p>Second local tab</p>";
                 var body = Encoding.UTF8.GetBytes(contents);
                 await socket.WriteAsync(Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n"),token);
                 await socket.WriteAsync(body,token);

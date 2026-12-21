@@ -95,7 +95,7 @@ jobs:
         shell: pwsh
         run: ./scripts/ensure-webview2-ci.ps1
       - name: Build the shipping MCP client for foreground approval
-        if: matrix.option == '--agent-find'
+        if: matrix.option == '--agent-find' || matrix.option == '--agent-page'
         shell: pwsh
         run: dotnet build -c Release -r win-x64 src/Lino.Agent/Lino.Agent.csproj
       - name: Run with a disposable browser profile

@@ -8,7 +8,7 @@ public static class BrowserLanguage
     public static IReadOnlyList<(string Tag, string Label)> Choices { get; } = Array.AsReadOnly(new[]
     {
         ("zh-CN", "简体中文"), ("zh-TW", "繁體中文"), ("en-US", "English (US)"),
-        ("en-GB", "English (UK)"), ("en-SG", "English (Singapore)"), ("ja", "日本語"), ("ko", "한국어"),
+        ("en-GB", "English (UK)"), ("ja", "日本語"), ("ko", "한국어"),
         ("fr", "Français"), ("de", "Deutsch"), ("es", "Español"), ("pt-BR", "Português (Brasil)")
     });
 
@@ -33,7 +33,8 @@ public static class BrowserLanguage
         {
             "Asia/Shanghai" => "zh-CN",
             "Asia/Tokyo" => "ja",
-            "Asia/Singapore" => "en-SG",
+            // Edge's supported display languages do not include en-SG.
+            "Asia/Singapore" => "en-US",
             "Europe/London" => "en-GB",
             "America/New_York" or "America/Los_Angeles" => "en-US",
             // UTC, system default and unknown zones imply no language.

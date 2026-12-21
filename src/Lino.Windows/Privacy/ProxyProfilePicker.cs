@@ -46,6 +46,19 @@ internal sealed class ProxyProfilePicker
         var import=ToolWindow.Button(L("Paste endpoints…","粘贴导入代理…"),Import);
         AutomationProperties.SetAutomationId(import,"ProxyCatalogImport");
         row.Children.Add(import);
+        if(catalogOnly)
+        {
+            var remote=ToolWindow.Button(L("Fetch HTTPS subscription…","读取 HTTPS 订阅…"),()=>
+            {
+                var added=RemoteProxySubscriptionDialog.Choose(owner,draft);
+                if(added is null) return;
+                var previous=Current;
+                draft.AddRange(added);
+                Populate(previous?.Id,previous==system);
+            });
+            AutomationProperties.SetAutomationId(remote,"ProxyRemoteSubscription");
+            row.Children.Add(remote);
+        }
         edit = ToolWindow.Button(L("Edit saved proxy…","编辑代理配置…"),()=> { if (Selected is { } current) Edit(current); }); row.Children.Add(edit);
         remove = ToolWindow.Button(L("Remove saved proxy","移除代理配置"),Remove); row.Children.Add(remove);
         testReachability=ToolWindow.Button(L("Check TCP reachability","测试 TCP 连通性"),async()=>await CheckReachabilityAsync());

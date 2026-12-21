@@ -52,8 +52,11 @@ internal static class Program
               if (!event.isTrusted || !navigator.userActivation.isActive) { result="untrusted"; return; }
               if (!globalThis.queryLocalFonts) { result="unavailable"; return; }
               try {
-                await globalThis.queryLocalFonts();
-                result="granted";
+                const entries=await globalThis.queryLocalFonts();
+                // Chromium's FontAccess::DidGetEnumerationResponse resolves
+                // an empty list for kPermissionDenied; it need not reject.
+                // Do not read, log or expose any entry's font names.
+                result=Array.isArray(entries)&&entries.length===0?"denied":"granted";
               } catch (err) {
                 result = err.name === "NotAllowedError" ? "denied" : "rejected";
               }

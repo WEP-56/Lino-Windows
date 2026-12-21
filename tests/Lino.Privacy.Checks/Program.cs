@@ -1,6 +1,12 @@
 using Lino.Core;
 using Lino.Core.Privacy;
 
+if(args is ["--hosted-remote-subscription"])
+{
+    await RemoteSubscriptionChecks.RunHostedAsync();
+    return;
+}
+
 int checks = 0;
 void Check(bool expected, bool actual, string message) {
     if (expected != actual) throw new Exception(message);
@@ -487,4 +493,5 @@ RejectNamed(()=>ReadSingBox("""{"inbounds":{},"username":"private","password":"p
 RejectNamed(()=>SingBoxListenerImport.Read(new MemoryStream(new byte[SingBoxListenerImport.MaxFileBytes+1]),[]),
     "Local sing-box JSON import has a byte ceiling");
 
+checks += await RemoteSubscriptionChecks.RunAsync();
 Console.WriteLine($"Privacy/proxy: {checks} offline assertions passed; no URLs fetched.");
