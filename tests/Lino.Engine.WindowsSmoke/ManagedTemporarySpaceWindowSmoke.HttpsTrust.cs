@@ -149,11 +149,22 @@ internal static partial class ManagedTemporarySpaceWindowSmoke
             {
                 Console.WriteLine("Hosted HTTPS phase: first synthetic tab, TLS/authentication and marker assertion.");
                 typeof(MainWindow).GetMethod("OpenUrl",Hidden)!.Invoke(managed,[destination.AbsoluteUri,null]);
-                await (await Task.WhenAny(server,page.Task).WaitAsync(token));
-                await Task.WhenAll(server,page.Task).WaitAsync(token);
-                if(await page.Task!=(expectedTrusted&&!wrongCredential))
-                    throw new InvalidOperationException("The managed browser marker did not match the expected TLS/authentication outcome.");
-                if(upstream.Pending())throw new InvalidOperationException("The owned HTTPS route attempted an unexpected retry.");
+                await server.WaitAsync(token);
+                // Chromium may preconnect or repeat the request before or
+                // after reporting the result. Inspect the additional owned
+                // connections while waiting for the page, then allow a bounded
+                // settle window. A queued TCP connection alone is not fallback.
+                using var extraStop=CancellationTokenSource.CreateLinkedTokenSource(token);
+                var extras=InspectExtraConnectionsAsync(upstream,certificate,expectedAuthorization,expectedTrusted,extraStop.Token,token);
+                try
+                {
+                    var result=await Task.WhenAny(page.Task,extras).WaitAsync(token);
+                    if(result==extras)await extras;
+                    if(await page.Task.WaitAsync(token)!=(expectedTrusted&&!wrongCredential))
+                        throw new InvalidOperationException("The managed browser marker did not match the expected TLS/authentication outcome.");
+                    await Task.Delay(250,token);
+                }
+                finally {extraStop.Cancel();await extras;}
             }
             finally {surface.PageChanged-=Observe;}
             int front=managed.ManagedTemporaryPortForFixture??throw new InvalidOperationException("The managed front was not reserved.");
@@ -220,6 +231,58 @@ internal static partial class ManagedTemporarySpaceWindowSmoke
             throw new InvalidOperationException("The synthetic tunneled request was not the authorized marker or included proxy credentials.");
         string body=$"<title>{title}</title><link rel=\"icon\" href=\"data:,\">";
         await tls.WriteAsync(Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: no-store\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n{body}"),token);
+    }
+
+    private static async Task InspectExtraConnectionsAsync(TcpListener upstream,SslStreamCertificateContext certificate,
+        string expectedAuthorization,bool expectedTrusted,CancellationToken stop,CancellationToken token)
+    {
+        int count=0,tlsAttempts=0,connects=0;
+        // Capture any queued preconnects throughout the observed navigation.
+        while(!stop.IsCancellationRequested)
+        {
+            if(!upstream.Pending())
+            {
+                try {await Task.Delay(40,stop);}
+                catch(OperationCanceledException) when(stop.IsCancellationRequested&&!token.IsCancellationRequested){break;}
+                continue;
+            }
+            if(++count>12)throw new InvalidOperationException("Too many extra owned proxy connections.");
+            using var tcp=await upstream.AcceptTcpClientAsync(token);
+            using var limit=CancellationTokenSource.CreateLinkedTokenSource(token);
+            limit.CancelAfter(TimeSpan.FromSeconds(2));
+            byte[] first=new byte[1];
+            int n;
+            try {n=await tcp.Client.ReceiveAsync(first.AsMemory(),SocketFlags.Peek,limit.Token);}
+            catch(OperationCanceledException) when(!token.IsCancellationRequested){continue;}
+            catch(SocketException){continue;}
+            if(n==0)continue; // Preconnect that retired before sending bytes.
+            if(first[0]!=0x16)throw new InvalidOperationException("An additional upstream connection sent non-TLS data.");
+            tlsAttempts++;
+            using var tls=new SslStream(tcp.GetStream());
+            try
+            {
+                await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
+                {
+                    ServerCertificateContext=certificate,EnabledSslProtocols=SslProtocols.Tls12,AllowTlsResume=false
+                },limit.Token);
+            }
+            catch(Exception error) when(error is AuthenticationException or IOException ||
+                error is OperationCanceledException&&!token.IsCancellationRequested){continue;}
+            if(!expectedTrusted)throw new InvalidOperationException("An extra connection accepted an untrusted or wrong-name certificate.");
+            // A valid TLS preconnect may contain no HTTP yet. No extra tunnel
+            // is ever opened, even with the correct proxy credentials.
+            try {n=await tls.ReadAsync(first.AsMemory(),limit.Token);}
+            catch(OperationCanceledException) when(!token.IsCancellationRequested){continue;}
+            catch(IOException){continue;}
+            if(n==0)continue;
+            if(first[0]!=(byte)'C')throw new InvalidOperationException("An additional connection did not start with a CONNECT request.");
+            string header="C"+await WebViewFrontendGateSmoke.ReadHeaderAsync(tls,limit.Token);
+            if(!header.StartsWith("CONNECT ",StringComparison.Ordinal)||!SendsExactAuthorization(header,expectedAuthorization))
+                throw new InvalidOperationException("Unexpected request or wrong proxy credential in an additional TLS connection.");
+            connects++;
+            await tls.WriteAsync("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"u8.ToArray(),limit.Token);
+        }
+        Console.WriteLine($"Additional owned upstream connections={count}, TLS records={tlsAttempts}, CONNECTs refused without forwarding={connects}.");
     }
 
     private static bool SendsExactAuthorization(string header,string expected)
