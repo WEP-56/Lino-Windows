@@ -85,10 +85,10 @@ internal static class VaultDpapi
         try
         {
             var sourceBlob=source.Value;
-            var entropy=binding.Value;
+            var entropyBlob=binding.Value;
             bool okay=protect
-                ? CryptProtectData(ref sourceBlob,null,ref entropy,0,0,NoUi,out output)
-                : CryptUnprotectData(ref sourceBlob,out description,ref entropy,0,0,NoUi,out output);
+                ? CryptProtectData(ref sourceBlob,null,ref entropyBlob,0,0,NoUi,out output)
+                : CryptUnprotectData(ref sourceBlob,out description,ref entropyBlob,0,0,NoUi,out output);
             if(!okay)
                 throw new CryptographicException("Windows could not protect or open this credential.",
                     new Win32Exception(Marshal.GetLastPInvokeError()));

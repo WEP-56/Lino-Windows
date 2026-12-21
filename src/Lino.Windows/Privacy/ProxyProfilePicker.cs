@@ -106,7 +106,7 @@ internal sealed class ProxyProfilePicker
                 initial.Add(candidate);
             }
         }
-        catch(Exception error) when(error is FormatException or ArgumentException)
+        catch(Exception validationError) when(validationError is FormatException or ArgumentException)
         {
             MessageBox.Show(owner,L("The proxy catalog changed. Refresh again before adding these nodes.",
                 "代理目录已变化，请重新刷新后添加条目。"),L("Proxy catalog","代理目录"),MessageBoxButton.OK,MessageBoxImage.Warning);
