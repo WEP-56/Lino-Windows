@@ -79,7 +79,7 @@ internal static partial class ManagedTemporarySpaceWindowSmoke
                 Require(auth!=chain && auth.IsChecked==false,"SOCKS5 credentials are an explicit default-off option");
                 auth.IsChecked=true;
                 first.SelectedIndex=2;
-                Require(!auth.IsEnabled && auth.IsChecked==false,"switching to HTTPS clears credentials and preserves its disabled auth gate");
+                Require(auth.IsEnabled && auth.IsChecked==false,"switching to HTTPS clears credentials and requires a fresh explicit opt-in");
                 first.SelectedIndex=3;
                 Require(auth.IsEnabled && auth.IsChecked==false,"returning to SOCKS5 requires renewed credential selection");
                 cancel.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));

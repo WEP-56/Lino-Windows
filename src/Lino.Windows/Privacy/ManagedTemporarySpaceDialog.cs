@@ -14,7 +14,7 @@ internal static class ManagedTemporarySpaceDialog
         SavedProxyProfile? SecondHop=null,SavedHttpProxyChain? Preset=null,ManagedProtocolRoute? Protocol=null,SavedManagedProxyNode? SavedNode=null);
 
     // Enable only after the real window-to-pinned-child HTTPS path is verified.
-    private static readonly bool SessionHttpsAuthenticationEnabled=false;
+    private static readonly bool SessionHttpsAuthenticationEnabled=true;
     // Only enable after the native route can prove authenticated CONNECT and rejection.
     private static readonly bool SessionSocksAuthenticationEnabled=true;
 
@@ -258,7 +258,9 @@ internal static class ManagedTemporarySpaceDialog
         catch(FormatException) {return false;}
     }
 
-    private static ManagedUpstreamCredentials? PromptCredentials(Window owner,SavedProxyProfile profile)
+    private static ManagedUpstreamCredentials? PromptCredentials(Window owner,SavedProxyProfile profile) => PromptCredentialsWithPicker(owner,profile,null);
+
+    internal static ManagedUpstreamCredentials? PromptCredentialsWithPicker(Window owner,SavedProxyProfile profile,Func<Window,string?>? pickPublicCa)
     {
         if(!CanUseSessionCredentials(profile)) return null;
         bool socks=profile.Endpoint.StartsWith("socks5://",StringComparison.Ordinal);
@@ -294,10 +296,11 @@ internal static class ManagedTemporarySpaceDialog
             var choose=ToolWindow.Button(L("Choose public CA PEM…","选择 CA 公钥证书 PEM…"),()=>
             {
                 var picker=new Microsoft.Win32.OpenFileDialog{Title=L("Choose a trusted public CA certificate","选择可信 CA 公钥证书"),CheckFileExists=true,Multiselect=false,Filter="PEM certificates (*.pem;*.crt)|*.pem;*.crt"};
-                if(picker.ShowDialog(dialog)!=true)return;
+                string? chosenPath=pickPublicCa is null?(picker.ShowDialog(dialog)==true?picker.FileName:null):pickPublicCa(dialog);
+                if(chosenPath is null)return;
                 try
                 {
-                    string path=picker.FileName;
+                    string path=chosenPath;
                     if(!Path.IsPathFullyQualified(path)||Path.GetPathRoot(path) is not {Length:3} root||root[1]!=':'||new DriveInfo(root).DriveType!=DriveType.Fixed)throw new FormatException();
                     var loaded=ManagedProtocolRoute.ReadPublicCa(path);
                     string subject=new(loaded.Subject.Where(c=>!char.IsControl(c)).Take(200).ToArray());
@@ -308,6 +311,9 @@ internal static class ManagedTemporarySpaceDialog
                 {MessageBox.Show(dialog,L("Choose one valid PEM public CA certificate, not a private key or bundle.","请选择单个有效的 PEM CA 公钥证书，不支持私钥或证书集合。"),title,MessageBoxButton.OK,MessageBoxImage.Warning);}
             });
             var clear=ToolWindow.Button(L("Use system trust","使用系统证书信任"),()=>{publicCa=null;caLabel.Text=L("Default system certificate trust","默认系统证书信任");});
+            AutomationProperties.SetAutomationId(choose,"HttpsCredentialsChooseCa");
+            AutomationProperties.SetAutomationId(clear,"HttpsCredentialsClearCa");
+            AutomationProperties.SetAutomationId(caLabel,"HttpsCredentialsCaStatus");
             var row=new WrapPanel();row.Children.Add(choose);row.Children.Add(clear);body.Children.Add(row);body.Children.Add(caLabel);
         }
         string userLabel=L("Proxy username","代理用户名");

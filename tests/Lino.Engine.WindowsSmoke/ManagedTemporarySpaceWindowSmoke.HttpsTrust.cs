@@ -74,6 +74,7 @@ internal static partial class ManagedTemporarySpaceWindowSmoke
             owner.Show();
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
             RequireHostedHttpsTrustRunner();
+            await CheckHttpsCredentialChooserAsync(owner,profile,owned.FullName,token);
             foreach(var (customCa,wrongName,wrongCredential,scenario) in new[]{
                 (true,false,false,"explicit CA and valid credentials"),
                 (false,false,false,"default trust rejects private CA"),
@@ -94,6 +95,100 @@ internal static partial class ManagedTemporarySpaceWindowSmoke
         }
         finally {owner.Close();}
     }
+
+    private static async Task CheckHttpsCredentialChooserAsync(MainWindow owner,BrowserProfile profile,string ownedRoot,CancellationToken token)
+    {
+        var route=new SavedProxyProfile(Guid.NewGuid(),"Owned HTTPS credential UI","https://127.0.0.1:18303");
+        Require(ManagedTemporarySpaceDialog.CanUseSessionCredentials(route),"verified HTTPS credential entry is enabled");
+        var generated=ManagedConfigRouteSmoke.CreateFixtureHttpsCertificates();
+        using var root=generated.Root;
+        using var leaf=generated.Leaf;
+        string pem=Path.Combine(ownedRoot,"owned-ca.pem");
+        File.WriteAllText(pem,root.ExportCertificatePem());
+        string thumb=root.GetCertHashString(HashAlgorithmName.SHA256);
+        string savedBefore=System.Text.Json.JsonSerializer.Serialize(profile.Settings.SavedProxies);
+        string spacesBefore=System.Text.Json.JsonSerializer.Serialize(profile.Store.LoadSession().Spaces);
+        var before=owner.OwnedWindows.Cast<Window>().ToHashSet();
+        var verify=owner.Dispatcher.InvokeAsync(()=>{
+            var dialog=owner.OwnedWindows.Cast<Window>().Single(w=>!before.Contains(w)&&w.IsVisible);
+            try
+            {
+                var controls=Tree(dialog).ToArray();
+                T Find<T>(string id) where T:DependencyObject=>controls.OfType<T>().Single(x=>System.Windows.Automation.AutomationProperties.GetAutomationId(x)==id);
+                var choose=Find<System.Windows.Controls.Button>("HttpsCredentialsChooseCa");
+                var clear=Find<System.Windows.Controls.Button>("HttpsCredentialsClearCa");
+                var status=Find<System.Windows.Controls.TextBlock>("HttpsCredentialsCaStatus");
+                string initial=status.Text;
+                Require(!initial.Contains(thumb,StringComparison.Ordinal),"system trust is default");
+                var hwnd=new System.Windows.Interop.WindowInteropHelper(dialog).Handle;
+
+                void Confirm(bool accept)
+                {
+                    // Only operate the exact native confirmation owned by this
+                    // synthetic credential dialog, never an unrelated HWND.
+                    var response=Task.Run(async ()=>{
+                        using var limit=CancellationTokenSource.CreateLinkedTokenSource(token);
+                        limit.CancelAfter(TimeSpan.FromSeconds(6));
+                        while(true)
+                        {
+                            var modal=HttpsGetWindow(hwnd,6);
+                            if(modal!=0&&modal!=hwnd&&HttpsGetWindow(modal,4)==hwnd)
+                            {
+                                HttpsGetWindowThreadProcessId(modal,out uint pid);
+                                if(pid==Environment.ProcessId)
+                                {
+                                    bool buttons=HttpsGetDlgItem(modal,6)!=0&&HttpsGetDlgItem(modal,7)!=0;
+                                    if(!buttons)
+                                    {
+                                        HttpsPostMessage(modal,0x111,1,0);
+                                        throw new InvalidOperationException("Expected owned native Yes/No CA confirmation.");
+                                    }
+                                    bool defaultNo=(HttpsSendMessage(modal,0x400,0,0).ToInt64()&0xffff)==7;
+                                    HttpsPostMessage(modal,0x111,defaultNo&&accept?6:7,0);
+                                    Require(defaultNo,"custom CA confirmation defaults to No");
+                                    return;
+                                }
+                            }
+                            await Task.Delay(25,limit.Token);
+                        }
+                    },token);
+                    choose.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+                    response.GetAwaiter().GetResult();
+                }
+
+                Confirm(false);
+                Require(status.Text==initial,"declining CA leaves default trust");
+                Confirm(true);
+                Require(status.Text.Contains(thumb,StringComparison.Ordinal),"confirmed CA displays verified public fingerprint");
+                clear.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+                Require(status.Text==initial,"explicit clear restores default system trust");
+                Confirm(true);
+                controls.OfType<System.Windows.Controls.TextBox>().Single().Text="owned-fixture-user";
+                controls.OfType<System.Windows.Controls.PasswordBox>().Single().Password="owned-fixture-password";
+                controls.OfType<System.Windows.Controls.Button>().Single(x=>x.IsDefault).RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            }
+            finally{if(dialog.IsVisible)dialog.Close();}
+        },DispatcherPriority.Background);
+        ManagedUpstreamCredentials? draft=null;
+        try {draft=ManagedTemporarySpaceDialog.PromptCredentialsWithPicker(owner,route,_=>pem);}
+        finally {if(verify.Status==DispatcherOperationStatus.Pending)verify.Abort();}
+        using(draft)
+        {
+            await verify.Task;
+            Require(draft is not null&&draft.PublicCaPem==root.ExportCertificatePem(),"explicit confirmation returns only the exact public CA in the transient credentials");
+            draft!.RequireFor(route);
+            Require(savedBefore==System.Text.Json.JsonSerializer.Serialize(profile.Settings.SavedProxies)&&
+                spacesBefore==System.Text.Json.JsonSerializer.Serialize(profile.Store.LoadSession().Spaces),"credential UI did not persist anything");
+        }
+        File.Delete(pem);
+        Console.WriteLine("PASS actual HTTPS credential prompt defaults to system trust, native CA default-No/decline/accept/clear, explicit ephemeral draft, no catalog or Space write.");
+    }
+
+    [DllImport("user32.dll",EntryPoint="GetWindow")] private static extern nint HttpsGetWindow(nint hwnd,uint relation);
+    [DllImport("user32.dll",EntryPoint="GetWindowThreadProcessId")] private static extern uint HttpsGetWindowThreadProcessId(nint hwnd,out uint pid);
+    [DllImport("user32.dll",EntryPoint="GetDlgItem")] private static extern nint HttpsGetDlgItem(nint hwnd,int id);
+    [DllImport("user32.dll",EntryPoint="SendMessageW")] private static extern nint HttpsSendMessage(nint hwnd,uint msg,nint w,nint l);
+    [DllImport("user32.dll",EntryPoint="PostMessageW")] private static extern bool HttpsPostMessage(nint hwnd,uint msg,nint w,nint l);
 
     private static async Task VerifyHostedHttpsWindowAsync(MainWindow owner,BrowserProfile profile,string archive,
         SslStreamCertificateContext certificate,string? customCa,bool expectedTrusted,bool wrongCredential,CancellationToken token)
