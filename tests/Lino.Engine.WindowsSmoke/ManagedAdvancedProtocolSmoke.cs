@@ -201,11 +201,11 @@ internal static class ManagedAdvancedProtocolSmoke
                     using(var stale=ManagedProtocolRoute.OpenSaved(current))
                     {
                         var removed=parent.Store.SaveManagedProxyNodes(catalog,[]);
-                        var unexpected=await owner.OpenManagedTemporarySpaceAsync(new(stale.Profile,archive,Protocol:stale,SavedNode:current),token);
-                        if(unexpected is not null)
+                        var staleWindow=await owner.OpenManagedTemporarySpaceAsync(new(stale.Profile,archive,Protocol:stale,SavedNode:current),token);
+                        if(staleWindow is not null)
                         {
-                            unexpected.Close();
-                            await unexpected.ManagedTemporaryRetirement.WaitAsync(token);
+                            staleWindow.Close();
+                            await staleWindow.ManagedTemporaryRetirement.WaitAsync(token);
                             throw new InvalidOperationException("A deleted protected node opened a window.");
                         }
                         catalog=parent.Store.SaveManagedProxyNodes(removed,[savedNode]);
