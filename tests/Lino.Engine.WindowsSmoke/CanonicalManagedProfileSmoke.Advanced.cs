@@ -98,33 +98,51 @@ internal static partial class CanonicalManagedProfileSmoke
             catch(Exception error){Console.Error.WriteLine(error);exit.ApplicationExitCode=1;}
         };
         window.Show();var surface=(TabSurface)window.FindName("Surface");
-        await Until(()=>surface.HasReadyDocument(id.ToString(),tabId.ToString(),"about:blank") && !profile.HasPendingNativeSpaceWork(id) && !surface.HasPendingNativeWork(id.ToString()));
-        var more=((StackPanel)window.FindName("ToolbarActions")).Children.OfType<Button>().Single();
-        more.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));ContextMenu? popup=null;
-        await Until(()=>(popup=PresentationSource.CurrentSources.Cast<PresentationSource>().Select(source=>source.RootVisual).OfType<Visual>()
-            .SelectMany(Tree).OfType<ContextMenu>().SingleOrDefault(item=>item.IsOpen && ReferenceEquals(item.PlacementTarget,more))) is not null);
-        var submenu=popup!.Items.OfType<MenuItem>().Single(item=>Equals(item.Header,MainWindow.L("Reserve a saved advanced proxy","预留已保存高级代理")));
-        var choice=submenu.Items.OfType<MenuItem>().Single(item=>item.Header?.ToString()?.Contains(node.Name,StringComparison.Ordinal)==true);
+        bool Ready()=>surface.HasReadyDocument(id.ToString(),tabId.ToString(),"about:blank") && !profile.HasPendingNativeSpaceWork(id) && !surface.HasPendingNativeWork(id.ToString());
         nint hwnd=new WindowInteropHelper(window).Handle;
-        var invocation=window.Dispatcher.InvokeAsync(()=>choice.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent)));
-        try
+        for(int attempt=1;attempt<=3;attempt++)
         {
-            nint dialog=0;await Until(()=>(dialog=OwnReserveDialog(hwnd))!=0);
-            if((ReserveSendMessage(dialog,0x400,0,0).ToInt64()&0xffff)!=7 || !string.Join("\n",StaticReserveTexts(dialog)).Contains(node.Name,StringComparison.Ordinal) ||
-                ManagedSpaceIntent.ReservesOrdinaryRenderer(profile.Store.LoadSession().Spaces.Single().Preferences) || advancedSocket.Pending())
-                throw new InvalidOperationException("Before Yes reserve dialog did not default to No or mutated state.");
-            sentYes=true;
-            if(!ReservePostMessage(dialog,0x111,6,0))throw new InvalidOperationException("Could not affirm this owned fixture dialog.");
-            // Actual product Shutdown dispatches App.Exit and terminates this
-            // fresh hosted process; if it instead returns, fail on timeout.
-            await Task.Delay(TimeSpan.FromSeconds(10),token);
-            throw new InvalidOperationException("Affirmative reservation did not exit.");
+            await Until(Ready);
+            var more=((StackPanel)window.FindName("ToolbarActions")).Children.OfType<Button>().Single();
+            more.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));ContextMenu? popup=null;
+            await Until(()=>(popup=PresentationSource.CurrentSources.Cast<PresentationSource>().Select(source=>source.RootVisual).OfType<Visual>()
+                .SelectMany(Tree).OfType<ContextMenu>().SingleOrDefault(item=>item.IsOpen && ReferenceEquals(item.PlacementTarget,more))) is not null);
+            var submenu=popup!.Items.OfType<MenuItem>().Single(item=>Equals(item.Header,MainWindow.L("Reserve a saved advanced proxy","预留已保存高级代理")));
+            var choice=submenu.Items.OfType<MenuItem>().Single(item=>item.Header?.ToString()?.Contains(node.Name,StringComparison.Ordinal)==true);
+            var invocation=window.Dispatcher.InvokeAsync(()=>choice.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent)));
+            try
+            {
+                nint dialog=0;await Until(()=>(dialog=OwnReserveDialog(hwnd))!=0 || invocation.Task.IsCompleted);
+                if(dialog==0)
+                {
+                    await invocation.Task;
+                    // A transient native task can make the product refuse the
+                    // confirmation between menu open and click. Reopen the
+                    // actual menu after settling; no Yes or write occurred.
+                    if(ManagedSpaceIntent.ReservesOrdinaryRenderer(profile.Store.LoadSession().Spaces.Single().Preferences) || advancedSocket.Pending() || !window.IsVisible)
+                        throw new InvalidOperationException("An unconfirmed reserve action mutated state or started a route.");
+                    Console.WriteLine($"Affirmative menu attempt {attempt} returned without modal; ordinary ready={Ready()}. Rechecking the actual menu.");
+                    popup.IsOpen=false;
+                    await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                    continue;
+                }
+                if((ReserveSendMessage(dialog,0x400,0,0).ToInt64()&0xffff)!=7 || !string.Join("\n",StaticReserveTexts(dialog)).Contains(node.Name,StringComparison.Ordinal) ||
+                    ManagedSpaceIntent.ReservesOrdinaryRenderer(profile.Store.LoadSession().Spaces.Single().Preferences) || advancedSocket.Pending())
+                    throw new InvalidOperationException("Before Yes reserve dialog did not default to No or mutated state.");
+                sentYes=true;
+                if(!ReservePostMessage(dialog,0x111,6,0))throw new InvalidOperationException("Could not affirm this owned fixture dialog.");
+                // Actual product Shutdown dispatches App.Exit and terminates
+                // this fresh hosted process. No retries after Yes.
+                await Task.Delay(TimeSpan.FromSeconds(10),token);
+                throw new InvalidOperationException("Affirmative reservation did not exit.");
+            }
+            finally
+            {
+                if(!sentYes && OwnReserveDialog(hwnd) is var owned && owned!=0)ReservePostMessage(owned,0x111,7,0);
+                if(invocation.Status==DispatcherOperationStatus.Pending)invocation.Abort();
+            }
         }
-        finally
-        {
-            if(!sentYes && OwnReserveDialog(hwnd) is var owned && owned!=0)ReservePostMessage(owned,0x111,7,0);
-            if(invocation.Status==DispatcherOperationStatus.Pending)invocation.Abort();
-        }
+        throw new InvalidOperationException("Actual advanced More-menu action never presented its confirmation.");
         async Task Until(Func<bool> condition)
         {
             using var limit=CancellationTokenSource.CreateLinkedTokenSource(token);limit.CancelAfter(TimeSpan.FromSeconds(15));

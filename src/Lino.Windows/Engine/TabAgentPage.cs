@@ -9,7 +9,9 @@ namespace Lino.Windows.Engine;
 public sealed partial class TabSurface
 {
     internal sealed record AgentPageDocument(object Identity, string Space, string Tab, string Url, ulong Navigation);
-    internal sealed record AgentPageControl(Guid Id, int Index, string Kind, string Label, bool Click, bool Fill);
+    internal sealed record AgentPageChoice(Guid Id,int Index,string Label);
+    internal sealed record AgentPageControl(Guid Id, int Index, string Kind, string Label, bool Click, bool Fill,
+        IReadOnlyList<AgentPageChoice>? Choices=null,bool? Checked=null);
     internal sealed record AgentPageSnapshot(AgentPageDocument Document, int Context, string Key,
         string Text, IReadOnlyList<AgentPageControl> Controls);
 
@@ -52,13 +54,33 @@ public sealed partial class TabSurface
             foreach(var item in records)
             {
                 if (item is not JsonObject entry || (int?)entry["i"] is not int idx || idx!=controls.Count ||
-                    (string?)entry["kind"] is not string kind || kind is not ("button" or "link" or "text") ||
+                    (string?)entry["kind"] is not string kind || kind is not ("button" or "link" or "text" or "select" or "checkbox") ||
                     (string?)entry["label"] is not string label || label.Length is 0 or >96 ||
                     (bool?)entry["click"] is not bool click || (bool?)entry["fill"] is not bool fill ||
-                    click==fill || fill!=(kind=="text")) return null;
+                    click!=(kind is "button" or "link") || fill!=(kind=="text")) return null;
                 string safe=AgentContract.PageLabel(label,96);
                 if (safe.Length==0) return null;
-                controls.Add(new(Guid.NewGuid(),idx,kind,safe,click,fill));
+                List<AgentPageChoice>? choices=null;
+                bool? checkedState=null;
+                if(kind=="select")
+                {
+                    if(entry["choices"] is not JsonArray options || options.Count is 0 or >12)return null;
+                    choices=[];
+                    foreach(var option in options)
+                    {
+                        if(option is not JsonValue ov || !ov.TryGetValue<string>(out var rawLabel) ||
+                            rawLabel.Length is 0 or >96)return null;
+                        string optionLabel=AgentContract.PageLabel(rawLabel,96);
+                        if(optionLabel.Length==0 || optionLabel!=rawLabel || choices.Any(c=>c.Label==optionLabel))return null;
+                        choices.Add(new(Guid.NewGuid(),choices.Count,optionLabel));
+                    }
+                }
+                if(kind=="checkbox")
+                {
+                    if(entry["checked"] is not JsonValue cv || !cv.TryGetValue<bool>(out bool state))return null;
+                    checkedState=state;
+                }
+                controls.Add(new(Guid.NewGuid(),idx,kind,safe,click,fill,choices,checkedState));
             }
             return new(document,context.Value,key,AgentContract.PageLabel(text,3000,true),controls);
         }
@@ -66,13 +88,15 @@ public sealed partial class TabSurface
         { return null; }
     }
 
-    internal async Task<bool> ActOnAgentPageAsync(AgentPageSnapshot snapshot,AgentPageControl control,string? value,long deadline,Func<bool> admitted)
+    internal async Task<bool> ActOnAgentPageAsync(AgentPageSnapshot snapshot,AgentPageControl control,string? value,AgentPageChoice? choice,bool? desired,long deadline,Func<bool> admitted)
     {
         if (DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()>=deadline || !admitted() || !IsAgentDocumentCurrent(snapshot.Document) || selected?.Core is not { } core ||
-            !snapshot.Controls.Contains(control) || (value is null ? !control.Click : !control.Fill)) return false;
+            !snapshot.Controls.Contains(control) ||
+            (choice is not null ? control.Choices?.Contains(choice)!=true : desired is not null ? control.Checked is null :
+                value is null ? !control.Click : !control.Fill)) return false;
         try
         {
-            var reply=await EvaluateAgentPageAsync(core,snapshot.Context,BuildActionScript(snapshot.Document.Url,snapshot.Key,control.Index,value,deadline));
+            var reply=await EvaluateAgentPageAsync(core,snapshot.Context,BuildActionScript(snapshot.Document.Url,snapshot.Key,control.Index,value,choice?.Index,desired,deadline));
             // A click can navigate or change title. Return only completion of this specific
             // command; do not infer website/network success or return the new page contents.
             return reply is JsonValue result && result.TryGetValue<bool>(out var applied) && applied;
@@ -152,9 +176,9 @@ public sealed partial class TabSurface
             const hit=document.elementFromPoint(x,y);
             return !!hit&&(hit===e||e.contains(hit));
         };
-        const label=e=>clean((e instanceof HTMLInputElement?null:e.innerText)||e.getAttribute('aria-label')||
+        const label=e=>clean((e instanceof HTMLInputElement||e instanceof HTMLSelectElement?null:e.innerText)||e.getAttribute('aria-label')||
             (e.labels&&Array.from(e.labels).filter(visible).map(l=>l.innerText).join(' '))||
-            (e instanceof HTMLInputElement?e.placeholder:e.innerText),96);
+            (e instanceof HTMLInputElement?e.placeholder:e instanceof HTMLSelectElement?null:e.innerText),96);
         const secret=e=>sensitive.test([e.id,e.name,e.getAttribute('autocomplete'),e.getAttribute('aria-label'),
             e.getAttribute('placeholder'),label(e)].join(' ')) ||
             !!e.closest('[contenteditable="true"]') || !!(e.form&&e.form.querySelector('input[type=password]'));
@@ -163,6 +187,8 @@ public sealed partial class TabSurface
             let kind;
             if(e instanceof HTMLInputElement&&(e.type==='text'||e.type==='search')&&!e.readOnly&&
                 (!e.autocomplete||e.autocomplete==='off'||e.autocomplete==='on'))kind='text';
+            else if(e instanceof HTMLInputElement&&e.type==="checkbox"&&!e.indeterminate)kind="checkbox";
+            else if(e instanceof HTMLSelectElement&&!e.multiple&&e.size<=1)kind="select";
             else if(e instanceof HTMLButtonElement&&(e.type==='button'||!e.form))kind='button';
             else if(e instanceof HTMLAnchorElement&&e.href&&(!e.target||e.target==='_self')&&!e.hasAttribute('download')){
                 const dest=new URL(e.href);
@@ -173,8 +199,32 @@ public sealed partial class TabSurface
             }else return null;
             const text=label(e);
             if(!text||sensitive.test(text)||sensitiveNumber(text))return null;
-            return {kind,label:text,click:kind!=='text',fill:kind==='text',
-                fingerprint:JSON.stringify([kind,text,e.id,e.name,e.type,e.getAttribute('autocomplete'),e instanceof HTMLAnchorElement?e.href:null,e.getAttribute('target'),document.querySelector('base[target]')?.target])};
+            let options=[],checked=null;
+            if(kind==='select'){
+                if(e.options.length>12)return null;
+                // Available choices of a visible ordinary control, not raw option values.
+                // Ignore hidden/disabled/group-disabled entries and refuse ambiguous or sensitive labels.
+                for(const o of e.options){
+                    if(o.disabled||o.hidden||o.closest('[hidden],[inert],[aria-hidden="true"],optgroup:disabled')||
+                        getComputedStyle(o).display==='none'||getComputedStyle(o).visibility!=='visible')continue;
+                    const group=o.closest('optgroup');
+                    if(Number(getComputedStyle(o).opacity)<0.05 || group&&
+                        (getComputedStyle(group).display==='none'||getComputedStyle(group).visibility!=='visible'||
+                         Number(getComputedStyle(group).opacity)<0.05))continue;
+                    if(group&&sensitive.test(group.label))return null;
+                    const t=clean(o.label,96);
+                    if(!t||t!==o.label.trim()||sensitive.test(t)||sensitiveNumber(t)||o.value.length>256||
+                        sensitive.test(o.value)||sensitiveNumber(o.value)||options.some(x=>x.label===t))return null;
+                    options.push({e:o,label:t,index:o.index});
+                }
+                if(!options.length)return null;
+            }
+            if(kind==='checkbox'){
+                if(e.value.length>256||sensitive.test(e.value)||sensitiveNumber(e.value))return null;
+                checked=e.checked;
+            }
+            return {kind,label:text,click:kind==='button'||kind==='link',fill:kind==='text',options,checked,
+                fingerprint:JSON.stringify([kind,text,e.id,e.name,e.type,e.getAttribute('autocomplete'),e instanceof HTMLAnchorElement?e.href:null,e.getAttribute('target'),document.querySelector('base[target]')?.target,checked,kind==="checkbox"?e.value:null,kind==="select"?e.selectedIndex:null,options.map(o=>[o.index,o.label,o.e.value])])};
         };
         """;
 
@@ -186,12 +236,12 @@ public sealed partial class TabSurface
         if(typeof globalThis.linoAgentSnapshotKey==='string')delete globalThis[globalThis.linoAgentSnapshotKey];
         globalThis.linoAgentSnapshotKey=key;
         const refs=[], controls=[];
-        const candidates=document.querySelectorAll('button,a[href],input');
+        const candidates=document.querySelectorAll('button,a[href],input,select');
         for(let i=0;i<Math.min(candidates.length,512)&&controls.length<32;i++){
             const e=candidates[i], d=describe(e);
             if(!d)continue;
-            refs.push({e,fingerprint:d.fingerprint});
-            controls.push({i:controls.length,kind:d.kind,label:d.label,click:d.click,fill:d.fill});
+            refs.push({e,fingerprint:d.fingerprint,options:d.options.map(o=>o.e)});
+            controls.push({i:controls.length,kind:d.kind,label:d.label,click:d.click,fill:d.fill,choices:d.options.map(o=>o.label),checked:d.checked});
         }
         globalThis[key]=refs;
         // Only ordinary visible text nodes, no input values, HTML, attributes, frames,
@@ -219,9 +269,9 @@ public sealed partial class TabSurface
         })()
         """;
 
-    private static string BuildActionScript(string url,string key,int index,string? value,long deadline) =>
+    private static string BuildActionScript(string url,string key,int index,string? value,int? choice,bool? desired,long deadline) =>
         "(()=>{const expected="+JsonSerializer.Serialize(url)+", key="+JsonSerializer.Serialize(key)+
-        ", index="+index.ToString(System.Globalization.CultureInfo.InvariantCulture)+", value="+JsonSerializer.Serialize(value)+", deadline="+deadline.ToString(System.Globalization.CultureInfo.InvariantCulture)+";" +
+        ", index="+index.ToString(System.Globalization.CultureInfo.InvariantCulture)+", value="+JsonSerializer.Serialize(value)+", choice="+JsonSerializer.Serialize(choice)+", desired="+JsonSerializer.Serialize(desired)+", deadline="+deadline.ToString(System.Globalization.CultureInfo.InvariantCulture)+";" +
         AgentDomHelpers + """
         if(Date.now()>=deadline||location.href!==expected||document.readyState==='loading')return false;
         const refs=globalThis[key];
@@ -229,6 +279,22 @@ public sealed partial class TabSurface
         if(!Array.isArray(refs)||!refs[index])return false;
         const target=refs[index],e=target.e,d=describe(e);
         if(!d||target.fingerprint!==d.fingerprint||Date.now()>=deadline)return false;
+        if(d.kind==='select'&&Number.isInteger(choice)){
+            const o=d.options[choice];
+            if(!o||!Array.isArray(target.options)||target.options.length!==d.options.length||
+                target.options.some((ref,i)=>ref!==d.options[i].e))return false;
+            Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'selectedIndex').set.call(e,o.index);
+            e.dispatchEvent(new Event('input',{bubbles:true,composed:true}));
+            e.dispatchEvent(new Event('change',{bubbles:true}));
+            return true;
+        }
+        if(d.kind==='checkbox'&&typeof desired==='boolean'){
+            if(d.checked===desired)return true;
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'checked').set.call(e,desired);
+            e.dispatchEvent(new Event('input',{bubbles:true,composed:true}));
+            e.dispatchEvent(new Event('change',{bubbles:true}));
+            return true;
+        }
         if(value===null&&d.click){
             HTMLElement.prototype.click.call(e);
             return true;

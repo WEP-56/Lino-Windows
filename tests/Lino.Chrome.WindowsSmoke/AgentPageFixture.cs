@@ -114,7 +114,7 @@ static partial class Program
             {
                 UseShellExecute=false, RedirectStandardInput=true,RedirectStandardOutput=true,CreateNoWindow=true
             }) ?? throw new InvalidOperationException("Could not start the shipping Agent helper.");
-            using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(75));
+            using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(110));
             var token=timeout.Token;
             int rpcId=0;
             try
@@ -122,7 +122,7 @@ static partial class Program
                 var init=await Exchange("initialize",new JsonObject { ["protocolVersion"]="2025-06-18" });
                 Check(init["result"]?["protocolVersion"] is not null,"real shipping MCP initialized over stdio");
                 var advertised=(await Exchange("tools/list",new JsonObject()))["result"]?["tools"] as JsonArray;
-                Check(advertised is not null && new[]{"lino_request_page_read","lino_request_page_click","lino_request_page_fill","lino_request_page_scroll","lino_page_result"}.All(
+                Check(advertised is not null && new[]{"lino_request_page_read","lino_request_page_click","lino_request_page_fill","lino_request_page_scroll","lino_request_page_select","lino_request_page_check","lino_page_result"}.All(
                     name=>advertised.Any(tool=>(string?)tool?["name"]==name)),"shipping MCP advertises page tools");
                 await ExpectTool("lino_request_page_read",Args(),true,"[SESSION_REQUIRED]");
                 await ExpectTool("lino_connect",new JsonObject(),false,"Nothing was granted yet.");
@@ -183,18 +183,62 @@ static partial class Program
                 await McpProposal("lino_request_page_scroll",ScrollArgs("up"),true,false,"Observed delta: -400 CSS pixels");
                 await Until(()=>state.Title=="Agent scroll 0","actual native page scrollY returned to zero");
                 await McpProposal("lino_request_page_read",Args(),true,false,"AGENT-SCROLL-TOP");
+                surface.Navigate(server.Origin+"/agent-choice");
+                await Until(()=>state is {IsLoading:false,Error:null,Title:"Agent choice ready"} && state.TabId==tab,
+                    "owned native select and checkbox fixture loaded");
+                var options=ReadObservation(await McpProposal("lino_request_page_read",Args(),true,false,"AGENT-CHOICE-READY"));
+                Check(options["controls"]!.AsArray().Count==2 && !options.ToJsonString().Contains("opaque-") &&
+                    !options.ToJsonString().Contains("HIDDEN-OPTION-MARKER") && !options.ToJsonString().Contains("DISABLED-OPTION-MARKER") &&
+                    !options.ToJsonString().Contains("PRIVATE-SELECT-MARKER") &&
+                    (bool?)options["controls"]!.AsArray().Single(c=>(string?)c?["label"]=="Show grid")!["checked"]==false,
+                    "select exposes only bounded usable labels and checkbox state, never raw option values or secret controls");
+                var selection=SelectArgs(options,"Detailed");
+                await McpProposal("lino_request_page_select",selection,false,true,"[PAGE_DECLINED]");
+                Check(state.Title=="Agent choice ready","denied select applied no mutation");
+                options=ReadObservation(await McpProposal("lino_request_page_read",Args(),true,false,"AGENT-CHOICE-READY"));
+                await McpProposal("lino_request_page_select",SelectArgs(options,"Detailed"),true,false,"approved page command was dispatched");
+                await Until(()=>state.Title=="Agent selected opaque-B","actual select change handler observed requested choice");
+                options=ReadObservation(await McpProposal("lino_request_page_read",Args(),true,false,"AGENT-CHOICE-READY"));
+                var checkbox=Args(Target(options,"Show grid"));checkbox["checked"]=true;
+                await McpProposal("lino_request_page_check",checkbox,false,true,"[PAGE_DECLINED]");
+                Check(state.Title=="Agent selected opaque-B","denied checkbox left DOM unchanged");
+                options=ReadObservation(await McpProposal("lino_request_page_read",Args(),true,false,"AGENT-CHOICE-READY"));
+                checkbox=Args(Target(options,"Show grid"));checkbox["checked"]=true;
+                await McpProposal("lino_request_page_check",checkbox,true,false,"approved page command was dispatched");
+                await Until(()=>state.Title=="Agent checked true","actual checkbox change handler observed checked state");
+                options=ReadObservation(await McpProposal("lino_request_page_read",Args(),true,false,"AGENT-CHOICE-READY"));
+                Check((bool?)options["controls"]!.AsArray().Single(c=>(string?)c?["label"]=="Show grid")!["checked"]==true,"fresh read confirms changed checkbox");
+                checkbox=Args(Target(options,"Show grid"));checkbox["checked"]=false;
+                await McpProposal("lino_request_page_check",checkbox,true,false,"approved page command was dispatched");
+                await Until(()=>state.Title=="Agent checked false","actual checkbox returns to unchecked");
+                options=ReadObservation(await McpProposal("lino_request_page_read",Args(),true,false,"AGENT-CHOICE-READY"));
+                selection=SelectArgs(options,"Compact");
+                await McpProposal("lino_request_page_select",selection,true,true,"[PAGE_STALE]",async()=>{
+                    // Test-only mutation of the exact owned synthetic document during its consent dialog.
+                    var view=((System.Windows.Controls.Grid)surface.Content).Children
+                        .OfType<Microsoft.Web.WebView2.Wpf.WebView2>().Single(v=>v.CoreWebView2?.Source==server.Origin+"/agent-choice");
+                    await view.CoreWebView2.ExecuteScriptAsync("document.getElementById('format').options[0].value='changed'");
+                });
+                Check(state.Title=="Agent checked false","stale changed option did not dispatch");
                 await ExpectTool("lino_disconnect",new JsonObject(),false,"Local connection revoked.");
                 await ExpectTool("lino_request_page_read",Args(),true,"[SESSION_REQUIRED]");
                 client.StandardInput.Close();
                 await client.WaitForExitAsync(token);
                 Check(client.ExitCode==0,"shipping MCP shutdown completes");
-                Console.WriteLine("PASS shipping lino-agent stdio: real native connection, page read/click/fill, one-time result receipts, scoped same-origin navigation, exact viewport scroll, fresh refs and revoke.");
+                Console.WriteLine("PASS shipping lino-agent stdio: real native connection, page read/click/fill, one-time result receipts, scoped same-origin navigation, exact viewport scroll, single-select/checkbox, stale choice rejection, fresh refs and revoke.");
             }
             finally
             {
                 if(!client.HasExited)client.Kill();
             }
 
+            JsonObject SelectArgs(JsonObject observed,string label)
+            {
+                var control=observed["controls"]!.AsArray().Single(c=>(string?)c?["label"]=="Display format")!;
+                var args=Args(Guid.Parse((string)control["target"]!));
+                args["choice"]=control["choices"]!.AsArray().Single(c=>(string?)c?["label"]==label)!["choice"]!.DeepClone();
+                return args;
+            }
             JsonObject ScrollArgs(string direction)
             {
                 var args=Args(); args["direction"]=direction;return args;
@@ -231,7 +275,7 @@ static partial class Program
                 Check(outcome.Error==error&&outcome.Text.Contains(marker,StringComparison.Ordinal),"shipping MCP "+name+" reports "+marker);
                 return outcome.Text;
             }
-            async Task<string> McpProposal(string name,JsonObject args,bool accept,bool error,string marker)
+            async Task<string> McpProposal(string name,JsonObject args,bool accept,bool error,string marker,Func<Task>? whilePrompt=null)
             {
                 cooldown.SetValue(null,null);
                 string proposal=await ExpectTool(name,args,false,"No page action has run.");
@@ -240,7 +284,7 @@ static partial class Program
                 int index=proposal.IndexOf("with receipt ",StringComparison.Ordinal);
                 Check(index>=0&&Guid.TryParseExact(proposal.AsSpan(index+13,36),"D",out _),"shipping MCP returns complete receipt ID");
                 string receipt=proposal.Substring(index+13,36);
-                await Answer(accept);
+                await Answer(accept,whilePrompt);
                 JsonObject Query()=>new() { ["receipt"]=receipt };
                 (bool Error,string Text) outcome=(false,"");
                 for(int i=0;i<100;i++)

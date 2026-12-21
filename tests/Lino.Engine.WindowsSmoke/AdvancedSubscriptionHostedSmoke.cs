@@ -33,19 +33,24 @@ internal static class AdvancedSubscriptionHostedSmoke
         using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(80));var token=timeout.Token;
         var resources=new ResourceDictionary{Source=new Uri("pack://application:,,,/LinoBrowser;component/Visual/Chrome.xaml")};
         Application.Current.Resources.MergedDictionaries.Add(resources);
-        using var profile=new BrowserProfile(":memory:",new BrowserSettings{OnboardingComplete=true,Language="en"});
         var directory=Directory.CreateTempSubdirectory("Lino-Advanced-Import-");string database=Path.Combine(directory.FullName,"browser.db");
         string url="https://raw.githubusercontent.com/WEP-56/Lino-Windows/"+commit+"/tests/Lino.Privacy.Checks/remote-advanced-subscription-fixture.txt";
+        var ordinary=SavedProxyProfiles.Create("Existing ordinary route","socks5://ordinary-fixture.invalid:1080",[]);
+        var sourceId=Guid.NewGuid();var source=new ProxySubscriptionSource(sourceId,"Owned advanced HTTPS source",VaultDpapi.ProtectSubscriptionUrl(url,sourceId));
+        ProxySubscriptionSnapshot sources;
+        using(var seed=new BrowserStore(database))
+        {
+            var settings=seed.LoadSettings();settings.OnboardingComplete=true;settings.RestoreSession=true;settings.Language="en";settings.SavedProxies=[ordinary];seed.SaveSettings(settings);
+            var session=seed.LoadSession();session.Spaces.Single().Preferences[SavedProxyProfiles.Preference]=ordinary.Id.ToString("D");seed.SaveSession(session);
+            sources=seed.SaveProxySubscriptionSources(seed.LoadProxySubscriptionSources(),[source]);
+        }
+        using var profile=new BrowserProfile(database);var store=profile.Store;
         var owner=new MainWindow(profile);owner.Show();await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        bool ownerClosed=false;
         try
         {
             CheckParser(directory.FullName);
-            using(var store=new BrowserStore(database))
             {
-                var settings=store.LoadSettings();var ordinary=SavedProxyProfiles.Create("Existing ordinary route","socks5://ordinary-fixture.invalid:1080",[]);settings.SavedProxies=[ordinary];store.SaveSettings(settings);
-                var session=store.LoadSession();session.Spaces.Single().Preferences[SavedProxyProfiles.Preference]=ordinary.Id.ToString("D");store.SaveSession(session);
-                var sourceId=Guid.NewGuid();var source=new ProxySubscriptionSource(sourceId,"Owned advanced HTTPS source",VaultDpapi.ProtectSubscriptionUrl(url,sourceId));
-                var sources=store.SaveProxySubscriptionSources(store.LoadProxySubscriptionSources(),[source]);
                 var original=store.LoadManagedProxyNodes();
                 foreach(bool save in new[]{false,true})
                 {
@@ -81,7 +86,7 @@ internal static class AdvancedSubscriptionHostedSmoke
                         }
                         finally{if(manager.IsVisible)manager.Close();}
                     },DispatcherPriority.Background);
-                    try {SavedManagedProxyNodesDialog.Manage(owner,store,fixtureAllowImport:!SavedManagedProxyNodesDialog.AdvancedImportEnabled);}
+                    try {owner.OpenSavedManagedProxyNodes(owner);}
                     finally{if(automation.Status==DispatcherOperationStatus.Pending)automation.Abort();}
                     await automation.Task;
                     if(store.LoadManagedProxyNodes().Nodes.Count!=(save?5:0))throw new InvalidOperationException("Advanced import Cancel/Save boundary failed.");
@@ -102,6 +107,7 @@ internal static class AdvancedSubscriptionHostedSmoke
                 var duplicate=AdvancedProxyImportDialog.Protect(batch,catalog.Nodes);
                 if(duplicate.Nodes.Count!=0 || duplicate.Duplicate!=6 || duplicate.Unsupported!=3)throw new InvalidOperationException("Repeat refresh replaced a saved credential.");
             }
+            owner.Close();ownerClosed=true;profile.Dispose();
             using(var reopened=new BrowserStore(database))
             {
                 if(reopened.LoadManagedProxyNodes().Nodes.Count!=5)throw new InvalidOperationException("Protected imported nodes did not reopen.");
@@ -116,7 +122,7 @@ internal static class AdvancedSubscriptionHostedSmoke
             }
             Console.WriteLine("PASS actual advanced saved-source HTTPS Fetch, five typed protected nodes, unsupported/duplicate rejected, preview/Cancel no writes, separate Save/DPAPI reopen, repeat refresh additive only and no raw secrets/labels.");
         }
-        finally {owner.Close();Application.Current.Resources.MergedDictionaries.Remove(resources);directory.Delete(true);}
+        finally {if(!ownerClosed)owner.Close();profile.Dispose();Application.Current.Resources.MergedDictionaries.Remove(resources);directory.Delete(true);}
     }
     private static void CheckParser(string directory)
     {

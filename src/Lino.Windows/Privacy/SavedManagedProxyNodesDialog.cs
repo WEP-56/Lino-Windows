@@ -15,7 +15,7 @@ internal static class SavedManagedProxyNodesDialog
     private sealed record Row(SavedManagedProxyNode Node,string Label);
     private static Row Present(SavedManagedProxyNode node)=>new(node,$"{node.Name} — {node.Protocol} · {node.Endpoint["https://".Length..]}");
 
-    internal static readonly bool AdvancedImportEnabled=false;
+    internal static readonly bool AdvancedImportEnabled=true;
     internal static void Manage(Window owner,BrowserStore store,bool fixtureAllowImport=false)
     {
         var before=store.LoadManagedProxyNodes();

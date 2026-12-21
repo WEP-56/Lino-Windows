@@ -87,7 +87,22 @@ sealed class ContentFullscreenFixture : IDisposable
                     <a href="https://example.invalid/">Foreign link</a>
                     """ : destination=="/agent-navigation-destination" ?
                     "<!doctype html><title>Agent navigation destination</title><p>AGENT-NAVIGATION-DESTINATION</p>"
-                    : destination=="/agent-scroll" ? """
+                    : destination=="/agent-choice" ? """
+                    <!doctype html><meta charset=utf-8><title>Agent choice ready</title>
+                    <p>AGENT-CHOICE-READY</p>
+                    <label for="format">Display format</label>
+                    <select id="format"><option value="opaque-A">Compact</option><option value="opaque-B">Detailed</option>
+                    <option hidden value="unseen">HIDDEN-OPTION-MARKER</option><option disabled>DISABLED-OPTION-MARKER</option></select>
+                    <label><input type="checkbox" id="grid" value="opaque-C"> Show grid</label>
+                    <select aria-label="Secret selector"><option>PRIVATE-SELECT-MARKER</option></select>
+                    <select aria-label="Multiple choices" multiple><option>Multi option</option></select>
+                    <label><input type="checkbox" name="token"> Sensitive toggle</label>
+                    <script>
+                    const f=document.getElementById('format'),g=document.getElementById('grid');
+                    f.onchange=()=>document.title='Agent selected '+f.value;
+                    g.onchange=()=>document.title='Agent checked '+g.checked;
+                    </script>
+                    """ : destination=="/agent-scroll" ? """
                     <!doctype html><meta charset=utf-8><title>Agent scroll ready</title>
                     <style>html{scroll-behavior:auto}body{margin:0;height:2000px;font:16px sans-serif}
                     #top{position:absolute;left:20px;top:12px}#action{position:absolute;left:20px;top:48px}

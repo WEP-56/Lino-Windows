@@ -80,7 +80,7 @@ int calls = 0;
 Task<JsonObject> Call(JsonObject req) { calls++; return Task.FromResult(AgentContract.Query(req, spaces)); }
 Task<JsonObject?> Rpc(string json) => Mcp.Handle(JsonNode.Parse(json), Call);
 Check(await Rpc("""{"jsonrpc":"2.0","method":"notifications/initialized"}""") == null, "notification");
-Check((await Rpc("""{"jsonrpc":"2.0","id":"abc","method":"tools/list"}"""))!["result"]!["tools"]!.AsArray().Count == 14, "advertised tools including explicit connect and disconnect");
+Check((await Rpc("""{"jsonrpc":"2.0","id":"abc","method":"tools/list"}"""))!["result"]!["tools"]!.AsArray().Count == 16, "advertised tools including explicit connect and disconnect");
 Check((await Rpc("""{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"lino_tab","arguments":{"action":"list","space":"s1"}}}"""))!["result"]!["content"]![0]!["text"]?.ToString().Contains("sub.example") == true, "MCP reads actual scope");
 Check((await Rpc("""{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"lino_tab","arguments":{"action":"open"}}}"""))!["error"] != null && calls == 1,"read-only method boundary");
 var focusArgs = new JsonObject {
@@ -212,6 +212,21 @@ foreach(var bad in new[]{"left","DOWN","down 2000","", "1"})
 }
 scrollArgs["direction"]="up";scrollArgs["delta"]=10000;forwarded=null;
 Check((await FocusRpc(scrollArgs,"lino_request_page_scroll"))!["error"]!=null&&forwarded==null,"client-selected scroll delta denied");
+var choiceArgs=new JsonObject { ["space"]=focusArgs["space"]!.DeepClone(),["tab"]=focusArgs["tab"]!.DeepClone(),
+    ["target"]=Guid.NewGuid().ToString(),["choice"]=Guid.NewGuid().ToString() };
+await FocusRpc(choiceArgs,"lino_request_page_select");
+Check((string?)forwarded?["method"]=="page.request_select"&&AgentContract.ReadPageRequest(forwarded!,out var choice)&&
+    choice is {Choice:not null,Checked:null,Value:null},"strict select choice proposal");
+choiceArgs["choice"]="hidden value";forwarded=null;
+Check((await FocusRpc(choiceArgs,"lino_request_page_select"))!["error"]!=null&&forwarded is null,"raw select option value denied");
+choiceArgs.Remove("choice");choiceArgs["checked"]=true;
+await FocusRpc(choiceArgs,"lino_request_page_check");
+Check((string?)forwarded?["method"]=="page.request_check"&&AgentContract.ReadPageRequest(forwarded!,out var check)&&
+    check is {Checked:true,Choice:null,Value:null},"strict checkbox state proposal");
+choiceArgs["checked"]="true";forwarded=null;
+Check((await FocusRpc(choiceArgs,"lino_request_page_check"))!["error"]!=null&&forwarded is null,"string state rejected");
+choiceArgs["checked"]=false;choiceArgs["selector"]="#private";forwarded=null;
+Check((await FocusRpc(choiceArgs,"lino_request_page_check"))!["error"]!=null&&forwarded is null,"arbitrary checkbox selector rejected");
 using var ms = new MemoryStream();
 await AgentContract.WriteAsync(ms,list,AgentContract.ReplyLimit,default); ms.Position=0;
 Check(JsonNode.DeepEquals(list,await AgentContract.ReadAsync(ms,AgentContract.ReplyLimit,default)),"frame round trip");

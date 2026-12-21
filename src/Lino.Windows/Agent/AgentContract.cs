@@ -48,15 +48,15 @@ internal static class AgentContract
 
 
     internal const int MaxPageValue=240, PageScrollPixels=400;
-    internal sealed record PageRequest(string Method,Guid Space,Guid Tab,Guid? Target,string? Value,string? Direction=null);
-    internal static bool IsPageRequest(string method) => method is "page.request_read" or "page.request_click" or "page.request_fill" or "page.request_scroll" or "page.result";
+    internal sealed record PageRequest(string Method,Guid Space,Guid Tab,Guid? Target,string? Value,string? Direction=null,Guid? Choice=null,bool? Checked=null);
+    internal static bool IsPageRequest(string method) => method is "page.request_read" or "page.request_click" or "page.request_fill" or "page.request_scroll" or "page.request_select" or "page.request_check" or "page.result";
     internal static bool ReadPageRequest(JsonObject req,out PageRequest? proposal)
     {
         proposal=null;
         if (req["method"] is not JsonValue m || !m.TryGetValue<string>(out var method) ||
             !IsPageRequest(method) || method=="page.result") return false;
-        bool read=method=="page.request_read",fill=method=="page.request_fill",scroll=method=="page.request_scroll";
-        if (req.Count!=(read?3:fill?5:4) || !ReadId(req["space"],out var space) || !ReadId(req["tab"],out var tab))return false;
+        bool read=method=="page.request_read",fill=method=="page.request_fill",scroll=method=="page.request_scroll",select=method=="page.request_select",check=method=="page.request_check";
+        if (req.Count!=(read?3:fill||select||check?5:4) || !ReadId(req["space"],out var space) || !ReadId(req["tab"],out var tab))return false;
         Guid? target=null;
         if(!read&&!scroll)
         {
@@ -83,7 +83,19 @@ internal static class AgentContract
             }
             catch(InvalidOperationException){return false;}
         }
-        proposal=new(method,space,tab,target,value,direction);
+        Guid? choice=null;
+        bool? desired=null;
+        if(select)
+        {
+            if(!ReadId(req["choice"],out var option))return false;
+            choice=option;
+        }
+        if(check)
+        {
+            if(req["checked"] is not JsonValue checkedValue || !checkedValue.TryGetValue<bool>(out bool state))return false;
+            desired=state;
+        }
+        proposal=new(method,space,tab,target,value,direction,choice,desired);
         return true;
     }
 
