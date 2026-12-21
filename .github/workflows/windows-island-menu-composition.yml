@@ -55,7 +55,18 @@ jobs:
               $packaging = $xml.SelectSingleNode('/*[local-name()="resources"]/*[local-name()="packaging"]')
               if ($packaging) { [void]$packaging.ParentNode.RemoveChild($packaging) }
               $xml.Save($config)
-              & $makepri.FullName new /pr $new /cf $config /of $merged
+              # Merge only the SDK PRI files. The publish tree also contains
+              # loose assets already represented by those compiled indexes;
+              # indexing both causes PRI277 duplicate NoiseAsset resource.
+              $mergeRoot = Join-Path $env:RUNNER_TEMP 'lino-island-pri-inputs'
+              New-Item -ItemType Directory -Path $mergeRoot -ErrorAction Stop | Out-Null
+              $indexes = @(Get-ChildItem -LiteralPath $new -File -Filter '*.pri')
+              if ($indexes.Count -eq 0) { throw 'No top-level PRI inputs to merge.' }
+              $indexes | ForEach-Object {
+                "Merging existing SDK resource index $($_.Name)"
+                Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $mergeRoot $_.Name)
+              }
+              & $makepri.FullName new /pr $mergeRoot /cf $config /of $merged
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
               Copy-Item -LiteralPath $merged -Destination $rootPri
               "Generated unpackaged root PRI from published SDK resources: $((Get-Item -LiteralPath $rootPri).Length) bytes"

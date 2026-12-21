@@ -95,7 +95,7 @@ static wstring Validate(const wstring&raw,const std::optional<Installed>&origina
     if(current){if(!Same(path,current->path))Fail(L"An existing installation must keep its current folder. To move it, uninstall first and reinstall.",L"旧安装必须保留当前目录；如需迁移，请先卸载再安装。");if(Version(current->version)>Version(LINO_SETUP_VERSION))Fail(L"A newer Lino version is already installed. Downgrade is not supported by this installer.",L"已安装更新版本，安装程序不支持降级。");}
     else if(!EmptyDirectory(path))Fail(L"Choose a new or empty dedicated folder. Setup will not overwrite unrelated files.",L"请选择新建或空的专用目录，安装程序不会覆盖无关文件。");return path;
 }
-static wstring Text(HWND dialog,int id){auto count=GetWindowTextLengthW(GetDlgItem(dialog,id));if(count>220)Fail(L"Installation path is too long.",L"安装路径过长。");std::vector<wchar_t>buf(count+1);GetDlgItemTextW(dialog,id,buf.data(),(int)buf.size());if(size%sizeof(wchar_t)!=0||wcsnlen_s(buf.data(),buf.size())!=size/sizeof(wchar_t)-1)Fail(L"Invalid installation registry value.",L"安装注册信息无效。");return wstring(buf.data());}
+static wstring Text(HWND dialog,int id){auto count=GetWindowTextLengthW(GetDlgItem(dialog,id));if(count>220)Fail(L"Installation path is too long.",L"安装路径过长。");std::vector<wchar_t>buf(count+1);GetDlgItemTextW(dialog,id,buf.data(),(int)buf.size());return wstring(buf.data());}
 struct UiState{wstring path;std::optional<Installed> installed;};
 static void Report(HWND owner,const wstring&message){MessageBoxW(owner,message.c_str(),L"Lino Setup",MB_OK|MB_ICONWARNING);}
 static void Browse(HWND hwnd,UiState&state){
