@@ -34,7 +34,7 @@ jobs:
           $source = (Resolve-Path "$project/CompositionTarget.cpp").Path
           $winrt = (Resolve-Path "$project/WinRtCompositionTarget.cpp").Path
           $out = Join-Path (Resolve-Path "$project/bin/Release/net10.0-windows").Path 'LinoDCompProbe.dll'
-          $build = 'call "' + $vcvars + '" && cl /nologo /EHsc /std:c++17 /LD /Fe:"' + $out + '" "' + $source + '" "' + $winrt + '" dcomp.lib user32.lib CoreMessaging.lib windowsapp.lib'
+          $build = 'call "' + $vcvars + '" && cl /nologo /EHsc /std:c++20 /LD /Fe:"' + $out + '" "' + $source + '" "' + $winrt + '" dcomp.lib user32.lib CoreMessaging.lib windowsapp.lib'
           cmd.exe /d /s /c $build
           exit $LASTEXITCODE
       - name: Run native direct composition feasibility probe
