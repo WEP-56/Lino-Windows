@@ -1,0 +1,18 @@
+#include <windows.h>
+#include "resource.h"
+IDI_LINO ICON "Lino.ico"
+1 RT_MANIFEST "setup.manifest"
+IDR_VELOPACK RCDATA "payload.exe"
+IDD_SETUP DIALOGEX 0, 0, 330, 152
+STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Install Lino Browser"
+FONT 9, "Segoe UI"
+BEGIN
+    LTEXT "Choose where Lino Browser is installed.", IDC_INTRO, 14, 12, 302, 26
+    LTEXT "Installation folder", IDC_PATHLABEL, 14, 45, 302, 12
+    EDITTEXT IDC_PATH, 14, 60, 249, 15, ES_AUTOHSCROLL | WS_TABSTOP
+    PUSHBUTTON "Browse...", IDC_BROWSE, 268, 60, 48, 15
+    LTEXT "Your browser data stays separate from the installation directory.", IDC_NOTE, 14, 82, 302, 37
+    DEFPUSHBUTTON "Install", IDOK, 208, 124, 52, 18
+    PUSHBUTTON "Cancel", IDCANCEL, 264, 124, 52, 18
+END

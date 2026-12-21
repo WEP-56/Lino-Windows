@@ -1,0 +1,27 @@
+name: Windows Setup destination picker proof
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  setup-path:
+    if: github.repository == 'WEP-56/Lino-Windows' && github.ref == 'refs/heads/main'
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - name: Require disposable hosted Windows
+        if: runner.environment != 'github-hosted'
+        shell: pwsh
+        run: throw 'Hosted runner required.'
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - name: Ensure WebView2 for actual first run
+        shell: pwsh
+        run: ./scripts/ensure-webview2-ci.ps1
+      - name: Actual Setup UI, custom location, upgrade and uninstall
+        shell: pwsh
+        run: ./scripts/test-setup-path-hosted.ps1 -DisposableRunner

@@ -1,0 +1,8 @@
+#define IDD_SETUP 100
+#define IDR_VELOPACK 101
+#define IDC_INTRO 1001
+#define IDC_PATH 1002
+#define IDC_BROWSE 1003
+#define IDC_NOTE 1004
+#define IDC_PATHLABEL 1005
+#define IDI_LINO 1

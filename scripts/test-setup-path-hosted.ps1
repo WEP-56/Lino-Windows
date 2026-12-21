@@ -1,0 +1,173 @@
+[CmdletBinding()]
+param([Parameter(Mandatory)][switch]$DisposableRunner)
+$ErrorActionPreference='Stop'
+$PSNativeCommandUseErrorActionPreference=$true
+if(!$IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+   $env:GITHUB_REPOSITORY -cne 'WEP-56/Lino-Windows' -or $env:GITHUB_REF -cne 'refs/heads/main' -or
+   $env:GITHUB_WORKFLOW_REF -cne 'WEP-56/Lino-Windows/.github/workflows/windows-setup-path.yml@refs/heads/main'){
+  throw 'Installer acceptance requires the dedicated disposable GitHub-hosted Windows runner.'
+}
+$repo=Split-Path $PSScriptRoot -Parent
+$root=Join-Path $env:RUNNER_TEMP ('lino-setup-path-'+[guid]::NewGuid().ToString('N'))
+[IO.Directory]::CreateDirectory($root)|Out-Null
+$registry='HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\LinoBrowser.Windows'
+$data=Join-Path $env:LOCALAPPDATA 'LinoBrowser'
+$default=Join-Path $env:LOCALAPPDATA 'LinoBrowser.Windows'
+if((Test-Path -LiteralPath $registry) -or (Test-Path -LiteralPath $data) -or (Test-Path -LiteralPath $default)){
+  throw 'Expected a fresh disposable profile; refusing to reuse existing Lino data or installation.'
+}
+[IO.Directory]::CreateDirectory($data)|Out-Null
+$sentinel=Join-Path $data 'owned-install-test-sentinel.txt'
+$marker='retained profile sentinel '+[guid]::NewGuid().ToString('N')
+[IO.File]::WriteAllText($sentinel,$marker)
+$publish=Join-Path $root 'publish';$tools=Join-Path $root 'tools'
+& (Join-Path $repo 'scripts/build-windows.ps1') -Runtime win-x64 -Destination $publish
+& dotnet tool install vpk --version 1.2.161 --tool-path $tools
+function New-Setup([string]$version){
+  $package=Join-Path $root ('packages-'+$version)
+  & (Join-Path $tools 'vpk.exe') pack --packId LinoBrowser.Windows --packTitle 'Lino Browser (Windows port)' `
+    --packVersion $version --packDir $publish --outputDir $package --mainExe LinoBrowser.exe --runtime win-x64 --channel win-x64 --delta None --icon (Join-Path $repo 'src/Lino.Windows/Assets/Lino.ico') | Out-Host
+  $inner=@(Get-ChildItem -LiteralPath $package -File -Filter '*-Setup.exe')
+  if($inner.Count -ne 1){throw 'Expected one original Velopack Setup.'}
+  $wrapper=Join-Path $root ('Setup-'+$version+'.exe')
+  & (Join-Path $repo 'scripts/build-setup-wrapper.ps1') -VelopackSetup $inner[0].FullName -Destination $wrapper -Version $version | Out-Host
+  return $wrapper
+}
+# Two actual package manifests with the same published Lino payload exercise
+# installer identity/reinstall semantics, not application-version behavior.
+$first=New-Setup '0.1.13';$second=New-Setup '0.1.14'
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Collections.Generic;
+public static class LinoSetupUi {
+    public delegate bool EnumProc(IntPtr hwnd, IntPtr param);
+    [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb,IntPtr param);
+    [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr hwnd,EnumProc cb,IntPtr param);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd,out uint pid);
+    [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr dlg,int id);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr hwnd);
+    [DllImport("user32.dll",EntryPoint="GetWindowLongW")] public static extern int GetWindowLong(IntPtr hwnd,int index);
+    [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr hwnd,uint cmd);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode,EntryPoint="SendMessageW")] public static extern IntPtr SendText(IntPtr hwnd,uint msg,IntPtr wparam,string value);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode,EntryPoint="SendMessageW")] public static extern IntPtr ReadText(IntPtr hwnd,uint msg,IntPtr wparam,StringBuilder value);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr hwnd,StringBuilder value,int max);
+    [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hwnd,uint msg,IntPtr wparam,IntPtr lparam);
+    public static string Text(IntPtr hwnd){var text=new StringBuilder(4096);ReadText(hwnd,0x000D,new IntPtr(text.Capacity),text);return text.ToString();}
+    public static bool SetWindowText(IntPtr hwnd,string value){return SendText(hwnd,0x000C,IntPtr.Zero,value)!=IntPtr.Zero;}
+    public static IntPtr Find(uint pid,bool main) {
+        IntPtr result=IntPtr.Zero; EnumWindows((h,x)=>{
+            uint owner;GetWindowThreadProcessId(h,out owner);
+            if(owner!=pid||!IsWindowVisible(h))return true;
+            if(main?GetDlgItem(h,1002)!=IntPtr.Zero:GetDlgItem(h,1)!=IntPtr.Zero&&GetDlgItem(h,1002)==IntPtr.Zero){result=h;return false;}return true;
+        },IntPtr.Zero);return result;
+    }
+    public static IntPtr OwnedPicker(IntPtr owner,uint pid){
+        var h=GetWindow(owner,6);uint p;if(h==IntPtr.Zero||h==owner||!IsWindowVisible(h))return IntPtr.Zero;GetWindowThreadProcessId(h,out p);return p==pid?h:IntPtr.Zero;
+    }
+    public static string AllText(IntPtr hwnd){var texts=new List<string>();EnumChildWindows(hwnd,(h,x)=>{var v=Text(h);if(v.Length>0)texts.Add(v);return true;},IntPtr.Zero);return string.Join(" | ",texts);}
+    public static bool Command(IntPtr hwnd,int id){return PostMessage(hwnd,0x111,new IntPtr(id),IntPtr.Zero);}
+}
+'@
+function Wait-Until([scriptblock]$condition,[int]$seconds=20,[string]$description='condition'){
+  $deadline=[DateTime]::UtcNow.AddSeconds($seconds)
+  do {$value=& $condition;if($value){return $value};Start-Sleep -Milliseconds 50}while([DateTime]::UtcNow -lt $deadline)
+  throw "Timed out waiting for $description."
+}
+function Run-Silent($setup,$path,$log){
+  $arguments=@('--silent');if($path){$arguments+=@('--installto',('"{0}"' -f $path))};if($log){$arguments+=@('--log',('"{0}"' -f $log))}
+  $process=Start-Process -FilePath $setup -ArgumentList $arguments -WindowStyle Hidden -PassThru
+  if(!$process.WaitForExit(150000)){throw 'Silent wrapper exceeded 150 seconds.'};return $process.ExitCode
+}
+function Launch-Dialog($setup){
+  $process=Start-Process -FilePath $setup -WindowStyle Normal -PassThru
+  $hwnd=Wait-Until { $h=[LinoSetupUi]::Find([uint32]$process.Id,$true);if($h -ne [IntPtr]::Zero){$h}else{if($process.HasExited){throw "Setup exited early ($($process.ExitCode))."}} } 25 'actual Setup path dialog'
+  return @{Process=$process;Window=$hwnd;Edit=[LinoSetupUi]::GetDlgItem($hwnd,1002);Browse=[LinoSetupUi]::GetDlgItem($hwnd,1003)}
+}
+function Assert-Installed($path,$version){
+  $reg=Get-ItemProperty -LiteralPath $registry
+  if($reg.InstallLocation -cne $path -or $reg.DisplayVersion -cne $version){throw 'Unexpected registered installation folder/version.'}
+  if($reg.UninstallString -cne ('"{0}" --uninstall' -f (Join-Path $path 'Update.exe'))){throw 'Unexpected uninstall command.'}
+  $main=Join-Path $path 'current/LinoBrowser.exe'
+  if(!(Test-Path -LiteralPath $main -PathType Leaf) -or (Get-FileHash -LiteralPath $main).Hash -ne (Get-FileHash -LiteralPath (Join-Path $publish 'LinoBrowser.exe')).Hash){throw 'Installed payload is not the actual published Lino executable.'}
+  if([IO.File]::ReadAllText($sentinel) -ne $marker){throw 'Browser data sentinel changed.'}
+}
+function Test-Shortcuts($path,[bool]$present){
+  $shell=New-Object -ComObject WScript.Shell
+  $folders=@([Environment]::GetFolderPath('Programs'),[Environment]::GetFolderPath('DesktopDirectory'))|Where-Object {$_ -and (Test-Path -LiteralPath $_)}
+  $count=0
+  foreach($folder in $folders){foreach($file in Get-ChildItem -LiteralPath $folder -Filter '*.lnk' -File -Recurse -ErrorAction SilentlyContinue){
+    $target=$shell.CreateShortcut($file.FullName).TargetPath
+    if($target -and ($target.StartsWith($path+'\',[StringComparison]::OrdinalIgnoreCase))){$count++}
+  }}
+  if($present -and $count -lt 1){throw 'No real user shortcut points into the selected install folder.'}
+  if(!$present -and $count -ne 0){throw 'Uninstall left a shortcut to the removed installation.'}
+  Write-Host "Observed $count user shortcuts pointing into selected installation (expected present=$present)."
+}
+$target=Join-Path (Join-Path $root 'Custom install space 安装目录') 'Lino Browser'
+$bad=Join-Path $root 'unrelated folder';[IO.Directory]::CreateDirectory($bad)|Out-Null
+$foreign=Join-Path $bad 'do-not-delete.txt';[IO.File]::WriteAllText($foreign,'keep')
+if((Run-Silent $first $bad $null) -eq 0 -or [IO.File]::ReadAllText($foreign) -ne 'keep' -or (Test-Path -LiteralPath $registry)){throw 'Unknown nonempty folder was not refused.'}
+$link=Join-Path $root 'reparse destination';New-Item -ItemType Junction -Path $link -Target $bad|Out-Null
+if((Run-Silent $first (Join-Path $link 'new') $null) -eq 0 -or (Test-Path -LiteralPath (Join-Path $bad 'new'))){throw 'Reparse ancestor was not refused.'}
+if((Run-Silent $first $data $null) -eq 0 -or [IO.File]::ReadAllText($sentinel) -ne $marker){throw 'Browser data destination was not refused.'}
+Write-Host 'PASS native wrapper refuses unrelated nonempty, reparse and browser data paths before Velopack.'
+
+# First real dialog: verify default, open native folder picker and cancel it,
+# edit full destination and Cancel Setup. No target or database write.
+$ui=Launch-Dialog $first
+if([LinoSetupUi]::Text($ui.Edit) -cne $default){throw 'Default installation path differs from per-user Velopack folder.'}
+[LinoSetupUi]::Command($ui.Window,1003)|Out-Null
+$picker=Wait-Until { $h=[LinoSetupUi]::OwnedPicker($ui.Window,[uint32]$ui.Process.Id);if($h -ne [IntPtr]::Zero){$h} } 15 'native Browse folder picker'
+[LinoSetupUi]::PostMessage($picker,0x10,[IntPtr]::Zero,[IntPtr]::Zero)|Out-Null
+$null=Wait-Until { [LinoSetupUi]::IsWindowEnabled($ui.Window) -and [LinoSetupUi]::OwnedPicker($ui.Window,[uint32]$ui.Process.Id) -eq [IntPtr]::Zero } 15 'Browse cancellation'
+if([LinoSetupUi]::Text($ui.Edit) -cne $default){throw 'Canceling Browse changed the path.'}
+[LinoSetupUi]::SetWindowText($ui.Edit,$target)|Out-Null
+[LinoSetupUi]::Command($ui.Window,2)|Out-Null
+if(!$ui.Process.WaitForExit(15000) -or $ui.Process.ExitCode -ne 1602 -or (Test-Path -LiteralPath $target) -or (Test-Path -LiteralPath $registry)){throw 'Cancel Setup mutated data or launched install.'}
+Write-Host 'PASS actual path dialog default, native Browse open/cancel, edited path Setup Cancel: no installation.'
+
+# Actual visible Setup, edited Unicode path with spaces, explicit Install.
+$ui=Launch-Dialog $first
+[LinoSetupUi]::SetWindowText($ui.Edit,$target)|Out-Null
+[LinoSetupUi]::Command($ui.Window,1)|Out-Null
+$done=Wait-Until { $h=[LinoSetupUi]::Find([uint32]$ui.Process.Id,$false);if($h -ne [IntPtr]::Zero){$h}else{if($ui.Process.HasExited){throw "Interactive Setup exited early ($($ui.Process.ExitCode))."}} } 150 'actual installation completion'
+$doneText=[LinoSetupUi]::AllText($done)
+if($doneText -notmatch 'installed successfully'){[LinoSetupUi]::Command($done,1)|Out-Null;throw "Unexpected Setup dialog: $doneText"}
+[LinoSetupUi]::Command($done,1)|Out-Null
+if(!$ui.Process.WaitForExit(20000) -or $ui.Process.ExitCode -ne 0){throw 'Interactive Setup did not finish successfully.'}
+Assert-Installed $target '0.1.13';Test-Shortcuts $target $true
+Write-Host 'PASS actual UI custom Unicode/spaced path installation, original Velopack registration and shortcuts.'
+
+# Existing install dialog is locked; refusing alternate location does not
+# duplicate installation. Upgrade with the current package manifest at same root.
+$ui=Launch-Dialog $second
+if([LinoSetupUi]::Text($ui.Edit) -cne $target -or [LinoSetupUi]::IsWindowEnabled($ui.Browse) -or (([LinoSetupUi]::GetWindowLong($ui.Edit,-16) -band 0x800) -eq 0)){throw 'Existing installation did not retain its read-only destination.'}
+[LinoSetupUi]::Command($ui.Window,2)|Out-Null
+if(!$ui.Process.WaitForExit(15000) -or $ui.Process.ExitCode -ne 1602){throw 'Upgrade dialog Cancel failed.'}
+Assert-Installed $target '0.1.13'
+$alternate=Join-Path $root 'duplicate app'
+if((Run-Silent $second $alternate $null) -eq 0 -or (Test-Path -LiteralPath $alternate)){throw 'Setup permitted duplicate destination for existing installation.'}
+# Existing explicit browser registration path is modeled without changing OS
+# UserChoice. Same-location upgrade must not change it.
+$registration='HKCU:\Software\Classes\LinoBrowser.Windows.URL\shell\open\command'
+New-Item -Path $registration -Force|Out-Null
+$registeredCommand='"{0}" "%1"' -f (Join-Path $target 'current\LinoBrowser.exe')
+Set-Item -Path $registration -Value $registeredCommand
+$upgradeLog=Join-Path $root 'upgrade.log'
+if((Run-Silent $second $null $upgradeLog) -ne 0){if(Test-Path -LiteralPath $upgradeLog){Get-Content -LiteralPath $upgradeLog -Tail 20};throw 'Same-location upgrade failed.'}
+Assert-Installed $target '0.1.14';Test-Shortcuts $target $true
+if((Get-Item -LiteralPath $registration).GetValue('') -cne $registeredCommand){throw 'Same-root upgrade changed explicit browser protocol registration.'}
+if((Run-Silent $first $null $null) -eq 0){throw 'Older package was not refused.'}
+Assert-Installed $target '0.1.14'
+Write-Host 'PASS previous path read-only, Cancel unchanged, alternate/downgrade refused, actual same-root Velopack upgrade, preserved browser data and protocol command.'
+
+# Real registered updater owns uninstall. The browser data folder must remain.
+$quit=Start-Process -FilePath (Join-Path $target 'Update.exe') -ArgumentList @('--uninstall','--silent') -WindowStyle Hidden -PassThru
+if(!$quit.WaitForExit(120000) -or $quit.ExitCode -ne 0){throw 'Actual Velopack uninstall failed.'}
+$null=Wait-Until { (!(Test-Path -LiteralPath $registry)) -and (!(Test-Path -LiteralPath (Join-Path $target 'current/LinoBrowser.exe'))) } 35 'registered uninstall and payload removal'
+Test-Shortcuts $target $false
+if([IO.File]::ReadAllText($sentinel) -ne $marker){throw 'Uninstall erased browser data sentinel.'}
+Write-Host 'PASS actual Velopack quiet uninstall removes registration, payload and shortcuts, preserves browser data.'
