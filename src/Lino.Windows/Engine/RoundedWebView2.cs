@@ -82,7 +82,11 @@ internal sealed class RoundedWebView2 : WebView2
             if(clippedHandle==handle && SetWindowRgn(handle,0,true)!=0)clippedHandle=0;
             return;
         }
-        nint region=CreateRoundRectRgn(0,0,w,h,2*r,2*r);
+        // Native hosted evidence: the GDI round-rect effective right/bottom
+        // are one pixel short of its nominal arguments. Pass +1 to cover the
+        // actual w × h HWND, preserving both edge midpoints and clipped corners.
+        // The top union below remains a normal exclusive RECT of width w.
+        nint region=CreateRoundRectRgn(0,0,w+1,h+1,2*r,2*r);
         try
         {
             if(region!=0 && squareTop)
