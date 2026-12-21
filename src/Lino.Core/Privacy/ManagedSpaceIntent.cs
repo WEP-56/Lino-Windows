@@ -1,7 +1,7 @@
 namespace Lino.Core.Privacy;
 
 /// <summary>A validated route read, not an authorization to open a browser.</summary>
-public sealed record ManagedStartupRoute(SavedProxyProfile First,SavedProxyProfile? Second=null,SavedManagedProxyNode? AdvancedNode=null);
+public sealed record ManagedStartupRoute(SavedProxyProfile First,SavedProxyProfile? Second=null,SavedManagedProxyNode? AdvancedNode=null,SavedHttpAdvancedChain? MixedChain=null);
 
 /// <summary>A durable reservation, not an instruction to start a managed route.</summary>
 public static class ManagedSpaceIntent
@@ -11,6 +11,7 @@ public static class ManagedSpaceIntent
     private const string Version="reserved-v2";
     private const string HttpChainVersion="reserved-v3";
     private const string AdvancedVersion="reserved-v4";
+    private const string MixedVersion="reserved-v5";
 
     // Even an unknown or damaged value is reserved. Only absence permits an
     // ordinary browser; unrecognized configuration cannot open a direct route.
@@ -81,6 +82,26 @@ public static class ManagedSpaceIntent
             return raw==EncodeAdvanced(node)?new(new SavedProxyProfile(node.Id,node.Name,node.Endpoint),AdvancedNode:node):null;
         }
         catch(FormatException) {return null;}
+    }
+
+    internal static string EncodeMixed(SavedHttpAdvancedChain chain,SavedProxyProfile entry,SavedManagedProxyNode exit)
+    {
+        SavedHttpAdvancedChains.Validate([chain]);
+        if(!SavedHttpAdvancedChains.TryResolve(chain,[entry],[exit],out _,out _))throw new FormatException("Exact HTTP/VLESS pair required.");
+        string named=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(chain.Name)));
+        return $"{MixedVersion}|{chain.Id:N}|{named}|{entry.Id:N}|{entry.Endpoint}|{EncodeAdvanced(exit)}";
+    }
+
+    internal static ManagedStartupRoute? ResolveExactMixedRoute(IReadOnlyDictionary<string,string> preferences,
+        IReadOnlyList<SavedProxyProfile> ordinary,IReadOnlyList<SavedManagedProxyNode> nodes,IReadOnlyList<SavedHttpAdvancedChain> chains)
+    {
+        if(!preferences.TryGetValue(Preference,out var raw) || raw is null || raw.Length>720 ||
+            raw.Split('|',6) is not [MixedVersion,var idText,_,_,_,_] || !Guid.TryParseExact(idText,"N",out var id) ||
+            !CompatibleAdvancedPreferences(preferences,ordinary))return null;
+        var matches=chains.Where(chain=>chain.Id==id).Take(2).ToArray();
+        if(matches.Length!=1 || !SavedHttpAdvancedChains.TryResolve(matches[0],ordinary,nodes,out var entry,out var exit))return null;
+        try{return raw==EncodeMixed(matches[0],entry,exit)?new(entry,new SavedProxyProfile(exit.Id,exit.Name,exit.Endpoint),exit,matches[0]):null;}
+        catch(FormatException){return null;}
     }
 
     public static ManagedStartupRoute? ResolveExactStartupRoute(IReadOnlyDictionary<string,string> preferences,

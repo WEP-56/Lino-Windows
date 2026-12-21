@@ -201,7 +201,7 @@ public sealed partial class BrowserStore : IDisposable
         Guid spaceId) => ReadManagedStartupRoutePlan(expectedSession,expectedSettings,spaceId)?.First;
 
     public ManagedStartupRoute? ReadManagedStartupRoutePlan(BrowserSession expectedSession,
-        BrowserSettings expectedSettings,Guid spaceId,bool allowChain=false,bool allowAdvanced=false)
+        BrowserSettings expectedSettings,Guid spaceId,bool allowChain=false,bool allowAdvanced=false,bool allowMixed=false)
     {
         if (spaceId==Guid.Empty) return null;
         var candidates=expectedSession.Spaces.Where(space=>space.Id==spaceId).Take(2).ToArray();
@@ -209,7 +209,7 @@ public sealed partial class BrowserStore : IDisposable
         var expected=candidates[0];
         var expectedRoute=ManagedSpaceIntent.ResolveExactStartupRoute(expected.Preferences,expectedSettings.SavedProxies,allowChain);
         if (!expected.Preferences.TryGetValue(ManagedSpaceIntent.Preference,out var expectedMarker) ||
-            (expectedRoute is null && !allowAdvanced)) return null;
+            (expectedRoute is null && !allowAdvanced && !allowMixed)) return null;
 
         lock (gate)
         {
@@ -226,6 +226,12 @@ public sealed partial class BrowserStore : IDisposable
                 var nodes=ReadManagedProxyNodeRows(tx).Nodes;
                 expectedRoute=ManagedSpaceIntent.ResolveExactAdvancedRoute(expected.Preferences,expectedSettings.SavedProxies,nodes);
                 route=ManagedSpaceIntent.ResolveExactAdvancedRoute(current.Preferences,settings.SavedProxies,nodes);
+            }
+            if(allowMixed && route is null && expectedRoute is null)
+            {
+                var nodes=ReadManagedProxyNodeRows(tx).Nodes;var mixed=ReadHttpAdvancedChainRows(tx).Chains;
+                expectedRoute=ManagedSpaceIntent.ResolveExactMixedRoute(expected.Preferences,expectedSettings.SavedProxies,nodes,mixed);
+                route=ManagedSpaceIntent.ResolveExactMixedRoute(current.Preferences,settings.SavedProxies,nodes,mixed);
             }
             tx.Commit();
             return route==expectedRoute ? route : null;

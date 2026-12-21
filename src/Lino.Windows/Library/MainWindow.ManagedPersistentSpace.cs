@@ -13,6 +13,7 @@ public partial class MainWindow
     // Explicit opt-in for a frozen, named HTTP pair; independent of the single-route gate.
     private static readonly bool ManagedPersistentHttpChainEnabled=true;
     private static readonly bool ManagedPersistentAdvancedEnabled=true;
+    private static readonly bool ManagedPersistentMixedEnabled=false;
     private Guid? managedPersistentSpaceId;
     private bool managedPersistentControlsReady;
     private bool EffectiveSidebar => managedPersistentControlsReady || settings.ShowSidebar;
@@ -37,7 +38,7 @@ public partial class MainWindow
         if (!ManagedPersistentBrowserEnabled || Application.Current is not App app ||
             !ReferenceEquals(app.Profile,profile) || profile.ManagedStartupFixture!=null)
             return Task.FromResult(false);
-        return StartHeldManagedSpaceCoreAsync(spaceId,archivePath,cancellationToken,allowChain:ManagedPersistentHttpChainEnabled,allowAdvanced:ManagedPersistentAdvancedEnabled);
+        return StartHeldManagedSpaceCoreAsync(spaceId,archivePath,cancellationToken,allowChain:ManagedPersistentHttpChainEnabled,allowAdvanced:ManagedPersistentAdvancedEnabled,allowMixed:ManagedPersistentMixedEnabled);
     }
 
     // Native fixture only: the exact typed allocation binds both this
@@ -53,10 +54,10 @@ public partial class MainWindow
     }
 
     private async Task<bool> StartHeldManagedSpaceCoreAsync(Guid spaceId,string archivePath,CancellationToken cancellationToken,
-        ManagedWebViewProfileTarget? fixture=null, Action? assertNoUpstream=null, bool allowChain=false,bool allowAdvanced=false)
+        ManagedWebViewProfileTarget? fixture=null, Action? assertNoUpstream=null, bool allowChain=false,bool allowAdvanced=false,bool allowMixed=false)
     {
         var application=Application.Current;
-        if ((allowChain || allowAdvanced) && (fixture!=null || application is not App app || profile.ManagedStartupFixture!=null ||
+        if ((allowChain || allowAdvanced || allowMixed) && (fixture!=null || application is not App app || profile.ManagedStartupFixture!=null ||
             !ReferenceEquals(app.Profile,profile))) return false;
         if (application is null || cancellationToken.IsCancellationRequested || !ready || privateMode ||
             HasManagedPersistentLatch || !settings.OnboardingComplete || Space.Id!=spaceId || Active is not { } startupTab ||
@@ -64,7 +65,7 @@ public partial class MainWindow
             application.Windows.OfType<Window>().Any(window=>window!=this && window.IsVisible) ||
             profile.HasRequestedSpaceEnvironment(spaceId) || profile.HasPendingNativeSpaceWork(spaceId) ||
             !profile.IsCurrentForManagedStartup ||
-            store.ReadManagedStartupRoutePlan(session,settings,spaceId,allowChain,allowAdvanced) is not { } route) return false;
+            store.ReadManagedStartupRoutePlan(session,settings,spaceId,allowChain,allowAdvanced,allowMixed) is not { } route) return false;
         if (fixture is not null && new Uri(route.First.Endpoint) is not { Scheme:"http",Host:"127.0.0.1" }) return false;
         if (!Surface.TryLatchManagedPersistentSpace(spaceId)) return false;
 
@@ -95,11 +96,11 @@ public partial class MainWindow
             token.ThrowIfCancellationRequested();
             transferred=true;
             managedStartup=fixture is null
-                ? ManagedTemporaryProxySession.StartReservedPersistentAsync(anchor,spaceId,archivePath,token,allowChain,allowAdvanced)
+                ? ManagedTemporaryProxySession.StartReservedPersistentAsync(anchor,spaceId,archivePath,token,allowChain,allowAdvanced,allowMixed)
                 : ManagedTemporaryProxySession.StartPersistentFixtureAsync(anchor,fixture,archivePath,route.First,token,assertNoUpstream!);
             scope=await managedStartup;
             token.ThrowIfCancellationRequested();
-            if (managedWindowClosed || Space.Id!=spaceId || route!=store.ReadManagedStartupRoutePlan(session,settings,spaceId,allowChain,allowAdvanced) ||
+            if (managedWindowClosed || Space.Id!=spaceId || route!=store.ReadManagedStartupRoutePlan(session,settings,spaceId,allowChain,allowAdvanced,allowMixed) ||
                 (fixture is null ? !scope.OwnsReservedPersistentSpace(spaceId) : !scope.OwnsPersistentFixtureTarget(fixture)) ||
                 !profile.Windows.TryOwnHeldSpace(cursor,spaceId))
                 throw new InvalidOperationException("The exact held Space is no longer available.");

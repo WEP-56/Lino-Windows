@@ -41,8 +41,15 @@ internal static class ManagedSingBoxConfig
         ];
         if(protocol is not null)
         {
-            if(credentials is not null || secondHop is not null || tls is null)
-                throw new FormatException("Advanced protocol launch requires one session-only route and a managed backend.");
+            if(credentials is not null || tls is null)throw new FormatException("Advanced route requires the managed backend and no other credential input.");
+            if(secondHop is not null)
+            {
+                var entry=RequireHttpAdvancedChain(profile,secondHop,protocol,ingressPort);
+                return SerializeSecret(ingressPort,blocked,tls,writer=>{
+                    JsonSerializer.Serialize(writer,entry,Options);
+                    protocol.WriteOutbound(writer,UpstreamTag,ingressPort,FirstHopTag);
+                });
+            }
             protocol.RequireFor(profile,ingressPort);
             return SerializeSecret(ingressPort,blocked,tls,writer=>protocol.WriteOutbound(writer,UpstreamTag,ingressPort));
         }
@@ -74,6 +81,21 @@ internal static class ManagedSingBoxConfig
            !ProxyEndpoint.Normalize(second.Endpoint).StartsWith("http://",StringComparison.Ordinal))
             throw new FormatException("A managed two-hop window requires two unauthenticated HTTP proxies.");
         _=CreateChain(first,second,0); // Validate both profiles independently of a later allocated listener.
+    }
+
+    internal static void ValidateHttpAdvancedChain(SavedProxyProfile first,SavedProxyProfile second,ManagedProtocolRoute protocol) =>
+        _=RequireHttpAdvancedChain(first,second,protocol,0);
+
+    private static Outbound RequireHttpAdvancedChain(SavedProxyProfile first,SavedProxyProfile second,ManagedProtocolRoute protocol,int ingressPort)
+    {
+        if(!first.Endpoint.StartsWith("http://",StringComparison.Ordinal) || !protocol.SupportsMixedTcpExit ||
+            !second.Endpoint.StartsWith("https://",StringComparison.Ordinal) || first.Id==second.Id)
+            throw new FormatException("Mixed managed route requires an unauthenticated HTTP entry and one protected VLESS exit.");
+        var a=CreateOutbound(first,ingressPort,FirstHopTag);var b=CreateOutbound(second,ingressPort,UpstreamTag);
+        protocol.RequireFor(second,ingressPort);
+        if(a.ServerPort==b.ServerPort && StringComparer.OrdinalIgnoreCase.Equals(NormalizeAuthorityHost(a.Server),NormalizeAuthorityHost(b.Server)))
+            throw new FormatException("Mixed route requires distinct authorities.");
+        return a;
     }
 
     private static Outbound[] CreateChain(SavedProxyProfile firstHop,SavedProxyProfile secondHop,int ingressPort)

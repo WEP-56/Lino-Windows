@@ -415,6 +415,7 @@ internal static partial class LibraryWindows
                 ()=>owner.OpenSavedProxySubscriptions(w)),glyph:"Globe"));
             p.Children.Add(SettingsCard(Button(L("Saved advanced proxy nodes…","已保存高级代理节点…"),
                 ()=>owner.OpenSavedManagedProxyNodes(w)),glyph:"Lock"));
+            if(owner.OffersMixedChains)p.Children.Add(SettingsCard(Button(L("Saved HTTP/VLESS pairs…","已保存 HTTP/VLESS 双跳链…"),()=>owner.OpenSavedMixedChains(w)),glyph:"Globe"));
             var chains=Button(L("Manage saved HTTP pairs…","管理已保存的 HTTP 代理组合…"),()=>
                 Lino.Windows.Privacy.SavedHttpProxyChainDialog.Edit(w,()=>settings.SavedProxies,
                     ()=>settings.SavedHttpChains ?? [],owner.SaveNamedHttpPairs));

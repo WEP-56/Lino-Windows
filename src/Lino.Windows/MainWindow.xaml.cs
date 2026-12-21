@@ -360,6 +360,13 @@ public partial class MainWindow : Window
                     foreach(var choice in advanced)
                         Item("Globe",AdvancedNodeDisplay(choice.Node),()=>ReserveCurrentManagedAdvanced(choice,ManagedPersistentAdvancedEnabled),parent:nodes);
                 }
+                var mixed=ReservableMixedChains(ManagedPersistentMixedEnabled);
+                if(mixed.Count!=0)
+                {
+                    var pairs=Item("Globe",L("Reserve a saved HTTP/VLESS pair","预留已保存 HTTP/VLESS 双跳链"),null);
+                    foreach(var choice in mixed)
+                        Item("Globe",choice.Chain.Name,()=>ReserveCurrentManagedMixed(choice,ManagedPersistentMixedEnabled),parent:pairs);
+                }
                 Item("Settings",L("Settings","设置"),OpenSettings,"Ctrl+Comma");
             }
             menu.IsOpen=true;

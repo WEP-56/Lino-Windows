@@ -42,7 +42,7 @@ internal sealed class PinnedSingBoxChild : IAsyncDisposable
             throw new PlatformNotSupportedException("The pinned sing-box release requires Windows x64.");
         token.ThrowIfCancellationRequested();
         credentials?.RequireFor(profile);
-        protocol?.RequireFor(profile,ingressPort);
+        protocol?.RequireFor(secondHop??profile,ingressPort);
         byte[]? config=null;
         var child=new PinnedSingBoxChild(CreatePrivateDirectory());
         try

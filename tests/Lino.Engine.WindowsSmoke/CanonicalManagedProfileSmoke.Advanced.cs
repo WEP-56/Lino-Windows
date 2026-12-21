@@ -263,7 +263,7 @@ internal static partial class CanonicalManagedProfileSmoke
                 {
                     if(started || window.HasManagedPersistentLatch)throw new InvalidOperationException("Disabled V4 product gate opened.");
                     var bridge=typeof(MainWindow).GetMethod("StartHeldManagedSpaceCoreAsync",hidden)!;
-                    started=await (Task<bool>)bridge.Invoke(window,[spaceId,archive,token,null,null,false,true])!;
+                    started=await (Task<bool>)bridge.Invoke(window,[spaceId,archive,token,null,null,false,true,false])!;
                 }
                 if(!started)throw new InvalidOperationException("Canonical protected V4 failed to start.");
                 var core=((Grid)surface.Content).Children.OfType<WebView2>().Single(v=>v.IsVisible).CoreWebView2!;

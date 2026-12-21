@@ -194,7 +194,7 @@ internal static partial class CanonicalManagedProfileSmoke
                 if(started || window.HasManagedPersistentLatch)
                     throw new InvalidOperationException("Default product unexpectedly enabled V3.");
                 var bridge=typeof(MainWindow).GetMethod("StartHeldManagedSpaceCoreAsync",hidden)!;
-                if(!await (Task<bool>)bridge.Invoke(window,[id,archive,token,null,null,true,false])!)
+                if(!await (Task<bool>)bridge.Invoke(window,[id,archive,token,null,null,true,false,false])!)
                     throw new InvalidOperationException("Actual held MainWindow refused canonical V3 startup.");
             }
             var core=((Grid)surface.Content).Children.OfType<WebView2>().Single(v=>v.IsVisible).CoreWebView2

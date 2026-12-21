@@ -61,8 +61,8 @@ internal sealed class ManagedTemporaryProxySession : IAsyncDisposable
     // A caller can allow V3, but cannot inject hops, credentials, a path for
     // the profile, or a fixture hook. All product callers still allow only V2.
     internal static Task<ManagedTemporaryProxySession> StartReservedPersistentAsync(WebView2 anchor,Guid spaceId,
-        string archivePath,CancellationToken caller,bool allowChain=false,bool allowAdvanced=false) =>
-        StartOwnedAsync(anchor,()=>ManagedWebViewProfileTarget.ReservePersistentPlan(spaceId,allowChain,allowAdvanced),
+        string archivePath,CancellationToken caller,bool allowChain=false,bool allowAdvanced=false,bool allowMixed=false) =>
+        StartOwnedAsync(anchor,()=>ManagedWebViewProfileTarget.ReservePersistentPlan(spaceId,allowChain,allowAdvanced,allowMixed),
             archivePath,caller,null,null,null,null);
 
     internal static Task<ManagedTemporaryProxySession> StartPersistentFixtureAsync(WebView2 anchor,ManagedWebViewProfileTarget target,
@@ -94,27 +94,32 @@ internal sealed class ManagedTemporaryProxySession : IAsyncDisposable
             var launch=launchSpec();
             target=launch.Target;
             target.RequireStartPath();
-            var selected=launch.Route.First;
+            var selected=launch.Route.First;var secondHop=launch.Route.Second;
+            bool mixed=launch.Route.MixedChain is not null;
             if(launch.Route.AdvancedNode is { } node)
             {
-                if(protocol is not null || credentials is not null || launch.Route.Second is not null ||
-                    !target.HasReservedPersistentLease)
+                if(protocol is not null || credentials is not null || (mixed?secondHop is null:secondHop is not null) || !target.HasReservedPersistentLease)
                     throw new InvalidOperationException("Advanced persistent launch requires its exact owned reservation.");
-                ownedProtocol=ManagedProtocolRoute.OpenSaved(node);
-                protocol=ownedProtocol;
-                if(protocol.SavedNodeOrigin!=node) throw new InvalidOperationException("Protected route identity changed.");
-                selected=protocol.Profile;
+                ownedProtocol=ManagedProtocolRoute.OpenSaved(node);protocol=ownedProtocol;
+                if(protocol.SavedNodeOrigin!=node)throw new InvalidOperationException("Protected route identity changed.");
+                if(mixed)
+                {
+                    if(secondHop!=new SavedProxyProfile(node.Id,node.Name,node.Endpoint))throw new InvalidOperationException("Mixed exit changed.");
+                    secondHop=protocol.Profile;
+                }
+                else selected=protocol.Profile;
             }
-            var secondHop=launch.Route.Second;
+            else if(mixed)throw new InvalidOperationException("Mixed reservation lost its protected exit.");
             var profile=SavedProxyProfiles.Create(selected.Name,selected.Endpoint,[],selected.Id);
-            protocol?.RequireFor(profile);
-            if(protocol is not null && (credentials is not null || secondHop is not null))
-                throw new FormatException("An advanced route must be a single independent selection.");
+            protocol?.RequireFor(mixed?secondHop!:profile);
+            if(protocol is not null && (credentials is not null || secondHop is not null && !mixed))
+                throw new FormatException("Advanced chain selection requires its exact persistent reservation.");
             if(secondHop is not null)
             {
-                if(credentials is not null) throw new FormatException("Two-hop launch does not accept upstream credentials.");
+                if(credentials is not null)throw new FormatException("Two-hop launch does not accept separate upstream credentials.");
                 secondHop=SavedProxyProfiles.Create(secondHop.Name,secondHop.Endpoint,[],secondHop.Id);
-                ManagedSingBoxConfig.RequireHttpChain(profile,secondHop);
+                if(mixed)ManagedSingBoxConfig.ValidateHttpAdvancedChain(profile,secondHop,protocol!);
+                else ManagedSingBoxConfig.RequireHttpChain(profile,secondHop);
             }
             WebViewIsolation.RequireCompatibleConfiguration(fixedProxy:true);
             int port;

@@ -31,6 +31,7 @@ internal sealed class ManagedProtocolRoute : IDisposable
     private readonly int port;
     private readonly string? method, caPem;
 
+    internal bool SupportsMixedTcpExit=>protocol==ManagedProtocol.Vless;
     internal SavedProxyProfile Profile {get;}
     internal SavedManagedProxyNode? SavedNodeOrigin {get;private set;}
     internal string Label=>protocol switch
@@ -162,9 +163,10 @@ internal sealed class ManagedProtocolRoute : IDisposable
         if(secret is null || Volatile.Read(ref used)!=0 || selected!=Profile || port==ingressPort) throw Invalid();
     }
 
-    internal void WriteOutbound(Utf8JsonWriter writer,string tag,int ingressPort)
+    internal void WriteOutbound(Utf8JsonWriter writer,string tag,int ingressPort,string? detourTag=null)
     {
         RequireFor(Profile,ingressPort);
+        if(detourTag is not null && (!SupportsMixedTcpExit || tag!="saved-upstream" || detourTag!="saved-first-hop"))throw Invalid();
         var protectedSecret=secret ?? throw Invalid();
         if(Interlocked.Exchange(ref used,1)!=0) throw Invalid();
         writer.WriteStartObject();
@@ -174,6 +176,7 @@ internal sealed class ManagedProtocolRoute : IDisposable
             ManagedProtocol.Trojan=>"trojan",ManagedProtocol.Hysteria2=>"hysteria2",_=>throw Invalid()
         });
         writer.WriteString("tag",tag);
+        if(detourTag is not null)writer.WriteString("detour",detourTag);
         writer.WriteString("server",server);
         writer.WriteNumber("server_port",port);
         writer.WriteString("network","tcp"); // Only browser TCP destinations, not a VPN or UDP isolation.

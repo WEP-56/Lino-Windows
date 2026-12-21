@@ -62,13 +62,13 @@ internal sealed class ManagedWebViewProfileTarget
     }
 
     internal static (ManagedWebViewProfileTarget Target,ManagedStartupRoute Route) ReservePersistentPlan(Guid spaceId,
-        bool allowChain,bool allowAdvanced=false)
+        bool allowChain,bool allowAdvanced=false,bool allowMixed=false)
     {
         if(spaceId==Guid.Empty || Application.Current is not App app)
             throw new InvalidOperationException("A reserved Space in the running browser is required.");
         app.Dispatcher.VerifyAccess();
         var profile=app.Profile;
-        var route=ResolveReservation(profile,spaceId,allowChain,allowAdvanced)
+        var route=ResolveReservation(profile,spaceId,allowChain,allowAdvanced,allowMixed)
             ?? throw new InvalidOperationException("The reserved Space no longer has its exact saved managed route.");
         string local=Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         if(!Path.IsPathFullyQualified(local))
@@ -89,7 +89,7 @@ internal sealed class ManagedWebViewProfileTarget
         if(persistentProfile is null) return true;
         return Application.Current is App app && app.Dispatcher.CheckAccess() && hasPersistentLease &&
             ReferenceEquals(app.Profile,persistentProfile) &&
-            ResolveReservation(persistentProfile,persistentSpace,persistentRoute?.Second is not null,persistentRoute?.AdvancedNode is not null) is { } route && route==persistentRoute;
+            ResolveReservation(persistentProfile,persistentSpace,persistentRoute?.Second is not null,persistentRoute?.AdvancedNode is not null,persistentRoute?.MixedChain is not null) is { } route && route==persistentRoute;
     }
 
     internal void ReleasePersistentLease()
@@ -103,13 +103,13 @@ internal sealed class ManagedWebViewProfileTarget
     internal bool HasReservedPersistentLease=>persistentProfile is not null && hasPersistentLease;
     internal bool OwnsReservedPersistentSpace(Guid spaceId)=>hasPersistentLease && persistentSpace==spaceId;
 
-    private static ManagedStartupRoute? ResolveReservation(BrowserProfile profile,Guid spaceId,bool allowChain,bool allowAdvanced=false)
+    private static ManagedStartupRoute? ResolveReservation(BrowserProfile profile,Guid spaceId,bool allowChain,bool allowAdvanced=false,bool allowMixed=false)
     {
         if(!profile.IsCurrentForManagedStartup || profile.HasRequestedSpaceEnvironment(spaceId) ||
            profile.HasPendingNativeSpaceWork(spaceId)) return null;
         try
         {
-            return profile.Store.ReadManagedStartupRoutePlan(profile.Session,profile.Settings,spaceId,allowChain,allowAdvanced);
+            return profile.Store.ReadManagedStartupRoutePlan(profile.Session,profile.Settings,spaceId,allowChain,allowAdvanced,allowMixed);
         }
         catch(Exception error) when(error is SqliteException or IOException or UnauthorizedAccessException or
             InvalidOperationException or FormatException or JsonException or InvalidCastException or OverflowException)

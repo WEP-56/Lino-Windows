@@ -57,6 +57,29 @@ public sealed partial class BrowserStore
         }
     }
 
+    public void ReserveManagedMixedOnRestart(BrowserSession expectedSession,BrowserSettings expectedSettings,Guid spaceId,
+        HttpAdvancedChainSnapshot expectedChains,ManagedProxyNodeSnapshot expectedNodes,SavedHttpAdvancedChain chain)
+    {
+        if(!expectedChains.Chains.Contains(chain) || !SavedHttpAdvancedChains.TryResolve(chain,expectedSettings.SavedProxies,expectedNodes.Nodes,out var entry,out var exit))
+            throw new InvalidOperationException("An exact named HTTP/VLESS pair is required.");
+        string marker=ManagedSpaceIntent.EncodeMixed(chain,entry,exit);
+        var expected=expectedSession.Spaces.SingleOrDefault(space=>space.Id==spaceId);
+        if(expected is null || string.IsNullOrWhiteSpace(expected.Name)|| !ManagedSpaceIntent.CanReserveAdvanced(expected.Preferences,expectedSettings.SavedProxies))
+            throw new InvalidOperationException("The Space is not eligible for the mixed reservation.");
+        lock(gate)
+        {
+            using var tx=db.BeginTransaction();if(!ManagedRevisionsMatch(expectedSession,expectedSettings,tx))throw new BrowserStateConflictException();
+            var current=ReadSpaceRow(spaceId,tx)??throw new BrowserStateConflictException();var settings=ReadSettingsRow(tx)??throw new BrowserStateConflictException();
+            var nodes=ReadManagedProxyNodeRows(tx);var chains=ReadHttpAdvancedChainRows(tx);
+            if(current.Id!=spaceId || current.Name!=expected.Name || !ManagedSpaceIntent.CanReserveAdvanced(current.Preferences,settings.SavedProxies) ||
+                nodes.Revision!=expectedNodes.Revision || chains.Revision!=expectedChains.Revision || !chains.Chains.Contains(chain) ||
+                !SavedHttpAdvancedChains.TryResolve(chain,settings.SavedProxies,nodes.Nodes,out var first,out var second) || first!=entry || second!=exit)
+                throw new BrowserStateConflictException();
+            current.Preferences.Add(ManagedSpaceIntent.Preference,marker);NextRevision(SessionRevision,expectedSession.Revision,tx);
+            Exec("UPDATE spaces SET value=$value WHERE key=$id",tx,("$value",JsonSerializer.Serialize(current)),("$id",Key(spaceId)));tx.Commit();
+        }
+    }
+
     // Independent scope: never alters ordinary fixed endpoints, Space intent
     // or a live managed session. A stale protected-node draft is rejected.
     public ManagedProxyNodeSnapshot SaveManagedProxyNodes(ManagedProxyNodeSnapshot expected,

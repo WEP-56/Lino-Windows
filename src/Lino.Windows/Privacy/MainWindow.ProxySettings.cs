@@ -251,7 +251,7 @@ public partial class MainWindow
         if (!ManagedPersistentBrowserEnabled || HasManagedPersistentLatch || !CanChangeManagedSpaceIntent(space) ||
             !settings.OnboardingComplete || Active is null || !profile.IsCurrentForManagedStartup ||
             profile.HasRequestedSpaceEnvironment(space.Id)) return null;
-        try {return store.ReadManagedStartupRoutePlan(session,settings,space.Id,allowChain:ManagedPersistentHttpChainEnabled,allowAdvanced:ManagedPersistentAdvancedEnabled);}
+        try {return store.ReadManagedStartupRoutePlan(session,settings,space.Id,allowChain:ManagedPersistentHttpChainEnabled,allowAdvanced:ManagedPersistentAdvancedEnabled,allowMixed:ManagedPersistentMixedEnabled);}
         catch (Exception ex) when (ex is InvalidOperationException or FormatException or SqliteException or System.Text.Json.JsonException or IOException)
         {return null;}
     }
@@ -274,7 +274,7 @@ public partial class MainWindow
                     ? L("Choose the official sing-box 1.14.7 Windows x64 runtime, or explicitly get it from GitHub. No automatic start.",
                         "请选择官方 sing-box 1.14.7 Windows x64 运行时，或明确从 GitHub 获取。不会自动启动。")
                     : L("Official runtime selected. Lino rechecks it before starting.","已选择官方运行时，启动时再次校验。");
-        HeldManagedArchiveStatus.Text=route?.AdvancedNode is { } node ? AdvancedNodeDisplay(node)+"\n\n"+archiveStatus : route?.Second is not null
+        HeldManagedArchiveStatus.Text=route?.MixedChain is not null ? MixedRouteDisplay(route)+"\n\n"+archiveStatus : route?.AdvancedNode is { } node ? AdvancedNodeDisplay(node)+"\n\n"+archiveStatus : route?.Second is not null
             ? ManagedChainOrder(route)+"\n\n"+archiveStatus : archiveStatus;
     }
 
@@ -387,6 +387,44 @@ public partial class MainWindow
             MessageBox.Show(this,L("The route or Space could not be verified; reservation unchanged.","无法验证线路或空间，预留不变。"),"Lino",MessageBoxButton.OK,MessageBoxImage.Warning);
             return;
         }
+        finally {managedIntentConfirmationOpen=false;}
+        Application.Current.Shutdown();
+    }
+
+    private sealed record ManagedMixedChoice(HttpAdvancedChainSnapshot Chains,ManagedProxyNodeSnapshot Nodes,SavedHttpAdvancedChain Chain,ManagedStartupRoute Route);
+    private static string MixedRouteDisplay(ManagedStartupRoute route)=>
+        L($"{route.MixedChain!.Name}\nEntry: {route.First.Name} ({route.First.Endpoint})\nExit: {AdvancedNodeDisplay(route.AdvancedNode!)}",
+            $"{route.MixedChain!.Name}\n入口：{route.First.Name}（{route.First.Endpoint}）\n出口：{AdvancedNodeDisplay(route.AdvancedNode!)}");
+    private IReadOnlyList<ManagedMixedChoice> ReservableMixedChains(bool allowMixed=false)
+    {
+        if(!allowMixed || !CanReserveManagedSpace(Space) || !ManagedSpaceIntent.CanReserveAdvanced(Space.Preferences,settings.SavedProxies))return [];
+        try
+        {
+            var chains=store.LoadHttpAdvancedChains();var nodes=store.LoadManagedProxyNodes();var result=new List<ManagedMixedChoice>();
+            foreach(var chain in chains.Chains)
+                if(SavedHttpAdvancedChains.TryResolve(chain,settings.SavedProxies,nodes.Nodes,out var entry,out var exit))
+                    result.Add(new(chains,nodes,chain,new(entry,new SavedProxyProfile(exit.Id,exit.Name,exit.Endpoint),exit,chain)));
+            return result;
+        }
+        catch(Exception error) when(error is FormatException or InvalidOperationException or SqliteException or IOException or System.Text.Json.JsonException){return [];}
+    }
+    private void ReserveCurrentManagedMixed(ManagedMixedChoice choice,bool allowMixed=false)
+    {
+        var space=Space;
+        bool Current()=>!heldManagedStartBusy && ReferenceEquals(Space,space) && ReservableMixedChains(allowMixed).Any(candidate=>
+            candidate.Chains.Revision==choice.Chains.Revision && candidate.Nodes.Revision==choice.Nodes.Revision && candidate.Route==choice.Route);
+        if(managedIntentConfirmationOpen||!Current())return;
+        managedIntentConfirmationOpen=true;
+        try
+        {
+            string detail=L($"Reserve this exact ordered pair for {space.Name}? The space stays held after restart until explicitly started.\n\n{MixedRouteDisplay(choice.Route)}\n\nSave and quit?",
+                $"为 {space.Name} 预留此固定顺序的双跳链？重启后空间会保持暂停，直至明确启动。\n\n{MixedRouteDisplay(choice.Route)}\n\n保存并退出？");
+            if(MessageBox.Show(this,detail,L("Reserve mixed proxy and quit","预留混合代理并退出"),MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
+            if(!Current()||!profile.ReserveManagedMixedForRestart(space.Id,choice.Chains,choice.Nodes,choice.Chain))throw new InvalidOperationException("The exact mixed pair changed.");
+        }
+        catch(BrowserStateConflictException){profile.ReportConflict();return;}
+        catch(Exception error) when(error is FormatException or InvalidOperationException or ArgumentException or SqliteException or IOException or System.Text.Json.JsonException)
+        {MessageBox.Show(this,L("The exact pair could not be verified; reservation unchanged.","无法验证固定双跳链，预留不变。"),"Lino",MessageBoxButton.OK,MessageBoxImage.Warning);return;}
         finally {managedIntentConfirmationOpen=false;}
         Application.Current.Shutdown();
     }

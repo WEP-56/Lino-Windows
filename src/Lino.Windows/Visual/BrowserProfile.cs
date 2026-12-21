@@ -150,6 +150,12 @@ internal sealed partial class BrowserProfile : IDisposable
         return true;
     }
 
+    internal bool ReserveManagedMixedForRestart(Guid spaceId,HttpAdvancedChainSnapshot chains,ManagedProxyNodeSnapshot nodes,SavedHttpAdvancedChain chain)
+    {
+        Flush();if(disposed||stale)return false;
+        Store.ReserveManagedMixedOnRestart(Session,Settings,spaceId,chains,nodes,chain);stale=true;return true;
+    }
+
     internal bool SaveSettings(){
         if(disposed||stale)return false;
         try{Store.SaveSettings(Settings);return true;}

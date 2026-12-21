@@ -1,0 +1,38 @@
+name: Windows canonical managed mixed route
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  canonical-mixed:
+    if: github.ref == 'refs/heads/main' && github.repository == 'WEP-56/Lino-Windows'
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - name: Refuse non-hosted runners
+        if: runner.environment != 'github-hosted'
+        shell: pwsh
+        run: throw 'The canonical mixed proof requires a fresh GitHub-hosted VM.'
+      - uses: actions/checkout@v6
+        if: runner.environment == 'github-hosted'
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        if: runner.environment == 'github-hosted'
+        with:
+          global-json-file: global.json
+      - name: Prepare WebView2
+        if: runner.environment == 'github-hosted'
+        shell: pwsh
+        run: ./scripts/ensure-webview2-ci.ps1
+      - name: Exercise the pinned HTTP/VLESS named pair in the exact hosted canonical profile
+        if: runner.environment == 'github-hosted'
+        shell: pwsh
+        env:
+          LINO_CANONICAL_MIXED_RUNNER: ${{ runner.environment }}
+        run: ./scripts/check-sing-box-windows.ps1 -DisposableRunner -CanonicalMixed

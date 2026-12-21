@@ -5,6 +5,15 @@ namespace Lino.Windows;
 
 public partial class MainWindow
 {
+    internal bool OffersMixedChains=>ManagedPersistentMixedEnabled;
+    internal void OpenSavedMixedChains(Window owner)
+    {
+        if(!OffersMixedChains||!ready||ExcludesPublicIntegrations||SharedManagedSpaceLatched)return;
+        try{SavedHttpAdvancedChainsDialog.Manage(owner,store);}
+        catch(Exception error) when(error is FormatException or InvalidOperationException or System.IO.IOException or Microsoft.Data.Sqlite.SqliteException or System.Text.Json.JsonException)
+        {MessageBox.Show(owner,L("Could not open saved mixed chains.","无法打开已保存混合双跳链。"),"Lino",MessageBoxButton.OK,MessageBoxImage.Warning);}
+    }
+
     internal void OpenSavedManagedProxyNodes(Window owner)
     {
         if(!ready || ExcludesPublicIntegrations || SharedManagedSpaceLatched) return;
