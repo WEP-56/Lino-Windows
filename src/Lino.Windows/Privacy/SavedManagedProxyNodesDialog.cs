@@ -48,23 +48,6 @@ internal static class SavedManagedProxyNodesDialog
         AutomationProperties.SetAutomationId(edit,"SavedManagedNodeEdit");
         AutomationProperties.SetAutomationId(remove,"SavedManagedNodeRemove");
         actions.Children.Add(add);actions.Children.Add(edit);actions.Children.Add(remove);
-        if(AdvancedImportEnabled || fixtureAllowImport)
-        {
-            foreach(bool remote in new[]{false,true})
-            {
-                var import=ToolWindow.Button(remote?L("Fetch advanced subscription…","获取高级订阅…"):L("Import advanced list…","导入高级列表…"),()=>{
-                    if(draft.Count>=SavedManagedProxyNodes.MaxNodes)return;
-                    try
-                    {
-                        if(AdvancedProxyImportDialog.Choose(dialog,store,draft.ToArray(),remote) is {Count:>0} nodes)
-                        {draft.AddRange(nodes);Populate(nodes[0].Id);}
-                    }
-                    catch(Exception error) when(error is FormatException or InvalidOperationException or SqliteException or System.IO.IOException or System.Text.Json.JsonException)
-                    {notice.Text=L("Could not import protected nodes. Nothing saved.","无法导入受保护节点，未保存任何内容。");}
-                });
-                AutomationProperties.SetAutomationId(import,remote?"SavedAdvancedImportRemote":"SavedAdvancedImportLocal");actions.Children.Add(import);
-            }
-        }
         body.Children.Add(actions);
         var buttons=new WrapPanel {Margin=new Thickness(0,10,0,0)};
         var cancel=ToolWindow.Button(L("Cancel","取消"),()=>dialog.DialogResult=false);
@@ -98,6 +81,23 @@ internal static class SavedManagedProxyNodesDialog
             list.ItemsSource=rows;
             list.SelectedItem=id is {} key?rows.SingleOrDefault(row=>row.Node.Id==key):null;
             Refresh();
+        }
+        if(AdvancedImportEnabled || fixtureAllowImport)
+        {
+            foreach(bool remote in new[]{false,true})
+            {
+                var import=ToolWindow.Button(remote?L("Fetch advanced subscription…","获取高级订阅…"):L("Import advanced list…","导入高级列表…"),()=>{
+                    if(draft.Count>=SavedManagedProxyNodes.MaxNodes)return;
+                    try
+                    {
+                        if(AdvancedProxyImportDialog.Choose(dialog,store,draft.ToArray(),remote) is {Count:>0} nodes)
+                        {draft.AddRange(nodes);Populate(nodes[0].Id);}
+                    }
+                    catch(Exception error) when(error is FormatException or InvalidOperationException or SqliteException or System.IO.IOException or System.Text.Json.JsonException)
+                    {notice.Text=L("Could not import protected nodes. Nothing saved.","无法导入受保护节点，未保存任何内容。");}
+                });
+                AutomationProperties.SetAutomationId(import,remote?"SavedAdvancedImportRemote":"SavedAdvancedImportLocal");actions.Children.Add(import);
+            }
         }
         list.SelectionChanged+=(_,_)=>Refresh();
         add.Click+=(_,_)=>{
