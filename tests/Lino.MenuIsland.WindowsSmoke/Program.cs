@@ -98,20 +98,26 @@ internal static class Program
             island.SiteBridge.MoveAndResize(new Windows.Graphics.RectInt32(100,65,142,46));
             await Settle();
             Need(anchor.XamlRoot!=null&&anchor.ActualWidth>0,"real WinUI anchor has XamlRoot in WPF-owned island");
-            var action=new XC.MenuFlyoutItem{Text="Owned native command",Icon=new XC.SymbolIcon(XC.Symbol.Copy),KeyboardAcceleratorTextOverride="Ctrl+C"};
-            var submenu=new XC.MenuFlyoutSubItem{Text="Owned native submenu",Icon=new XC.SymbolIcon(XC.Symbol.More)};
-            var child=new XC.MenuFlyoutItem{Text="Owned child native command",Icon=new XC.SymbolIcon(XC.Symbol.Accept)};
-            var disabled=new XC.MenuFlyoutItem{Text="Disabled child",IsEnabled=false};
-            submenu.Items.Add(child);submenu.Items.Add(disabled);
-            menu=new XC.MenuFlyout{XamlRoot=anchor.XamlRoot,ShouldConstrainToRootBounds=false};
-            menu.Items.Add(action);menu.Items.Add(new XC.MenuFlyoutSeparator());menu.Items.Add(submenu);
-            int clicks=0,closed=0;child.Click+=(_,_)=>clicks++;action.Click+=(_,_)=>clicks++;
-            menu.Closed+=(_,_)=>closed++;
+            int clicks=0,closed=0;
+            (XC.MenuFlyout Menu,XC.MenuFlyoutItem Action,XC.MenuFlyoutSubItem Submenu,XC.MenuFlyoutItem Child,XC.MenuFlyoutItem Disabled) MakeMenu(bool acrylic)
+            {
+                var actionItem=new XC.MenuFlyoutItem{Text="Owned native command",Icon=new XC.SymbolIcon(XC.Symbol.Copy),KeyboardAcceleratorTextOverride="Ctrl+C"};
+                var submenuItem=new XC.MenuFlyoutSubItem{Text="Owned native submenu",Icon=new XC.SymbolIcon(XC.Symbol.More)};
+                var childItem=new XC.MenuFlyoutItem{Text="Owned child native command",Icon=new XC.SymbolIcon(XC.Symbol.Accept)};
+                var disabledItem=new XC.MenuFlyoutItem{Text="Disabled child",IsEnabled=false};
+                submenuItem.Items.Add(childItem);submenuItem.Items.Add(disabledItem);
+                var m=new XC.MenuFlyout{XamlRoot=anchor.XamlRoot,ShouldConstrainToRootBounds=false};
+                if(acrylic)m.SystemBackdrop=new XM.DesktopAcrylicBackdrop();
+                m.Items.Add(actionItem);m.Items.Add(new XC.MenuFlyoutSeparator());m.Items.Add(submenuItem);
+                childItem.Click+=(_,_)=>clicks++;actionItem.Click+=(_,_)=>clicks++;m.Closed+=(_,_)=>closed++;
+                return (m,actionItem,submenuItem,childItem,disabledItem);
+            }
+            var opaque=MakeMenu(false);
+            menu=opaque.Menu;
+            var action=opaque.Action;var submenu=opaque.Submenu;var child=opaque.Child;var disabled=opaque.Disabled;
             var reference=ToPixel(background.PointToScreen(new Point(20,background.ActualHeight-35)));
             var backingHwnd=WindowFromPoint(reference);
             Need(backingHwnd==ownerHwnd,"synthetic background patch is inside WPF owner, outside anchor");
-            var rootMaterial=new NativeAcrylic();
-            var childMaterial=new NativeAcrylic();
             // A genuine stock presenter owns its own material target; not a
             // rectangular HWND behind the menu and not a picture of the desktop.
             menu.ShowAt(anchor);await Settle();
@@ -138,10 +144,19 @@ internal static class Program
             var opaqueA=await Arm(Red,rootHwnd,rootPatch,"island-opaque-red");
             var opaqueB=await Arm(Blue,rootHwnd,rootPatch,"island-opaque-blue");
             Need(opaqueA.Distance(opaqueB)<5,"stock opaque control patch constant");
-            presenter.Background=new XM.SolidColorBrush(Windows.UI.Color.FromArgb(0,0,0,0));
-            presenter.SystemBackdrop=rootMaterial;
-            await Settle();
-            if(!rootMaterial.Connected)throw new Inconclusive("Root native presenter refused custom DesktopAcrylicController target.");
+            // Fresh native flyout, no opaque-local property contamination.
+            // Stock WinUI attaches its documented DesktopAcrylicBackdrop
+            // when the popup is created; custom target had refused attachment.
+            menu.Hide();await Settle();closed=0;
+            var native=MakeMenu(true);
+            menu=native.Menu;action=native.Action;submenu=native.Submenu;child=native.Child;disabled=native.Disabled;
+            menu.ShowAt(anchor);await Settle();
+            presenter=Presenter(action);
+            Need(menu.SystemBackdrop is XM.DesktopAcrylicBackdrop,"stock DesktopAcrylicBackdrop requested before opening actual WinUI flyout");
+            Console.WriteLine($"Native root backdrop: flyout={menu.SystemBackdrop?.GetType().Name}, presenter={presenter.SystemBackdrop?.GetType().Name}");
+            foreach(var popup in XM.VisualTreeHelper.GetOpenPopupsForXamlRoot(anchor.XamlRoot))Console.WriteLine($"Native root Popup backdrop={popup.SystemBackdrop?.GetType().Name}, child={popup.Child?.GetType().Name}");
+            rootBounds=ResolveBounds(action,ownerHwnd,islandRect);rootPatch=Patch(rootBounds);rootHwnd=WindowFromPoint(rootPatch);
+            VerifyPopup(rootHwnd,ownerHwnd,action);
             var a=await Arm(Red,rootHwnd,rootPatch,"island-root-red");
             var b=await Arm(Blue,rootHwnd,rootPatch,"island-root-blue");
             var repeat=await Arm(Red,rootHwnd,rootPatch,"island-root-red-repeat");
@@ -151,21 +166,20 @@ internal static class Program
             PressKey(ownerHwnd,0x27);await Settle();
             var childPresenter=Presenter(child);
             Need(!ReferenceEquals(childPresenter,presenter)&&child.IsLoaded&&!disabled.IsEnabled,"actual separate native submenu presenter, disabled state");
-            childPresenter.Background=new XM.SolidColorBrush(Windows.UI.Color.FromArgb(0,0,0,0));
-            childPresenter.SystemBackdrop=childMaterial;
+            Console.WriteLine($"Native stock submenu presenter backdrop={childPresenter.SystemBackdrop?.GetType().Name}");
+            foreach(var popup in XM.VisualTreeHelper.GetOpenPopupsForXamlRoot(anchor.XamlRoot))Console.WriteLine($"Native submenu Popup backdrop={popup.SystemBackdrop?.GetType().Name}, child={popup.Child?.GetType().Name}");
             await Settle();
             var childBounds=ResolveBounds(child,ownerHwnd,islandRect);
             var childPatch=Patch(childBounds);
             nint childHwnd=WindowFromPoint(childPatch);
             VerifyPopup(childHwnd,ownerHwnd,child);
             Need(childHwnd!=rootHwnd,"separate real submenu HWND, not a companion HWND");
-            if(!childMaterial.Connected)throw new Inconclusive("Child native presenter refused custom DesktopAcrylicController target.");
             var ca=await Arm(Red,childHwnd,childPatch,"island-child-red");
             var cb=await Arm(Blue,childHwnd,childPatch,"island-child-blue");
             var cr=await Arm(Red,childHwnd,childPatch,"island-child-red-repeat");
             bool childForeground=VisibleForeground(childHwnd,childBounds);
-            bool visual=rootMaterial.Active&&childMaterial.Active&&rootForeground&&childForeground&&Transmission(a,b,repeat)&&Transmission(ca,cb,cr);
-            Console.WriteLine($"Capture states: root={rootMaterial.LastState}, child={childMaterial.LastState}, rootForeground={rootForeground}, childForeground={childForeground}");
+            bool visual=rootForeground&&childForeground&&Transmission(a,b,repeat)&&Transmission(ca,cb,cr);
+            Console.WriteLine($"Stock capture: rootForeground={rootForeground}, childForeground={childForeground}, rootTransmission={Transmission(a,b,repeat)}, childTransmission={Transmission(ca,cb,cr)} (stock DesktopAcrylicBackdrop exposes no controller state)");
             // Native WinUI menu controls remain accessible and invoke the
             // actual child action once, shutting both popup presenters.
             Need(Peer(action).GetAutomationControlType()==XA.AutomationControlType.MenuItem&&
@@ -175,8 +189,7 @@ internal static class Program
             menu.ShowAt(anchor);await Settle();
             PressKey(ownerHwnd,0x1B);await Settle();
             Need(closed>=2,"actual Escape closes stock WinUI MenuFlyout");
-            Console.WriteLine($"Controller states at material capture: root={rootMaterial.LastState}, child={childMaterial.LastState}");
-            if(!visual)throw new Inconclusive("WinUI stock material/input attached, but native root and submenu attenuated live pixels not both proved.");
+            if(!visual)throw new Inconclusive("WinUI stock native menu/input works, but actual root and submenu attenuated live pixels not both proved.");
             Console.WriteLine("PASS real WinUI root + child presenter Acrylic, attenuated RGB red/blue/red pixels, stock icon/command/UIA/keyboard and dismissal. Feasibility only.");
         }
         finally
@@ -227,34 +240,6 @@ internal static class Program
     [DllImport("user32.dll")]private static extern int GetSystemMetrics(int index);
     [DllImport("dwmapi.dll")]private static extern int DwmIsCompositionEnabled([MarshalAs(UnmanagedType.Bool)]out bool enabled);
     private static bool Transmission(Rgb a,Rgb b,Rgb repeat)=>a.R-b.R>3&&b.B-a.B>3&&a.Distance(repeat)<12&&a.Distance(b)<170;
-    private sealed class NativeAcrylic:XM.SystemBackdrop
-    {
-        private DesktopAcrylicController? controller;
-        internal bool Connected=>controller!=null;
-        internal bool Active=>controller?.State.ToString()=="Active";
-        internal string LastState{get;private set;}="not-connected";
-        protected override void OnTargetConnected(ICompositionSupportsSystemBackdrop target,X.XamlRoot root)
-        {
-            base.OnTargetConnected(target,root);
-            if(controller!=null)return;
-            var c=new DesktopAcrylicController
-            {
-                TintColor=Windows.UI.Color.FromArgb(255,250,250,250),TintOpacity=.18f,LuminosityOpacity=.35f,
-                FallbackColor=Windows.UI.Color.FromArgb(255,244,244,244)
-            };
-            var configuration=GetDefaultSystemBackdropConfiguration(target,root);
-            Console.WriteLine($"Native target policy inputActive={configuration.IsInputActive}, highContrast={configuration.IsHighContrast}, theme={configuration.Theme}");
-            c.SetSystemBackdropConfiguration(configuration);
-            if(!c.AddSystemBackdropTarget(target)){c.Dispose();LastState="target-rejected";return;}
-            controller=c;LastState=c.State.ToString();
-            c.StateChanged+=(_,_)=>{LastState=c.State.ToString();Console.WriteLine("Native presenter controller state: "+LastState);};
-        }
-        protected override void OnTargetDisconnected(ICompositionSupportsSystemBackdrop target)
-        {
-            base.OnTargetDisconnected(target);
-            if(controller is {} c){controller=null;c.RemoveSystemBackdropTarget(target);c.Dispose();}
-        }
-    }
     // Minimal metadata provider for programmatically constructed *built-in* WinUI
     // types. No separate user-control XAML class library is necessary here.
     private sealed class IslandXamlApp:X.Application,IXamlMetadataProvider
