@@ -1,0 +1,53 @@
+name: Hosted WinUI island Acrylic native menu feasibility
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  island-composition:
+    if: github.repository == 'WEP-56/Lino-Windows' && github.ref == 'refs/heads/main'
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - name: Refuse non-hosted runs
+        if: runner.environment != 'github-hosted'
+        shell: pwsh
+        run: throw 'Disposable hosted Windows only.'
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - name: Prepare interactive desktop
+        shell: pwsh
+        run: ./scripts/ensure-webview2-ci.ps1
+      - name: Publish self-contained WinUI-island feasibility and measure deployment
+        shell: pwsh
+        run: |
+          $new = Join-Path $env:RUNNER_TEMP 'lino-menu-island-publish'
+          dotnet publish tests/Lino.MenuIsland.WindowsSmoke -c Release -r win-x64 --self-contained true -o $new
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $a = (Get-ChildItem -LiteralPath $new -Recurse -File | Measure-Object Length -Sum).Sum
+          "WinUI island self-contained publish: $a bytes" | Tee-Object -FilePath (Join-Path $env:RUNNER_TEMP 'lino-menu-island-size.txt')
+      - name: Probe actual native WinUI root and submenu pixels and input
+        shell: pwsh
+        env:
+          LINO_HOSTED_MENU_ISLAND: ${{ runner.environment }}
+        run: |
+          & (Join-Path $env:RUNNER_TEMP 'lino-menu-island-publish/Lino.MenuIsland.WindowsSmoke.exe')
+          $result = $LASTEXITCODE
+          if ($result -eq 78) {
+            'INCONCLUSIVE: actual native root/submenu Acrylic pixels not proved; no production enable.' >> $env:GITHUB_STEP_SUMMARY
+            exit 0
+          }
+          if ($result -ne 0) { exit $result }
+          'PASS: native WinUI root + submenu Acrylic underlying transmission and input. Isolated feasibility only.' >> $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: island-menu-owned-patches
+          path: |
+            ${{ runner.temp }}/lino-island-menu-owned-patches/*.png
+            ${{ runner.temp }}/lino-menu-island-size.txt
+          if-no-files-found: ignore
+          retention-days: 3
