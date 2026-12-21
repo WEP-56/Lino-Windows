@@ -172,6 +172,7 @@ public sealed partial class TabSurface : ContentControl, IDisposable
         if (page == null)
         {
             page = new Page(spaceId, tabId, IsEphemeralSpace?.Invoke(spaceId) == true) { PendingUrl = url };
+            ApplyWebsiteLayout(page);
             pages.Add(tabId, page);
             host.Children.Add(page.View);
         }
@@ -233,6 +234,7 @@ public sealed partial class TabSurface : ContentControl, IDisposable
             }
             if (!managedOnly && !page.PrivateMode && TimeDisplayZoneForSpace?.Invoke(page.SpaceId) is { } zone)
             {
+                zone = ResolvePreparedTimeZone(page.SpaceId,zone);
                 var apply = WebsiteTimeDisplay.ApplyAsync(core, zone, page.Lifetime.Token);
                 TrackNativeWork(page.SpaceId, apply);
                 await apply;
@@ -266,6 +268,9 @@ public sealed partial class TabSurface : ContentControl, IDisposable
             ApplyAutofillSettings(page,core);
             ApplyTrackingLevel(page,core);
             Wire(page, core);
+            SetVisibility(page, selected == page);
+            await LayoutWebsiteBeforeNavigationAsync(page);
+            if(page.Closed || page.NativeInvalid || IsSpaceRendererBlocked?.Invoke(page.SpaceId)==true)return;
             page.Wired = true;
             SetVisibility(page, selected == page);
             if (page.PendingUrl is { } url) Navigate(page, url);
@@ -318,12 +323,17 @@ public sealed partial class TabSurface : ContentControl, IDisposable
                 options.AdditionalBrowserArguments=FixedProxyExceptions.BrowserArguments(rawProxy,exceptions);
             else if(exceptions is not null)
                 throw new FormatException("Direct exceptions require their original fixed proxy.");
-            create = CreateIsolated(SpaceProfileFolder(spaceId), options);
+            create = CreatePreparedAsync(rawProxy,exceptions,options);
             environments.Add(spaceId, create);
         }
         try { return await create; }
         catch { if (environments.GetValueOrDefault(spaceId) == create) environments.Remove(spaceId); throw; }
 
+        async Task<CoreWebView2Environment> CreatePreparedAsync(string? route,string? exceptions,CoreWebView2EnvironmentOptions options)
+        {
+            await PrepareProxyTimeZoneAsync(spaceId,route,exceptions,options);
+            return await CreateIsolated(SpaceProfileFolder(spaceId),options);
+        }
         async Task<CoreWebView2Environment> CreateIsolated(string folder, CoreWebView2EnvironmentOptions options)
         {
             var createNative = CoreWebView2Environment.CreateAsync(null, folder, options);
@@ -488,6 +498,7 @@ public sealed partial class TabSurface : ContentControl, IDisposable
         {
             if (page.Closed || page.NativeInvalid) return;
             var fullscreen = core.ContainsFullScreenElement;
+            RefreshWebsiteFullscreenLayout(page,core);
             if (!fullscreen) page.ContentExitRequested = false;
             if (selected == page) FullScreenChanged?.Invoke(page.TabId,fullscreen);
         };

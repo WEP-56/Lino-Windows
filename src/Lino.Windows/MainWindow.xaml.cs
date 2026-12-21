@@ -78,6 +78,7 @@ public partial class MainWindow : Window
                 first.Preferences.Remove(FixedProxyExceptions.Preference);
                 first.Preferences.Remove(BrowserTimeDisplay.Preference);
                 first.Preferences.Remove(BrowserWebRtcPolicy.Preference);
+                first.Preferences.Remove(BrowserWebsiteLayout.Preference);
             }
         }
         Mark.Data = Geometry.Parse(LinoMark.Data);
@@ -118,12 +119,20 @@ public partial class MainWindow : Window
         }
         Surface.LanguageForSpace = raw => Guid.TryParse(raw,out var id) && session.Spaces.FirstOrDefault(s=>s.Id==id) is { } space
             ? BrowserLanguage.Resolve(space.Preferences) : null;
+        Surface.ResolveProxyTimezoneAsync=(raw,route)=>Guid.TryParse(raw,out var id)&&!privateMode&&!HasManagedPersistentLatch
+            ? profile.ResolveFixedProxyTimeZoneAsync(id,route)
+            : Task.FromException<string>(new InvalidOperationException("Follow proxy exit is available only in opted-in ordinary Spaces."));
+        Surface.LanguageForResolvedProxyZone=(raw,zone)=>Guid.TryParse(raw,out var id) &&
+            session.Spaces.FirstOrDefault(s=>s.Id==id) is { } space
+                ? BrowserLanguage.Resolve(space.Preferences,zone) : null;
         Surface.TimeDisplayZoneForSpace = raw => !privateMode && Guid.TryParse(raw,out var id) &&
             session.Spaces.FirstOrDefault(s=>s.Id==id) is { } space &&
             space.Preferences.TryGetValue(BrowserTimeDisplay.Preference,out var zone)
                 ? zone ?? throw new FormatException("Invalid page time-zone setting.") : null;
         Surface.RestrictNonProxiedWebRtcForSpace = raw => !privateMode && Guid.TryParse(raw,out var id) &&
             session.Spaces.FirstOrDefault(s=>s.Id==id) is { } target && BrowserWebRtcPolicy.IsEnabled(target.Preferences);
+        Surface.NarrowWebsiteLayoutForSpace=raw=>!privateMode && Guid.TryParse(raw,out var layoutId) &&
+            session.Spaces.FirstOrDefault(s=>s.Id==layoutId) is { } layoutSpace && BrowserWebsiteLayout.IsNarrow(layoutSpace.Preferences);
         Surface.DenyLocalFontAccessForSpace = raw => Guid.TryParse(raw,out var id) &&
             session.Spaces.FirstOrDefault(s=>s.Id==id) is { } target && LocalFontPolicy.IsEnabled(target.Preferences);
         Surface.TrackingLevel = raw => Guid.TryParse(raw,out var id) && session.Spaces.FirstOrDefault(s=>s.Id==id) is { } target

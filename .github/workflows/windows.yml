@@ -90,6 +90,12 @@ jobs:
           - label: Audited document-start scriptlets
             project: Lino.Scriptlet.WindowsSmoke
             option: ''
+          - label: Fixed proxy exit time zone
+            project: Lino.ProxyTimeZone.WindowsSmoke
+            option: ''
+          - label: Website responsive layout
+            project: Lino.WebsiteLayout.WindowsSmoke
+            option: ''
           - label: Media card Picture-in-Picture
             project: Lino.Engine.WindowsSmoke
             option: --media-card-pip

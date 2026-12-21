@@ -13,6 +13,7 @@
     <EmbeddedResource Include="Privacy/ScriptletRules.tsv" LogicalName="Lino.Core.Privacy.ScriptletRules" />
     <InternalsVisibleTo Include="LinoBrowser" />
     <InternalsVisibleTo Include="Lino.Scriptlet.WindowsSmoke" />
+    <InternalsVisibleTo Include="Lino.ProxyTimeZone.WindowsSmoke" />
     <InternalsVisibleTo Include="Lino.Privacy.Checks" />
   </ItemGroup>
 </Project>

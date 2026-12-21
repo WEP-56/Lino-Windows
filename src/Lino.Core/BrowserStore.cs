@@ -154,6 +154,8 @@ public sealed partial class BrowserStore : IDisposable
         copy.Preferences.Remove(ManagedSpaceIntent.Preference);
         // Direct exceptions are separately authorized for the source Space only.
         copy.Preferences.Remove(FixedProxyExceptions.Preference);
+        // The provider disclosure is opted in for one Space, not a new duplicate.
+        if(BrowserTimeDisplay.IsFollowingProxy(copy.Preferences))copy.Preferences.Remove(BrowserTimeDisplay.Preference);
         var staged = new BrowserSession
         {
             Spaces = [..session.Spaces, copy],
@@ -173,6 +175,8 @@ public sealed partial class BrowserStore : IDisposable
     {
         var source=session.Spaces.Single(space=>space.Id==spaceId);
         var stagedPreferences=new Dictionary<string,string>(preferences,source.Preferences.Comparer);
+        if (BrowserTimeDisplay.IsFollowingProxy(stagedPreferences)&&!BrowserTimeDisplay.CanFollowProxy(stagedPreferences,settings.SavedProxies))
+            throw new ArgumentException("Follow proxy exit requires a supported fixed route without direct exceptions.",nameof(preferences));
         if (!SavedProxyProfiles.IsFixedBindingChange(source.Preferences,stagedPreferences,settings.SavedProxies))
             throw new ArgumentException("Only a change between two fixed routes is allowed.",nameof(preferences));
 

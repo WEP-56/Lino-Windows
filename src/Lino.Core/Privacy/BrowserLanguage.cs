@@ -25,11 +25,13 @@ public static class BrowserLanguage
         return null;
     }
 
-    public static string? Resolve(IReadOnlyDictionary<string,string> preferences)
+    public static string? Resolve(IReadOnlyDictionary<string,string> preferences,string? resolvedProxyZone=null)
     {
         var choice=Selection(preferences);
         if (choice!=MatchTimeDisplay) return choice;
-        return preferences.GetValueOrDefault(BrowserTimeDisplay.Preference) switch
+        string? zone=BrowserTimeDisplay.IsFollowingProxy(preferences)?resolvedProxyZone:
+            preferences.GetValueOrDefault(BrowserTimeDisplay.Preference);
+        return zone switch
         {
             "Asia/Shanghai" => "zh-CN",
             "Asia/Tokyo" => "ja",

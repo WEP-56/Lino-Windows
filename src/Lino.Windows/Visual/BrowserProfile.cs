@@ -8,7 +8,7 @@ namespace Lino.Windows;
 
 /// <summary>Durable data and settings are shared by normal windows on the UI dispatcher.
 /// Each window has a local cursor and an independent WebView2 surface.</summary>
-internal sealed class BrowserProfile : IDisposable
+internal sealed partial class BrowserProfile : IDisposable
 {
     private readonly DispatcherTimer save = new() { Interval=TimeSpan.FromMilliseconds(250) };
     // Monotonic for this profile's lifetime, shared by all normal windows on

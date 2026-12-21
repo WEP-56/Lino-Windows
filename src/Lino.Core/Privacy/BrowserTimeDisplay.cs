@@ -4,6 +4,18 @@ namespace Lino.Core.Privacy;
 public static class BrowserTimeDisplay
 {
     public const string Preference = "browserTimeDisplayZone";
+    public const string FollowProxyExit = "follow-fixed-proxy-exit";
+    public static bool IsFollowingProxy(IReadOnlyDictionary<string,string> prefs) =>
+        prefs.GetValueOrDefault(Preference)==FollowProxyExit;
+    public static bool IsEligibleProxy(string? endpoint,string? directExceptions) =>
+        directExceptions is null && endpoint is not null &&
+        (endpoint.StartsWith("http://",StringComparison.Ordinal)||endpoint.StartsWith("socks5://",StringComparison.Ordinal));
+    public static bool CanFollowProxy(IReadOnlyDictionary<string,string> prefs,IReadOnlyList<SavedProxyProfile> catalog)
+    {
+        if(ManagedSpaceIntent.ReservesOrdinaryRenderer(prefs)||prefs.ContainsKey(FixedProxyExceptions.Preference))return false;
+        try{return IsEligibleProxy(SavedProxyProfiles.Resolve(prefs,catalog),null);}
+        catch(FormatException){return false;}
+    }
 
     // Only offer values covered by the native display canary.
     public static IReadOnlyList<(string Tag, string Label, string ChineseLabel)> Choices { get; } =

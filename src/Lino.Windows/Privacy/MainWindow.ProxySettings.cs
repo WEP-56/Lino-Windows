@@ -93,6 +93,7 @@ public partial class MainWindow
         bool CanContinue()=>StillCurrent() && InputsUnchanged() && !cancellationToken.IsCancellationRequested &&
             Application.Current.Windows.OfType<MainWindow>().Count(window=>window.profile==profile&&!window.privateMode)==1;
         if (!CanContinue() || !SavedProxyProfiles.IsFixedBindingChange(old,draft,oldCatalog)) return false;
+        if (BrowserTimeDisplay.IsFollowingProxy(draft)&&!BrowserTimeDisplay.CanFollowProxy(draft,oldCatalog))return false;
 
         bool committed=false;
         try

@@ -1,0 +1,6 @@
+# Fixed proxy exit time zone (opt-in)
+An ordinary, non-private Space can opt in to following the exit time zone of its explicit unauthenticated HTTP or SOCKS5 proxy, with no direct-domain exceptions. One HTTPS request per currently selected Space/route during a Lino session goes through that proxy to ipwho.is. The provider sees its public exit IP. Lino checks bounded JSON and keeps only an allowlisted IANA zone in memory; the provider's estimate is not a verified physical location.
+
+System/direct proxies, HTTPS proxy endpoints, managed routes, routes with exceptions, and private Spaces are unsupported. Only the seven manually supported IANA zones are accepted; failure (including service unavailable, rate limiting or unsupported zone) stops page initialization rather than silently using a different route or time zone. Select a manual zone, follow system, or restart to retry. Matching website language uses the resolved supported zone. This changes website time display, not the Windows clock or hardware identity.
+
+The hosted fixture uses closed loopback HTTP CONNECT and SOCKS5 proxy listeners, synthetic TLS trust and responses, and locally mapped WebView2 pages. No real provider lookup, IP or service traffic is used in tests.

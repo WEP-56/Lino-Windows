@@ -94,15 +94,15 @@ internal static class SpacePrivacyDialog
             (Tag:"",Label:L("Follow system","跟随系统")),
             (Tag:BrowserLanguage.MatchTimeDisplay,Label:L("Match selected website time zone","匹配所选网页时区"))
         }.Concat(BrowserLanguage.Choices).ToArray();
-        body.Children.Add(ToolWindow.Label(L("Matching uses the manually selected page time zone, not a proxy address lookup. Singapore uses supported English (US); UTC or system time uses the default language.",
-            "匹配手动选择的网页时区，不查询代理地址。新加坡使用 WebView2 支持的美式英语，UTC 或系统时区使用默认语言。"),12.5,muted:true));
+        body.Children.Add(ToolWindow.Label(L("Matching uses the manual or resolved proxy exit time zone. Singapore uses supported English (US); UTC or system time uses the default language.",
+            "匹配手动选择或成功解析的固定代理出口时区。新加坡使用 WebView2 支持的美式英语，UTC 或系统时区使用默认语言。"),12.5,muted:true));
         var language = new ComboBox { ItemsSource=languageOptions.Select(option=>option.Label).ToArray(),
             SelectedIndex=Array.FindIndex(languageOptions,option=>option.Tag==(BrowserLanguage.Selection(prefs) ?? "")),
             MinHeight=30,Margin=new Thickness(0,6,0,0) };
         AutomationProperties.SetName(language,L("Website language","网站语言"));
         body.Children.Add(language);
         bool allowsTimeDisplay = !ManagedSpaceIntent.ReservesOrdinaryRenderer(prefs);
-        var timeOptions = new[] { (Tag: "", Label: L("Follow system","跟随系统")) }.Concat(BrowserTimeDisplay.Choices.Select(option=>(Tag:option.Tag,Label:L(option.Label,option.ChineseLabel)))).ToArray();
+        var timeOptions = new[] { (Tag: "", Label: L("Follow system","跟随系统")) }.Concat(BrowserTimeDisplay.Choices.Select(option=>(Tag:option.Tag,Label:L(option.Label,option.ChineseLabel)))).Append((Tag:BrowserTimeDisplay.FollowProxyExit,Label:L("Follow fixed proxy exit","跟随固定代理出口"))).ToArray();
         var savedTimeDisplay = prefs.GetValueOrDefault(BrowserTimeDisplay.Preference);
         var timeLabel = L("Website time display","网页时间显示");
         var timeDisplay = new ComboBox { ItemsSource=timeOptions.Select(option=>option.Label).ToArray(),
@@ -117,6 +117,22 @@ internal static class SpacePrivacyDialog
             timeHint.TextWrapping=TextWrapping.Wrap;
             body.Children.Add(timeHint);
             body.Children.Add(timeDisplay);
+            var lookupHint=ToolWindow.Label(L("Opt-in exit lookup: one HTTPS request via this fixed HTTP/SOCKS5 proxy to ipwho.is per Space/session/route. The provider sees its exit IP; Lino retains only the estimated supported time zone in memory. No direct fallback. Unsupported results hold the page until you change the setting or restart.", "自愿启用出口查询：每个空间、会话、固定路由通过无认证 HTTP/SOCKS5 代理向 ipwho.is 发出一次 HTTPS 请求。服务商可见出口 IP；Lino 仅在内存保留支持的估计时区。不会回退直连。无法解析时请更改设置或重启。"),12.5,muted:true);
+            lookupHint.TextWrapping=TextWrapping.Wrap;body.Children.Add(lookupHint);
+        }
+        bool allowsWebsiteLayout=!ManagedSpaceIntent.ReservesOrdinaryRenderer(prefs);
+        var narrowLabel=L("Narrow responsive preview","窄屏响应式网页预览");
+        var narrowWebsite=new CheckBox { Content=ToolWindow.Label(narrowLabel),IsChecked=BrowserWebsiteLayout.IsNarrow(prefs),Margin=new Thickness(0,3,0,3) };
+        ToolWindow.SwitchStyle(narrowWebsite);
+        AutomationProperties.SetName(narrowWebsite,narrowLabel);
+        AutomationProperties.SetAutomationId(narrowWebsite,"NarrowWebsiteLayout");
+        if(allowsWebsiteLayout)
+        {
+            Section(L("Website compatibility","网页兼容性"));
+            body.Children.Add(ToolWindow.SettingsCard(narrowWebsite));
+            var layoutHint=ToolWindow.Label(L("Use a real narrow webpage viewport (up to 420 Windows layout units) to preview responsive/mobile layouts. No user agent, screen or hardware identity is changed. Fullscreen content uses the normal viewport.",
+                "使用最大 420 Windows 布局单位的真实窄屏网页预览响应式/移动端布局。不修改浏览器标识、屏幕或硬件身份。内容全屏时恢复正常视口。"),12.5,muted:true);
+            layoutHint.TextWrapping=TextWrapping.Wrap;body.Children.Add(layoutHint);
         }
         Section(L("Browser proxy","浏览器代理"));
         body.Children.Add(ToolWindow.Label(L("Select a saved endpoint, set one for this Space, or follow Windows settings. Credentials are not stored here.",
@@ -202,11 +218,27 @@ internal static class SpacePrivacyDialog
                 if (timeDisplay.SelectedIndex > 0) draft[BrowserTimeDisplay.Preference]=timeOptions[timeDisplay.SelectedIndex].Tag;
                 else draft.Remove(BrowserTimeDisplay.Preference);
             }
+            if(BrowserTimeDisplay.IsFollowingProxy(draft))
+            {
+                if(!BrowserTimeDisplay.CanFollowProxy(draft,routes.Profiles))
+                {
+                    error.Text=L("Choose an unauthenticated fixed HTTP or SOCKS5 proxy without direct exceptions first.", "请先选择无认证的固定 HTTP 或 SOCKS5 代理，并清除直连例外。");return;
+                }
+                if(!BrowserTimeDisplay.IsFollowingProxy(prefs) && MessageBox.Show(dialog,
+                    L("Enable the disclosed ipwho.is HTTPS lookup through this Space’s fixed proxy? The provider sees the exit IP. No direct fallback.", "启用此空间通过固定代理向 ipwho.is 发起的 HTTPS 查询？服务商可见出口 IP，不会回退直连。"),
+                    L("Enable proxy exit lookup","启用代理出口查询"),MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
+            }
             bool webRtcChanged=allowsWebRtcRestriction && BrowserWebRtcPolicy.IsEnabled(prefs)!=(restrictWebRtc.IsChecked==true);
             if(allowsWebRtcRestriction)
             {
                 if(restrictWebRtc.IsChecked==true) draft[BrowserWebRtcPolicy.Preference]="true";
                 else draft.Remove(BrowserWebRtcPolicy.Preference);
+            }
+            bool websiteLayoutChanged=allowsWebsiteLayout && BrowserWebsiteLayout.IsNarrow(prefs)!=(narrowWebsite.IsChecked==true);
+            if(allowsWebsiteLayout)
+            {
+                if(narrowWebsite.IsChecked==true)draft[BrowserWebsiteLayout.Preference]=BrowserWebsiteLayout.Narrow;
+                else draft.Remove(BrowserWebsiteLayout.Preference);
             }
             bool localFontChanged=LocalFontPolicy.IsEnabled(prefs)!=(denyLocalFonts.IsChecked==true);
             if (denyLocalFonts.IsChecked==true) draft[LocalFontPolicy.Preference]="true";
@@ -222,7 +254,7 @@ internal static class SpacePrivacyDialog
             // its first use. Keep the existing policies for shared catalog
             // changes, language changes and all attempted environments.
             quitOnSave = (proxyChanged && (catalogChanged || requiresProxyRestart(space.Id))) ||
-                !string.Equals(BrowserLanguage.Selection(prefs),chosenLanguage,StringComparison.Ordinal) || timeDisplayChanged || localFontChanged || webRtcChanged;
+                !string.Equals(BrowserLanguage.Selection(prefs),chosenLanguage,StringComparison.Ordinal) || timeDisplayChanged || localFontChanged || webRtcChanged || websiteLayoutChanged;
             if (quitOnSave && MessageBox.Show(dialog,
                 L("Apply the new Space settings on the next start? Lino will save and quit now to close the old browser environment. Active downloads can be interrupted.",
                   "要在下次启动时应用新的空间设置吗？Lino 将保存并退出，关闭旧的浏览环境。正在进行的下载可能中断。"),
@@ -245,6 +277,7 @@ internal static class SpacePrivacyDialog
             var catalog=profiles.ToArray();
             var originalToggles=toggles.ToDictionary(pair=>pair.Key,pair=>pair.Value.IsChecked);
             var originalStrict=strictTracking.IsChecked;
+            var originalWebsiteLayout=narrowWebsite.IsChecked;
             var originalLocalFont=denyLocalFonts.IsChecked;
             var originalWebRtc=restrictWebRtc.IsChecked;
             int originalLanguage=language.SelectedIndex,originalTimeDisplay=timeDisplay.SelectedIndex;
@@ -255,11 +288,12 @@ internal static class SpacePrivacyDialog
             {
                 if (applying || !string.IsNullOrWhiteSpace(exceptionText.Text) ||
                     !catalog.SequenceEqual(routes.Profiles) || originalSites!=allow.Text ||
-                    originalLanguage!=language.SelectedIndex || originalTimeDisplay!=timeDisplay.SelectedIndex || originalStrict!=strictTracking.IsChecked || originalLocalFont!=denyLocalFonts.IsChecked || originalWebRtc!=restrictWebRtc.IsChecked ||
+                    originalLanguage!=language.SelectedIndex || originalTimeDisplay!=timeDisplay.SelectedIndex || originalStrict!=strictTracking.IsChecked || originalLocalFont!=denyLocalFonts.IsChecked || originalWebsiteLayout!=narrowWebsite.IsChecked || originalWebRtc!=restrictWebRtc.IsChecked ||
                     toggles.Any(pair=>originalToggles[pair.Key]!=pair.Value.IsChecked)) return null;
                 try
                 {
                     var draft=routes.ApplyTo(old);
+                    if(BrowserTimeDisplay.IsFollowingProxy(draft)&&!BrowserTimeDisplay.CanFollowProxy(draft,routes.Profiles))return null;
                     return SavedProxyProfiles.IsFixedBindingChange(old,draft,catalog) ? draft : null;
                 }
                 catch (FormatException) { return null; }
