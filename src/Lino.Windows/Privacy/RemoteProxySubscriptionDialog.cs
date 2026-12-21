@@ -69,7 +69,8 @@ internal static class RemoteProxySubscriptionDialog
         cancel.IsCancel=true;
         cancel.IsDefault=true;
         controls.Children.Add(cancel);
-        var accept=ToolWindow.Button(L("Add to draft","添加到草稿"),()=>{
+        var accept=ToolWindow.Button(L("Add to draft","添加到草稿"),()=>{});
+        accept.Click+=(_,_)=>{
             if(pending is not null || candidate.Count==0) return;
             if(source is not null)
             {
@@ -79,7 +80,7 @@ internal static class RemoteProxySubscriptionDialog
             }
             result=candidate.ToArray();
             dialog.DialogResult=true;
-        });
+        };
         accept.IsEnabled=false;
         AutomationProperties.SetAutomationId(accept,"RemoteSubscriptionConfirm");
         ToolWindow.Accent(accept);

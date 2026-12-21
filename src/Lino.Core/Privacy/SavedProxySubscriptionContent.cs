@@ -49,7 +49,8 @@ public static class SavedProxySubscriptionContent
                 // Remote providers can place arbitrary tokens, URLs or other
                 // credential text in #labels. Remote callers explicitly omit
                 // all provider labels; local user-authored imports retain them.
-                if(!includeLabels && prepared.IndexOf('#') is int fragment && fragment>=0)
+                int fragment=prepared.IndexOf('#');
+                if(!includeLabels && fragment>=0)
                     prepared=prepared[..fragment];
                 var result=SavedProxyProfiles.ParseImport(prepared,snapshot);
                 if(result.Count==0) {duplicates++;continue;}

@@ -71,7 +71,7 @@ internal static class SavedSubscriptionHostedSmoke
                     var list=Find<ListBox>(outer,"SavedSubscriptionList");
                     if(list.SelectedIndex!=-1)throw new InvalidOperationException("Refresh was selected without user input.");
                     list.SelectedIndex=0;
-                    var inner=owner.Dispatcher.InvokeAsync(async ()=>{
+                    var inner=owner.Dispatcher.InvokeAsync<Task>(async ()=>{
                         var modal=outer.OwnedWindows.Cast<Window>().Single(window=>window.IsVisible);
                         try
                         {
