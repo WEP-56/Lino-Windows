@@ -126,6 +126,10 @@
     <Style TargetType="Border">
      <Setter Property="CornerRadius" Value="{StaticResource LinoRadiusCard}"/>
      <Style.Triggers>
+      <!-- Native HWND airspace stays square: no binary GDI clipping at the antialiased frame. -->
+      <DataTrigger Binding="{Binding Visibility, ElementName=Surface}" Value="Visible">
+       <Setter Property="CornerRadius" Value="0"/>
+      </DataTrigger>
       <!-- The independent seam is hidden for fullscreen and high contrast. -->
       <DataTrigger Binding="{Binding Visibility, ElementName=PageSeam}" Value="Collapsed">
        <Setter Property="CornerRadius" Value="0"/>
@@ -140,8 +144,7 @@
      <DockPanel LastChildFill="True"><StackPanel x:Name="FindActions" DockPanel.Dock="Right" Orientation="Horizontal"/><TextBox x:Name="FindText" MinHeight="32"/></DockPanel>
     </Border>
     <Grid x:Name="Viewport" Grid.Row="1" ClipToBounds="True">
-     <engine:TabSurface x:Name="Surface" Visibility="Collapsed" WorkspaceCornerRadius="{Binding CornerRadius.TopLeft, ElementName=Card}"
-                        WorkspaceSquareTop="{Binding IsVisible, ElementName=FindBar}"/>
+     <engine:TabSurface x:Name="Surface" Visibility="Collapsed"/>
      <ScrollViewer x:Name="Home" Focusable="True" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Background="{DynamicResource LinoSurfaceCanvas}">
       <Grid>
        <StackPanel x:Name="Hero" HorizontalAlignment="Center" VerticalAlignment="Top" Margin="16,120,16,0"

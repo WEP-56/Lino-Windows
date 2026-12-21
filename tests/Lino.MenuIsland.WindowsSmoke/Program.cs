@@ -103,7 +103,7 @@ internal static class Program
             var child=new XC.MenuFlyoutItem{Text="Owned child native command",Icon=new XC.SymbolIcon(XC.Symbol.Accept)};
             var disabled=new XC.MenuFlyoutItem{Text="Disabled child",IsEnabled=false};
             submenu.Items.Add(child);submenu.Items.Add(disabled);
-            menu=new XC.MenuFlyout();
+            menu=new XC.MenuFlyout{XamlRoot=anchor.XamlRoot,ShouldConstrainToRootBounds=false};
             menu.Items.Add(action);menu.Items.Add(new XC.MenuFlyoutSeparator());menu.Items.Add(submenu);
             int clicks=0,closed=0;child.Click+=(_,_)=>clicks++;action.Click+=(_,_)=>clicks++;
             menu.Closed+=(_,_)=>closed++;
@@ -116,6 +116,8 @@ internal static class Program
             // rectangular HWND behind the menu and not a picture of the desktop.
             menu.ShowAt(anchor);await Settle();
             var presenter=Presenter(action);
+            Console.WriteLine($"Root menu actual constraint={menu.IsConstrainedToRootBounds}, requested={menu.ShouldConstrainToRootBounds}, XamlRoot={anchor.XamlRoot.Size.Width}x{anchor.XamlRoot.Size.Height}, scale={anchor.XamlRoot.RasterizationScale}");
+            foreach(var popup in XM.VisualTreeHelper.GetOpenPopupsForXamlRoot(anchor.XamlRoot))Console.WriteLine($"Open WinUI Popup: IsOpen={popup.IsOpen}, constrained={popup.IsConstrainedToRootBounds}, child={popup.Child?.GetType().Name}");
             presenter.SystemBackdrop=null;
             presenter.Background=new XM.SolidColorBrush(Windows.UI.Color.FromArgb(255,244,244,244));
             var rootPatch=Patch(action);
@@ -309,9 +311,34 @@ internal static class Program
     private static void VerifyPopup(nint hwnd,nint owner,X.FrameworkElement item)
     {
         GetWindowThreadProcessId(hwnd,out uint pid);
-        Need(hwnd!=0&&hwnd!=owner&&pid==(uint)Environment.ProcessId&&Peer(item).GetBoundingRectangle().Width>0,
+        var bounds=Peer(item).GetBoundingRectangle();
+        Console.WriteLine($"WinUI menu screen bounds {bounds}, exact patch HWND owned={pid==(uint)Environment.ProcessId}, rootOwner={hwnd==owner}, DPI={GetDpiForWindow(owner)}");
+        DescribeOwnedWindows(owner,hwnd);
+        Need(hwnd!=0&&hwnd!=owner&&pid==(uint)Environment.ProcessId&&bounds.Width>0,
             "native popup screen coordinate and exact same-process owned menu HWND");
     }
+    private static void DescribeOwnedWindows(nint owner,nint hit)
+    {
+        var seen=new HashSet<nint>();
+        bool Check(nint h,nint unused)
+        {
+            GetWindowThreadProcessId(h,out uint pid);
+            if(pid!=(uint)Environment.ProcessId||!seen.Add(h)||!IsWindowVisible(h)||!GetWindowRect(h,out var rect))return true;
+            var name=new System.Text.StringBuilder(128);
+            _=GetClassNameW(h,name,name.Capacity);
+            Console.WriteLine($"Owned visible HWND class={name}, owner={h==owner}, hit={h==hit}, rect={rect.L},{rect.T},{rect.R},{rect.B}");
+            return true;
+        }
+        EnumWindows((h,n)=>{GetWindowThreadProcessId(h,out uint pid);if(pid==(uint)Environment.ProcessId&&Check(h,n))EnumChildWindows(h,Check,0);return true;},0);
+    }
+    private delegate bool EnumProc(nint window,nint parameter);
+    [StructLayout(LayoutKind.Sequential)]private struct NativeRect{public int L,T,R,B;}
+    [DllImport("user32.dll")][return:MarshalAs(UnmanagedType.Bool)]private static extern bool EnumWindows(EnumProc callback,nint p);
+    [DllImport("user32.dll")][return:MarshalAs(UnmanagedType.Bool)]private static extern bool EnumChildWindows(nint h,EnumProc callback,nint p);
+    [DllImport("user32.dll")][return:MarshalAs(UnmanagedType.Bool)]private static extern bool IsWindowVisible(nint h);
+    [DllImport("user32.dll")][return:MarshalAs(UnmanagedType.Bool)]private static extern bool GetWindowRect(nint h,out NativeRect rect);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)]private static extern int GetClassNameW(nint h,System.Text.StringBuilder name,int capacity);
+    [DllImport("user32.dll")]private static extern uint GetDpiForWindow(nint h);
     private static async Task Settle(){await Task.Delay(700);_=DwmFlush();await Task.Delay(150);}
     private readonly record struct Rgb(double R,double G,double B)
     {internal double Distance(Rgb o)=>Math.Max(Math.Abs(R-o.R),Math.Max(Math.Abs(G-o.G),Math.Abs(B-o.B)));}

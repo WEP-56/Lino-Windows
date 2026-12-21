@@ -3,8 +3,8 @@ using System.Windows.Media;
 
 namespace Lino.Windows.Engine;
 
-/// <summary>Clips WPF Home, Find and error children to the same outer frame.
-/// Native WebView2 HWND airspace is clipped separately by RoundedWebView2.</summary>
+/// <summary>Clips WPF-only Home and error children to the outer frame.
+/// Native WebView2 and its Find junction use an unclipped square workspace.</summary>
 public static class WorkspaceClip
 {
     public static readonly DependencyProperty RadiusProperty=DependencyProperty.RegisterAttached(

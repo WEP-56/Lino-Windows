@@ -66,7 +66,7 @@ jobs:
           - label: Settings menu access
             project: Lino.Chrome.WindowsSmoke
             option: --settings-menu
-          - label: Native rounded WebView workspace
+          - label: Native square WebView workspace
             project: Lino.Chrome.WindowsSmoke
             option: --workspace-corners
           - label: Per-origin permission reset
@@ -145,7 +145,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always() && matrix.option == '--workspace-corners'
         with:
-          name: rounded-workspace-owned-pixel-evidence
+          name: square-workspace-owned-pixel-evidence
           path: ${{ runner.temp }}/lino-workspace-corner-evidence/*.png
           if-no-files-found: ignore
           retention-days: 3
