@@ -40,7 +40,16 @@ static partial class Program
         WebView2? Visible()=>((Grid)surface.Content).Children.OfType<WebView2>().FirstOrDefault(v=>v.IsVisible&&v.Handle!=0&&v.CoreWebView2!=null);
         async Task Region(bool rounded,bool squareTop,string phase)
         {
-            await Until(()=>Visible() is {} view && CorrectRegion(view.Handle,rounded,squareTop),phase,attempts:150);
+            try
+            {
+                await Until(()=>Visible() is {} view && CorrectRegion(view.Handle,rounded,squareTop),phase,attempts:150);
+            }
+            catch
+            {
+                if(Visible() is { } view)
+                    DiagnoseCornerRegion(view,surface);
+                throw;
+            }
             Check(card.CornerRadius==new CornerRadius(rounded?8:0) && seam.CornerRadius==card.CornerRadius &&
                 (rounded?content.Clip is RectangleGeometry{RadiusX:8,RadiusY:8}:content.Clip==null),
                 "matching WPF Home/Find/error content mask and native corner radius: "+phase);
@@ -129,6 +138,44 @@ static partial class Program
         finally{CornerDeleteObject(region);}
     }
 
+    private static void DiagnoseCornerRegion(WebView2 view,TabSurface surface)
+    {
+        var hwnd=view.Handle;
+        var b=WindowBounds(hwnd);
+        int w=b.Right-b.Left,h=b.Bottom-b.Top,dpi=(int)CornerDpi(hwnd);
+        int r=(int)Math.Round(8*dpi/96d,MidpointRounding.AwayFromZero);
+        CornerGetPid(hwnd,out uint ownerPid);
+        var fields=BindingFlags.Instance|BindingFlags.NonPublic;
+        Console.WriteLine($"DIAG view={view.GetType().FullName}, hwnd=0x{hwnd:X}, ownerPid={ownerPid}, fixturePid={Environment.ProcessId}, rect={b.Left},{b.Top}..{b.Right},{b.Bottom}, size={w}x{h}, dpi={dpi}, WPF actual={view.ActualWidth}x{view.ActualHeight}, radiusDP={surface.WorkspaceCornerRadius}, squareDP={surface.WorkspaceSquareTop}");
+        foreach(string key in new[]{"radius","squareTop","contentFullscreen","scheduled","last","clippedHandle","lastRegionOutcome"})
+            Console.WriteLine($"DIAG {key}={view.GetType().GetField(key,fields)?.GetValue(view)}");
+        void Report(nint region,string label,int type)
+        {
+            int boxType=CornerGetRgnBox(region,out var box);
+            string points=string.Join(",",new (int X,int Y)[]{(0,0),(w-1,0),(0,h-1),(w-1,h-1),(w/2,0),(0,h/2),(w-1,h/2),(w/2,h-1),(r+1,r+1),(w-r-2,h-r-2)}.Select(p=>$"({p.X},{p.Y})={CornerPtInRegion(region,p.X,p.Y)}"));
+            Console.WriteLine($"DIAG {label}: type={type}, boxType={boxType}, bbox={box.Left},{box.Top}..{box.Right},{box.Bottom}; pts={points}");
+        }
+        nint actual=CornerCreateRectRgn(0,0,0,0);
+        if(actual!=0){try{Report(actual,"actual host",CornerGetWindowRgn(hwnd,actual));}finally{CornerDeleteObject(actual);}}
+        foreach(var delta in new[]{0,1})
+        {
+            nint expected=CornerCreateRoundRect(0,0,w+delta,h+delta,2*r,2*r);
+            if(expected!=0){try{Report(expected,"GDI nominal extent plus "+delta,-1);}finally{CornerDeleteObject(expected);}}
+        }
+        // Enumerate direct children of the exact owned HwndHost only, not arbitrary windows.
+        for(nint child=FixtureGetWindow(hwnd,5);child!=0;child=FixtureGetWindow(child,2))
+        {
+            var childBounds=WindowBounds(child);
+            CornerGetPid(child,out uint childPid);
+            nint rg=CornerCreateRectRgn(0,0,0,0);
+            try
+            {
+                Console.WriteLine($"DIAG child=0x{child:X}, pid={childPid}, rect={childBounds.Left},{childBounds.Top}..{childBounds.Right},{childBounds.Bottom}, regionType={CornerGetWindowRgn(child,rg)}");
+            }
+            finally{CornerDeleteObject(rg);}
+        }
+    }
+
     private static bool CornerHit(nint hwnd,bool squareTop)
     {
         var b=WindowBounds(hwnd);
@@ -194,6 +241,8 @@ static partial class Program
     [StructLayout(LayoutKind.Sequential)] private struct CornerPoint{public int X,Y;}
     [StructLayout(LayoutKind.Sequential)] private struct CornerInput{public uint Kind;public CornerMouseInput Mouse;}
     [StructLayout(LayoutKind.Sequential)] private struct CornerMouseInput{public int X,Y;public uint MouseData,Flags,Time;public UIntPtr Extra;}
+    [DllImport("user32.dll",EntryPoint="GetWindowThreadProcessId")] private static extern uint CornerGetPid(nint h,out uint pid);
+    [DllImport("gdi32.dll",EntryPoint="CreateRoundRectRgn")] private static extern nint CornerCreateRoundRect(int l,int t,int r,int b,int ew,int eh);
     [DllImport("user32.dll",EntryPoint="GetWindowRgn")] private static extern int CornerGetWindowRgn(nint h,nint r);
     [DllImport("user32.dll",EntryPoint="GetDpiForWindow")] private static extern uint CornerDpi(nint h);
     [DllImport("gdi32.dll",EntryPoint="CreateRectRgn")] private static extern nint CornerCreateRectRgn(int l,int t,int r,int b);

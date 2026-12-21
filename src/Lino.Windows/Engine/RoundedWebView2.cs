@@ -18,6 +18,7 @@ internal sealed class RoundedWebView2 : WebView2
     private bool scheduled,contentFullscreen;
     private double radius;
     private bool squareTop;
+    private string lastRegionOutcome="not refreshed";
 
     internal RoundedWebView2()
     {
@@ -64,17 +65,19 @@ internal sealed class RoundedWebView2 : WebView2
     private void RefreshRegion()
     {
         nint handle=Handle;
-        if(handle==0 || GetWindowThreadProcessId(handle,out uint pid)==0 || pid!=(uint)Environment.ProcessId ||
-            !GetWindowRect(handle,out var rect))return;
+        if(handle==0){lastRegionOutcome="no handle";return;}
+        if(GetWindowThreadProcessId(handle,out uint pid)==0 || pid!=(uint)Environment.ProcessId){lastRegionOutcome=$"foreign or invalid handle owner {pid}";return;}
+        if(!GetWindowRect(handle,out var rect)){lastRegionOutcome="GetWindowRect failed";return;}
         int w=rect.Right-rect.Left,h=rect.Bottom-rect.Top;
         uint dpi=GetDpiForWindow(handle);
-        if(w<=0 || h<=0 || dpi==0)return;
+        if(w<=0 || h<=0 || dpi==0){lastRegionOutcome=$"invalid bounds or dpi {w}x{h}@{dpi}";return;}
         int r=contentFullscreen?0:Math.Clamp((int)Math.Round(radius*dpi/96,MidpointRounding.AwayFromZero),0,Math.Min(w,h)/2);
         var key=new RegionKey(handle,w,h,r,squareTop);
         if(last==key)return;
         last=key;
         if(r==0)
         {
+            lastRegionOutcome="no rounding/clear";
             // Do not modify the default native host when no region was applied.
             if(clippedHandle==handle && SetWindowRgn(handle,0,true)!=0)clippedHandle=0;
             return;
@@ -99,9 +102,13 @@ internal sealed class RoundedWebView2 : WebView2
             {
                 region=0; // successful SetWindowRgn transfers ownership to Windows
                 clippedHandle=handle;
+                lastRegionOutcome="SetWindowRgn success";
             }
-            else if(clippedHandle==handle && SetWindowRgn(handle,0,true)!=0)
-                clippedHandle=0;
+            else
+            {
+                lastRegionOutcome=region==0?"CreateRoundRectRgn failed":$"SetWindowRgn failed ({Marshal.GetLastWin32Error()})";
+                if(clippedHandle==handle && SetWindowRgn(handle,0,true)!=0)clippedHandle=0;
+            }
         }
         finally { if(region!=0)DeleteObject(region); }
     }
@@ -111,7 +118,7 @@ internal sealed class RoundedWebView2 : WebView2
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(nint hwnd,out uint process);
     [DllImport("user32.dll")] [return:MarshalAs(UnmanagedType.Bool)] private static extern bool GetWindowRect(nint hwnd,out NativeRect rect);
     [DllImport("user32.dll")] private static extern uint GetDpiForWindow(nint hwnd);
-    [DllImport("user32.dll")] private static extern int SetWindowRgn(nint hwnd,nint region,[MarshalAs(UnmanagedType.Bool)]bool redraw);
+    [DllImport("user32.dll",SetLastError=true)] private static extern int SetWindowRgn(nint hwnd,nint region,[MarshalAs(UnmanagedType.Bool)]bool redraw);
     [DllImport("gdi32.dll")] private static extern nint CreateRoundRectRgn(int left,int top,int right,int bottom,int ellipseWidth,int ellipseHeight);
     [DllImport("gdi32.dll")] private static extern nint CreateRectRgn(int left,int top,int right,int bottom);
     [DllImport("gdi32.dll")] private static extern int CombineRgn(nint target,nint first,nint second,int mode);
