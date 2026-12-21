@@ -3,7 +3,6 @@ using System.Runtime.InteropServices;
 using System.Windows.Controls;
 using Lino.Windows.Engine;
 using Microsoft.Web.WebView2.Wpf;
-using Microsoft.Win32;
 using System.Windows;
 using Lino.Core;
 using Lino.Core.Privacy;
@@ -238,7 +237,7 @@ public partial class MainWindow
 
     private void BindHeldManagedStart()
     {
-        PickHeldManagedArchive.Content=L("Choose local ZIP…","选择本地 ZIP…");
+        PickHeldManagedArchive.Content=L("Choose runtime…","选择运行时…");
         StartHeldManagedButton.Content=L("Start managed proxy (experimental)","启动托管代理（实验性）");
         PickHeldManagedArchive.Click+=(_,_)=>ChooseHeldManagedArchive();
         StartHeldManagedButton.Click+=async (_,_)=>await StartHeldManagedFromUiAsync();
@@ -271,9 +270,9 @@ public partial class MainWindow
                 ? L("Starting is unavailable. This Space stays blocked. You can recover below or try again after restarting.",
                     "暂时无法启动。此空间仍禁止浏览。你可以在下方恢复，或重启后重试。")
                 : heldManagedArchive is null
-                    ? L("Choose the official sing-box 1.14.7 Windows x64 ZIP. Lino does not download it or save your selection.",
-                        "请选择官方 sing-box 1.14.7 Windows x64 ZIP。Lino 不会下载或保存本次选择。")
-                    : L("Local ZIP selected. Lino will verify it before starting.","已选择本地 ZIP。Lino 会先校验再启动。");
+                    ? L("Choose the official sing-box 1.14.7 Windows x64 runtime, or explicitly get it from GitHub. No automatic start.",
+                        "请选择官方 sing-box 1.14.7 Windows x64 运行时，或明确从 GitHub 获取。不会自动启动。")
+                    : L("Official runtime selected. Lino rechecks it before starting.","已选择官方运行时，启动时再次校验。");
         HeldManagedArchiveStatus.Text=route?.Second is not null
             ? ManagedChainOrder(route)+"\n\n"+archiveStatus : archiveStatus;
     }
@@ -282,15 +281,10 @@ public partial class MainWindow
     {
         var space=Space;
         if (heldManagedStartBusy || HeldManagedStartRoute(space) is not { } route) return;
-        var picker=new OpenFileDialog
+        if (Privacy.RuntimeArchiveDialog.Choose(this) is not { } path || !ready) return;
+        if (ReferenceEquals(Space,space) && HeldManagedStartRoute(space)==route && IsFixedLocalPath(path))
         {
-            Title=L("Choose the official sing-box 1.14.7 Windows x64 ZIP","选择官方 sing-box 1.14.7 Windows x64 ZIP"),
-            CheckFileExists=true,Multiselect=false,Filter=L("ZIP archives (*.zip)|*.zip","ZIP 压缩包 (*.zip)|*.zip")
-        };
-        if (picker.ShowDialog(this)!=true || !ready) return;
-        if (ReferenceEquals(Space,space) && HeldManagedStartRoute(space)==route && IsFixedLocalPath(picker.FileName))
-        {
-            heldManagedArchive=new(space.Id,route,picker.FileName);
+            heldManagedArchive=new(space.Id,route,path);
             RefreshHeldManagedStart();
             return;
         }

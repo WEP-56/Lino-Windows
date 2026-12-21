@@ -4,7 +4,6 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using Lino.Core.Privacy;
 using Lino.Windows.Engine;
-using Microsoft.Win32;
 using static Lino.Windows.MainWindow;
 
 namespace Lino.Windows.Privacy;
@@ -116,25 +115,16 @@ internal static class ManagedTemporarySpaceDialog
         }
         string? archivePath = null;
         var archive = ToolWindow.Label(
-            L("Requires the official sing-box 1.14.7 Windows x64 ZIP. Lino does not download it or save your selection.",
-              "需要官方 sing-box 1.14.7 Windows x64 ZIP。Lino 不会自动下载，也不会保存本次选择。"), 12, muted: true);
+            L("Requires the verified official sing-box 1.14.7 Windows x64 runtime. Choose or get it explicitly.",
+              "需要已校验的官方 sing-box 1.14.7 Windows x64 运行时。请明确选择或获取。"), 12, muted: true);
         archive.TextWrapping = TextWrapping.Wrap;
-        var choose = ToolWindow.Button(L("Choose local archive…", "选择本地压缩包…"), () =>
+        var choose = ToolWindow.Button(L("Choose runtime…", "选择运行时…"), () =>
         {
-            var picker = new OpenFileDialog
-            {
-                Title = L("Choose the official sing-box 1.14.7 Windows x64 ZIP", "选择官方 sing-box 1.14.7 Windows x64 ZIP"),
-                CheckFileExists = true, Multiselect = false,
-                Filter = L("ZIP archives (*.zip)|*.zip", "ZIP 压缩包 (*.zip)|*.zip")
-            };
-            if (picker.ShowDialog(dialog) != true) return;
-            string path = picker.FileName;
-            archivePath = Path.IsPathFullyQualified(path) && Path.GetPathRoot(path) is { Length: 3 } root &&
-                          root[1] == ':' && new DriveInfo(root).DriveType == DriveType.Fixed ? path : null;
-            archive.Text = archivePath is null
-                ? L("Choose a ZIP on a local fixed drive.", "请选择本地固定磁盘上的 ZIP 文件。")
-                : Path.GetFileName(archivePath);
+            if(RuntimeArchiveDialog.Choose(dialog) is not { } path) return;
+            archivePath=path;
+            archive.Text=Path.GetFileName(path)+L(" (verified; checked again at launch)","（已校验，启动时再次验证）");
         });
+        AutomationProperties.SetAutomationId(choose,"ManagedRuntimePicker");
         var archiveCard = ToolWindow.SettingsCard(archive, choose);
         archiveCard.Margin = new Thickness(0, 12, 0, 0);
         body.Children.Add(archiveCard);

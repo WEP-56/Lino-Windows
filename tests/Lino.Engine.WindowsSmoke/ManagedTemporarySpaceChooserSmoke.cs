@@ -41,6 +41,25 @@ internal static partial class ManagedTemporarySpaceWindowSmoke
                 }
                 var advanced=controls.OfType<Button>().Single(button=>AutomationProperties.GetAutomationId(button)=="ManagedAdvancedRoute");
                 Require(!advanced.IsEnabled,"advanced protocol selection stays disabled until the runtime is explicitly chosen");
+                var runtime=controls.OfType<Button>().Single(button=>AutomationProperties.GetAutomationId(button)=="ManagedRuntimePicker");
+                var inspectRuntime=owner.Dispatcher.InvokeAsync(()=>{
+                    var picker=dialog.OwnedWindows.Cast<Window>().Single(window=>window.IsVisible);
+                    try
+                    {
+                        var choices=Tree(picker).OfType<Button>().ToArray();
+                        var get=choices.Single(button=>AutomationProperties.GetAutomationId(button)=="RuntimeArchiveGet");
+                        var local=choices.Single(button=>AutomationProperties.GetAutomationId(button)=="RuntimeArchiveLocal");
+                        var dismiss=choices.Single(button=>button.IsCancel);
+                        Require(get.IsEnabled && local.IsEnabled && dismiss.IsDefault,
+                            "runtime picker offers explicit choices and defaults to Cancel, with no automatic acquisition");
+                        dismiss.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    }
+                    finally {if(picker.IsVisible) picker.Close();}
+                },DispatcherPriority.Background);
+                try {runtime.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));}
+                finally {if(inspectRuntime.Status==DispatcherOperationStatus.Pending) inspectRuntime.Abort();}
+                inspectRuntime.Task.GetAwaiter().GetResult();
+                Require(!advanced.IsEnabled,"Canceling runtime acquisition leaves the launch unavailable");
                 var chain=availableChecks.Single();
                 chain.IsChecked=true;
                 var exit=controls.OfType<ComboBox>().Single(box=>box!=first);

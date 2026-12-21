@@ -1,0 +1,29 @@
+name: Windows official runtime acquisition proof
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  runtime-acquisition:
+    if: github.ref == 'refs/heads/main' && github.repository == 'WEP-56/Lino-Windows'
+    runs-on: windows-2025
+    timeout-minutes: 7
+    steps:
+      - name: Require fresh GitHub-hosted VM
+        if: runner.environment != 'github-hosted'
+        shell: pwsh
+        run: throw 'A fresh GitHub-hosted Windows runner is required.'
+      - uses: actions/checkout@v6
+        if: runner.environment == 'github-hosted'
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        if: runner.environment == 'github-hosted'
+        with:
+          global-json-file: global.json
+      - name: Exercise the actual pinned official downloader in a disposable cache
+        if: runner.environment == 'github-hosted'
+        shell: pwsh
+        run: dotnet run -c Release --project tests/Lino.Engine.WindowsSmoke -- --hosted-runtime-acquisition
