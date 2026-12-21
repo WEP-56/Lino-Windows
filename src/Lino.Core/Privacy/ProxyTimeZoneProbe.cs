@@ -111,7 +111,7 @@ internal static class ProxyTimeZoneProbe
         {
             // Avoid the raw endpoint, response, exit IP or exception details
             // in browser UI/logs (the provider may return untrusted text).
-            throw new InvalidOperationException(Failure);
+            throw new InvalidOperationException(Failure,fixtureRoot is null?null:e);
         }
     }
 

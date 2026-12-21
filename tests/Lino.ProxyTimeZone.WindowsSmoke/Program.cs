@@ -29,6 +29,7 @@ internal static class Program
         var rootRequest=new CertificateRequest("CN=Lino fixture root",rootKey,HashAlgorithmName.SHA256,RSASignaturePadding.Pkcs1);
         rootRequest.CertificateExtensions.Add(new X509BasicConstraintsExtension(true,false,0,true));
         rootRequest.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign,true));
+        rootRequest.CertificateExtensions.Add(new X509SubjectKeyIdentifierExtension(rootRequest.PublicKey,false));
         using var ca=rootRequest.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1),DateTimeOffset.UtcNow.AddDays(2));
         using var leafKey=RSA.Create(2048);
         var leafRequest=new CertificateRequest("CN=lookup.fixture.test",leafKey,HashAlgorithmName.SHA256,RSASignaturePadding.Pkcs1);
@@ -38,8 +39,15 @@ internal static class Program
         leafRequest.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature,true));
         leafRequest.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(new OidCollection{new("1.3.6.1.5.5.7.3.1")},true));
         using var publicLeaf=leafRequest.Create(ca,DateTimeOffset.UtcNow.AddHours(-2),DateTimeOffset.UtcNow.AddDays(1),RandomNumberGenerator.GetBytes(16));
-        using var leaf=publicLeaf.CopyWithPrivateKey(leafKey);
-        var certificates=SslStreamCertificateContext.Create(leaf,new X509Certificate2Collection(ca),offline:true);
+        using var ephemeralLeaf=publicLeaf.CopyWithPrivateKey(leafKey);
+        // Schannel cannot depend on an ephemeral private key. Import the
+        // synthetic key into a transient current-user container, as in the
+        // hosted managed HTTPS fixture; disposal deletes it. Never install trust.
+        byte[] pfx=ephemeralLeaf.Export(X509ContentType.Pkcs12);
+        using var leaf=LoadWindowsTls(pfx);
+        using var publicCa=X509CertificateLoader.LoadCertificate(ca.RawData);
+        Require(leaf.HasPrivateKey&&!publicCa.HasPrivateKey,"Invalid TLS fixture certificate ownership.");
+        var certificates=SslStreamCertificateContext.Create(leaf,new X509Certificate2Collection(publicCa),offline:true);
         var work=Directory.CreateTempSubdirectory("Lino-exit-time-").FullName;
         var web=Directory.CreateDirectory(Path.Combine(work,"web")).FullName;
         File.WriteAllText(Path.Combine(web,"index.html"),"""<!doctype html><link rel="icon" href="data:,"><script>document.title=Intl.DateTimeFormat().resolvedOptions().timeZone+'|'+new Date('2024-01-01T00:00:00Z').getTimezoneOffset()+'|'+new Date('2024-07-01T00:00:00Z').getTimezoneOffset()</script>""");
@@ -57,15 +65,15 @@ internal static class Program
             {
                 using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(90));
                 var ct=deadline.Token;
-                Task<string> Lookup(string endpoint,Uri uri)=>ProxyTimeZoneProbe.ResolveFixtureAsync(endpoint,uri,ca,ct);
+                Task<string> Lookup(string endpoint,Uri uri)=>ProxyTimeZoneProbe.ResolveFixtureAsync(endpoint,uri,publicCa,ct);
                 async Task Reject(Proxy proxy,Uri uri)
                 {
                     try{await Lookup(proxy.Endpoint,uri);throw new Exception("Bad lookup unexpectedly accepted");}
-                    catch(InvalidOperationException){}
+                    catch(InvalidOperationException ex){Console.WriteLine("Expected rejected synthetic lookup: "+(ex.InnerException?.ToString()??ex.Message));}
                     Require(!direct.Pending(),"A direct fallback reached the owned origin.");
                 }
-                using(var refused=new Proxy(false,directUri,certificates,"",refuse:true))await Reject(refused,directUri);
-                using(var refused=new Proxy(true,directUri,certificates,"",refuse:true))await Reject(refused,directUri);
+                using(var refused=new Proxy(false,directUri,certificates,"",refuse:true)){await Reject(refused,directUri);Require(refused.TransportCount>=1,"HTTP refusal did not reach selected proxy.");}
+                using(var refused=new Proxy(true,directUri,certificates,"",refuse:true)){await Reject(refused,directUri);Require(refused.TransportCount>=1,"SOCKS5 refusal did not reach selected proxy.");}
                 using(var malformed=new Proxy(false,Provider,certificates,"not-json")){await Reject(malformed,Provider);Require(malformed.Count==1,"Malformed fixture did not reach TLS HTTP.");}
                 using(var unsupported=new Proxy(false,Provider,certificates,Tokyo.Replace("Asia/Tokyo","Europe/Paris"))){await Reject(unsupported,Provider);Require(unsupported.Count==1,"Unsupported fixture did not reach TLS HTTP.");}
                 using(var redirect=new Proxy(false,Provider,certificates,"",redirect:directUri)){await Reject(redirect,Provider);Require(redirect.Count==1,"Redirect fixture did not reach TLS HTTP.");}
@@ -100,6 +108,12 @@ internal static class Program
         return app.Run();
     }
 
+    static X509Certificate2 LoadWindowsTls(byte[] pfx)
+    {
+        try{return X509CertificateLoader.LoadPkcs12(pfx,null,X509KeyStorageFlags.UserKeySet);}
+        finally{CryptographicOperations.ZeroMemory(pfx);}
+    }
+
     sealed class Proxy:IDisposable
     {
         readonly TcpListener listener=new(IPAddress.Loopback,0);
@@ -109,7 +123,8 @@ internal static class Program
         readonly SslStreamCertificateContext certificates;
         readonly byte[] body;
         readonly Uri? redirect;
-        int count;
+        int count,transportCount;
+        public int TransportCount=>Volatile.Read(ref transportCount);
         public int Count=>Volatile.Read(ref count);
         public string Endpoint{get;}
         public Proxy(bool socks,Uri uri,SslStreamCertificateContext certs,string body,bool refuse=false,Uri? redirect=null)
@@ -150,6 +165,7 @@ internal static class Program
                         string headers=await Headers(stream,ct);
                         match=headers.StartsWith($"CONNECT {authority} HTTP/1.1\r\n",StringComparison.OrdinalIgnoreCase)&&
                             !headers.Contains("Proxy-Authorization:",StringComparison.OrdinalIgnoreCase);
+                        if(match)Interlocked.Increment(ref transportCount);
                         await stream.WriteAsync(Encoding.ASCII.GetBytes(match&&!refuse?"HTTP/1.1 200 Connection Established\r\n\r\n":"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n"),ct);
                     }
                     else
@@ -165,11 +181,15 @@ internal static class Program
                         else return;
                         byte[] port=new byte[2];await stream.ReadExactlyAsync(port,ct);
                         match=request[0]==5&&request[1]==1&&destination==uri.Host&&(port[0]*256+port[1])==uri.Port;
+                        if(match)Interlocked.Increment(ref transportCount);
                         await stream.WriteAsync(new byte[]{5,(byte)(match&&!refuse?0:2),0,1,0,0,0,0,0,0},ct);
                     }
+
                     if(!match||refuse)return;
+                    Console.WriteLine("Synthetic proxy matched tunnel authority; starting TLS.");
                     using var ssl=new SslStream(stream);
-                    await ssl.AuthenticateAsServerAsync(new SslServerAuthenticationOptions{ServerCertificateContext=certificates},ct);
+                    await ssl.AuthenticateAsServerAsync(new SslServerAuthenticationOptions{ServerCertificateContext=certificates,EnabledSslProtocols=System.Security.Authentication.SslProtocols.Tls12,AllowTlsResume=false},ct);
+                    Console.WriteLine("Synthetic TLS handshake complete.");
                     string get=await Headers(ssl,ct);
                     Require(get.StartsWith("GET /probe HTTP/1.1\r\n",StringComparison.Ordinal),"Unexpected provider request.");
                     Require(!new[]{"Cookie:","Authorization:","Referer:","traceparent:"}.Any(h=>get.Contains(h,StringComparison.OrdinalIgnoreCase)),"Private request headers.");
@@ -180,7 +200,9 @@ internal static class Program
                     await ssl.WriteAsync(body,ct);
                     await ssl.FlushAsync(ct);
                 }
-                catch(Exception ex) when(ex is IOException or SocketException or OperationCanceledException or System.Security.Authentication.AuthenticationException){}
+                catch(Exception ex) when(ex is IOException or SocketException or OperationCanceledException or System.Security.Authentication.AuthenticationException){
+                    if(!stop.IsCancellationRequested)Console.WriteLine("Synthetic transport ended: "+ex.GetType().Name+": "+ex.Message);
+                }
             }
         }
         public void Dispose(){stop.Cancel();listener.Stop();stop.Dispose();}

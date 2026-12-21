@@ -1,0 +1,32 @@
+name: WebView2 WebAuthn virtual interoperability (optional)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  virtual-webauthn:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - name: Test only an owned virtual HTTPS origin and virtual authenticator
+        shell: pwsh
+        run: |
+          ./scripts/ensure-webview2-ci.ps1
+          dotnet build -c Release tests/Lino.WebAuthn.WindowsSmoke
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet run --no-build -c Release --project tests/Lino.WebAuthn.WindowsSmoke
+          $result = $LASTEXITCODE
+          if ($result -eq 78) {
+            'UNSUPPORTED: virtual authenticator or secure-context API unavailable; no native passkey claim.' >> $env:GITHUB_STEP_SUMMARY
+          } elseif ($result -eq 0) {
+            'PASS: verified virtual resident CTAP2 credential and ES256 assertion through the Lino WebView2 renderer. This does NOT prove Windows Hello, physical keys, or a per-Space passkey provider.' >> $env:GITHUB_STEP_SUMMARY
+          } else {
+            'FAIL: synthetic WebAuthn interoperability proof did not complete.' >> $env:GITHUB_STEP_SUMMARY
+          }
+          exit $result
