@@ -11,6 +11,8 @@ using Lino.Core;
 using Lino.Windows;
 using Lino.Windows.Engine;
 using Lino.Windows.Privacy;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.Wpf;
 
 namespace Lino.Engine.WindowsSmoke;
 
@@ -44,7 +46,7 @@ internal static class LocalPasswordVaultUiSmoke
                 ((TabSurface)owner.FindName("Surface")).ConfigureProfileRoot(Path.Combine(folder.FullName,"web-fixture"));
                 owner.Show();
                 await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ApplicationIdle);
-                await Check(owner,profile,first,second,csv,Path.Combine(folder.FullName,"export.csv"),expected).WaitAsync(TimeSpan.FromSeconds(35));
+                await Check(owner,profile,first,second,csv,Path.Combine(folder.FullName,"export.csv"),expected).WaitAsync(TimeSpan.FromSeconds(75));
                 rc=0;
             }
             catch(Exception error){Console.Error.WriteLine(error);}
@@ -79,6 +81,113 @@ internal static class LocalPasswordVaultUiSmoke
         Task other=SecondDialog();
         owner.OpenLocalPasswordVault(owner,second,Pick);
         await other;
+
+        choose.Invoke(owner,[first]);
+        await CheckFill();
+
+        async Task CheckFill()
+        {
+            var surface=(TabSurface)owner.FindName("Surface");
+            // Use the product's blank renderer creation path; no external DNS,
+            // TLS certificate changes or real website accesses are needed.
+            var create=typeof(MainWindow).GetMethod("CreatePopupTarget",BindingFlags.Instance|BindingFlags.NonPublic)!;
+            surface.Visibility=Visibility.Visible;
+            var creating=(Task<string?>)create.Invoke(owner,[first.Id.ToString()])!;
+            surface.Visibility=Visibility.Visible;
+            string tab=await creating ??
+                throw new InvalidOperationException("Vault fixture renderer refused.");
+            var guest=((Grid)surface.Content).Children.OfType<WebView2>().Single(view=>view.CoreWebView2!=null);
+            var core=guest.CoreWebView2;
+            string directory=Path.Combine(Path.GetDirectoryName(csv)!,"owned-login-page");
+            Directory.CreateDirectory(directory);
+            const string origin="https://ui-fixture.invalid", address=origin+"/login.html";
+            File.WriteAllText(Path.Combine(directory,"login.html"),"""
+                <!doctype html><meta charset=utf-8><title>Lino synthetic login</title>
+                <form method=post action="/login.html"><input id=u autocomplete=username type=text>
+                <input id=p autocomplete=current-password type=password><button type=submit>Sign in</button></form>
+                <script>window.submissions=0;document.querySelector('form').onsubmit=e=>{e.preventDefault();submissions++}</script>
+                """);
+            core.SetVirtualHostNameToFolderMapping("ui-fixture.invalid",directory,CoreWebView2HostResourceAccessKind.Deny);
+            surface.Navigate(address);
+            await WaitUntil(()=>surface.HasReadyDocument(first.Id.ToString(),tab,address));
+            var vault=new LocalPasswordVault(profile.Store,first.Id);
+            var entry=vault.List().Single();
+            int confirmations=0,unlocks=0;
+            bool Consent(){confirmations++;return true;}
+            string Unlock(){unlocks++;return vault.Reveal(entry);}
+            Task<bool> Fill(string target,Func<bool> approve)=>surface.FillLocalVaultAsync(first.Id.ToString(),tab,target,entry.Username,
+                ()=>true,approve,Unlock);
+            async Task<bool> Empty()=>await core.ExecuteScriptAsync("u.value===''&&p.value===''&&submissions===0")=="true";
+            Assert(!await Fill("https://other-fixture.invalid",Consent)&&confirmations==0&&unlocks==0&&await Empty(),"origin mismatch never prompts or opens secret");
+            await core.ExecuteScriptAsync("document.querySelector('form').action='https://other-fixture.invalid/login'");
+            Assert(!await Fill(origin,Consent)&&confirmations==0&&unlocks==0&&await Empty(),"cross-origin form action refuses without opening secret");
+            await core.ExecuteScriptAsync("document.querySelector('form').action='/login.html';p.disabled=true");
+            Assert(!await Fill(origin,Consent)&&confirmations==0&&unlocks==0&&await Empty(),"disabled control refuses without opening secret");
+            await core.ExecuteScriptAsync("p.disabled=false");
+            Assert(!await Fill(origin,()=>false)&&unlocks==0&&await Empty(),"declined eligible fill does not open secret or edit fields");
+            await core.ExecuteScriptAsync("document.querySelector('form').target='_blank'");
+            Assert(!await Fill(origin,Consent)&&unlocks==0&&await Empty(),"new-window form target rejects");
+            await core.ExecuteScriptAsync("document.querySelector('form').target='_self';document.querySelector('button').setAttribute('formaction','https://other-fixture.invalid')");
+            Assert(!await Fill(origin,Consent)&&unlocks==0&&await Empty(),"submit action override rejects");
+            await core.ExecuteScriptAsync("document.querySelector('button').removeAttribute('formaction');document.body.insertAdjacentHTML('beforeend','<form id=extra method=post><input autocomplete=username><input type=password autocomplete=current-password></form>')");
+            Assert(!await Fill(origin,Consent)&&unlocks==0&&await Empty(),"ambiguous multiple login forms reject");
+            await core.ExecuteScriptAsync("extra.remove()");
+            Assert(!await Fill(origin,()=>{
+                Pump(core.ExecuteScriptAsync("p.replaceWith(p.cloneNode());"));
+                return true;
+            }) && unlocks==0 && await Empty(),"same-URL replaced password element rejects the old approved reference");
+            Assert(!await Fill(origin,()=>{
+                var done=new TaskCompletionSource<bool>();
+                EventHandler<CoreWebView2NavigationCompletedEventArgs>? handler=null;
+                handler=(_,e)=>{core.NavigationCompleted-=handler;done.TrySetResult(e.IsSuccess);};
+                core.NavigationCompleted+=handler;core.Reload();
+                Pump(done.Task);
+                return true;
+            }) && unlocks==0,"same-URL reload invalidates old document before secret opens");
+            await WaitUntil(()=>surface.HasReadyDocument(first.Id.ToString(),tab,address));
+
+            static void Pump(Task task)
+            {
+                var frame=new System.Windows.Threading.DispatcherFrame();
+                _=task.WaitAsync(TimeSpan.FromSeconds(4)).ContinueWith(t=>{
+                    System.Windows.Application.Current.Dispatcher.BeginInvoke(()=>frame.Continue=false);
+                });
+                System.Windows.Threading.Dispatcher.PushFrame(frame);
+                if(!task.IsCompleted)throw new TimeoutException("Synthetic consent mutation failed to settle.");
+                task.GetAwaiter().GetResult();
+            }
+            Assert(!await Fill(origin,()=>{
+                vault.SaveRecord(vault.BeginRecordEdit(entry.Id),entry.Origin,entry.Username,"fixture-replacement-during-consent");
+                return true;
+            }) && unlocks==1 && await Empty(),"same-ID record edited during consent refuses to fill");
+            vault.SaveRecord(vault.BeginRecordEdit(entry.Id),entry.Origin,entry.Username,secret);
+            // Actual native vault button and native default-No/Yes message box.
+            Task drive=FillDialog();
+            owner.OpenLocalPasswordVault(owner,first);
+            await drive;
+            async Task FillDialog()
+            {
+                Window dialog=await WaitWindow(owner,"LocalPasswordVault");
+                try
+                {
+                    var list=Find<ListBox>(dialog,"VaultEntries");list.SelectedIndex=0;
+                    var button=Find<Button>(dialog,"VaultFillCurrentPage");
+                    await ConfirmClick(dialog,button,false);
+                    await WaitUntil(()=>button.IsEnabled);
+                    Assert(await Empty(),"native default-No fill leaves fields and submission untouched");
+                    await ConfirmClick(dialog,button,true);
+                    await WaitUntil(()=>button.IsEnabled);
+                    string matched=await core.ExecuteScriptAsync("u.value==='only-fixture-user'&&p.value==="+System.Text.Json.JsonSerializer.Serialize(secret)+"&&submissions===0");
+                    Assert(matched=="true","native approved vault fill writes exact synthetic pair without automatic submission");
+                }
+                finally {if(dialog.IsVisible)dialog.Close();}
+            }
+            async Task WaitUntil(Func<bool> predicate)
+            {
+                for(int i=0;i<200;i++){if(predicate())return;await Task.Delay(50);}
+                throw new TimeoutException("Vault fixture page or UI did not become ready.");
+            }
+        }
 
         async Task FirstDialog()
         {

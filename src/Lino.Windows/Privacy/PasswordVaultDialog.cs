@@ -19,7 +19,15 @@ public partial class MainWindow
         bool Current()=>ready && !ExcludesPublicIntegrations && profile.IsCurrentForManagedStartup &&
             session.Spaces.Contains(target) && Space.Id==target.Id && !profile.IsSpaceRendererBlocked(target.Id);
         if(!Current())return;
-        PasswordVaultDialog.Show(owner,new LocalPasswordVault(store,target.Id),target.Name,Current,fixturePicker,fixtureExportPicker);
+        var vault=new LocalPasswordVault(store,target.Id);
+        PasswordVaultDialog.Show(owner,vault,target.Name,Current,fixturePicker,fixtureExportPicker,Fill);
+
+        Task<bool> Fill(Window dialog,VaultListing entry,Func<bool> confirm)
+        {
+            if(!Current() || !dialog.IsActive || Active is not { } tab || entry.Space!=target.Id)return Task.FromResult(false);
+            return Surface.FillLocalVaultAsync(target.Id.ToString(),tab.Id.ToString(),entry.Origin,entry.Username,
+                ()=>Current() && dialog.IsActive && ReferenceEquals(Active,tab),confirm,()=>vault.Reveal(entry));
+        }
     }
 }
 
@@ -31,7 +39,7 @@ internal static class PasswordVaultDialog
         public override string ToString()=>"(credential selection)";
     }
 
-    internal static void Show(Window owner,LocalPasswordVault vault,string spaceName,Func<bool> current,Func<Window,string?>? fixturePicker,Func<Window,string?>? fixtureExportPicker)
+    internal static void Show(Window owner,LocalPasswordVault vault,string spaceName,Func<bool> current,Func<Window,string?>? fixturePicker,Func<Window,string?>? fixtureExportPicker,Func<Window,VaultListing,Func<bool>,Task<bool>>? fillPage=null)
     {
         // The test host supplies only a synthetic file-picker result. It must
         // not bypass the real import preview, confirmation, or storage path.
@@ -63,13 +71,16 @@ internal static class PasswordVaultDialog
         AutomationProperties.SetAutomationId(list,"VaultEntries");
         AutomationProperties.SetName(list,L("Local vault credentials","本地保管库凭据"));
         body.Children.Add(list);
-        Button add=null!, edit=null!, import=null!, export=null!, reveal=null!, delete=null!;
+        Button add=null!, edit=null!, import=null!, export=null!, reveal=null!, delete=null!, fill=null!;
+        bool filling=false;
         add=ToolWindow.Button(L("Add…","添加…"),()=>EditRecord(false));
         edit=ToolWindow.Button(L("Edit…","编辑…"),()=>EditRecord(true));
         import=ToolWindow.Button(L("Import CSV…","导入 CSV…"),Import);
         export=ToolWindow.Button(L("Export Space CSV…","导出空间 CSV…"),Export);
         reveal=ToolWindow.Button(L("Reveal password…","显示密码…"),Reveal);
         delete=ToolWindow.Button(L("Delete…","删除…"),Delete);
+        fill=ToolWindow.Button(L("Fill current page…","填充当前网页…"),()=>_ = Fill());
+        AutomationProperties.SetAutomationId(fill,"VaultFillCurrentPage");
         var close=ToolWindow.Button(L("Close","关闭"),()=>dialog.DialogResult=false);close.IsCancel=true;
         AutomationProperties.SetAutomationId(add,"VaultAdd");
         AutomationProperties.SetAutomationId(edit,"VaultEdit");
@@ -78,7 +89,7 @@ internal static class PasswordVaultDialog
         AutomationProperties.SetAutomationId(reveal,"VaultReveal");
         AutomationProperties.SetAutomationId(delete,"VaultDelete");
         AutomationProperties.SetAutomationId(close,"VaultClose");
-        foreach(var button in new[]{add,edit,import,export,reveal,delete,close})
+        foreach(var button in new[]{add,edit,import,export,reveal,fill,delete,close})
         {
             button.Margin=new Thickness(4,2,0,2);
             buttons.Children.Add(button);
@@ -90,7 +101,8 @@ internal static class PasswordVaultDialog
 
         void Selection()
         {
-            bool enabled=current() && list.SelectedItem is Choice;
+            bool enabled=current() && !filling && list.SelectedItem is Choice;
+            fill.IsEnabled=enabled && fillPage!=null;
             edit.IsEnabled=reveal.IsEnabled=delete.IsEnabled=enabled;
             export.IsEnabled=current() && list.Items.Count>0;
         }
@@ -198,6 +210,29 @@ internal static class PasswordVaultDialog
                     "导出失败，不会覆盖已有文件。请选择普通本地文件夹中的新 CSV 文件；导出大小上限为 2 MiB。");
             }
         }
+        async Task Fill()
+        {
+            if(filling || !current() || !dialog.IsActive || fillPage==null || list.SelectedItem is not Choice picked)return;
+            filling=true;Selection();
+            bool confirmed=false;
+            try
+            {
+                bool ok=await fillPage(dialog,picked.Entry,()=>{
+                    confirmed=MessageBox.Show(dialog,L(
+                        $"Fill this credential ({DisplayUsername(picked.Entry.Username)}) into the current page at {picked.Entry.Origin}? The website receives the password and may process it. Lino will not submit the form.",
+                        $"将此凭据（{DisplayUsername(picked.Entry.Username)}）填充到当前网页 {picked.Entry.Origin}？网站将收到密码并可能处理它。Lino 不会提交表单。"),
+                        dialog.Title,MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No)==MessageBoxResult.Yes;
+                    return confirmed;
+                });
+                notice.Text=ok?L("Credential filled. Review the page before submitting.","凭据已填充。提交前请检查网页。"):
+                    confirmed?L("Could not complete the fill; check the current page.","未能完成填充，请检查当前网页。"):
+                    L("No credential filled. A matching HTTPS login form and approval are required.","未填充凭据。需要匹配的 HTTPS 登录表单和确认。");
+            }
+            catch(Exception error) when(IsVaultError(error))
+            {notice.Text=L("Could not complete the fill; check the current page.","未能完成填充，请检查当前网页。");}
+            finally {filling=false;Selection();}
+        }
+
         void Reveal()
         {
             if(!current() || list.SelectedItem is not Choice picked)return;
