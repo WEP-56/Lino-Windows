@@ -115,6 +115,7 @@
 1	audioz.download	R	aclib
 1	auntmia.com	R	ExoLoader
 1	avitter.net	W	ai_front
+1	ay.live	A	data-ppcnt_ads	main
 1	ayatoon.com	C	adbEnableForPage	false
 1	azm.to	R	AaDetector
 1	azupro-sokuho.com	R	adsBlocked
@@ -124,6 +125,7 @@
 1	balkanportal.net	W	_pop
 1	balkanteka.net	W	_pop
 1	balkantelevizija.net	W	_pop
+1	bankier.pl	L	async-hide	html
 1	banned.porn	R	adsBlocked
 1	barrier-free.net	R	adsBlocked
 1	batoscan.net	W	_pop
@@ -340,6 +342,11 @@
 1	eztvx.to	R	aclib
 1	f1live.me	R	aclib
 1	f1livegp.me	R	runAdblock
+1	f4scdn.com	A	data-block-adblock	.player-wrap
+1	f4scdn.com	A	data-block-adblock	.player-wrap[data-block-adblock]
+1	f4splay.vip	A	data-ads	.player-wrap
+1	f4splay.vip	A	data-block-adblock	.player-wrap[data-block-adblock]
+1	f4stream.com	A	data-block-adblock	.player-wrap
 1	faktypilskie.pl	C	isAdBlockerEnabled	false
 1	falpus.com	C	shouldOpenPopUp	false
 1	famasocial.site	W	checkAdsStatus
@@ -415,6 +422,7 @@
 1	gainbtc.click	R	adBlockDetected
 1	gambarbogel.xyz	W	_pop
 1	game-2u.com	R	adsBlocked
+1	game8.jp	L	async-hide	html
 1	gameflare.cam	W	openPopUnder
 1	gamehub.cam	W	openPopUnder
 1	gameland.click	W	openPopUnder
@@ -448,6 +456,7 @@
 1	girlscanner.cc	R	ExoLoader
 1	girlscv.com	R	ExoLoader
 1	girlsfucking.net	R	ExoLoader
+1	gitizle.vip	A	data-ppcnt_ads	main
 1	giuseppegravante.com	R	adsBlocked
 1	givemenbastreams.com	W	_pop
 1	givemenflstreams.com	W	_pop
@@ -594,10 +603,12 @@
 1	japan-whores.com	R	ExoLoader
 1	japanesefuck.com	R	ExoLoader
 1	jarocinska.pl	W	adquestoConfig
+1	javbake.com	L	adstrick	.adstrick
 1	javbest.cc	R	mdpDeBlocker
 1	javboys.com	W	_pop
 1	javboys.tv	R	adsBlocked
 1	javbuz.com	R	ExoLoader
+1	javcensored.net	L	adstrick	.adstrick
 1	javhoho.com	W	_pop
 1	javhun.com	W	_pop
 1	javleak.com	W	_pop
@@ -654,6 +665,7 @@
 1	kwik.cx	W	_pop
 1	kyoto-kanko.net	R	adsBlocked
 1	lacittadisalerno.it	W	ai_front
+1	laptrinhx.com	L	post-ads	.post-content.post-ads
 1	latinblog.tv	W	_pop
 1	latinluchas.com	R	adsBlocked
 1	latinomegahd.net	W	_pop
@@ -683,6 +695,7 @@
 1	link1s.net	W	_pop
 1	linkebr.com	W	_pop
 1	linkjust1.com	W	_pop
+1	livebasah.eu.org	L	xepo_ads	body
 1	livebiz.in	W	checkAdsStatus
 1	livekoora.info	W	checkAdsStatus
 1	livenewsof.com	R	adsBlocked
@@ -925,6 +938,7 @@
 1	picbaron.com	W	_pop
 1	picshick.com	R	ExoLoader
 1	pictoa.com	R	ExoLoader
+1	pilot.wp.pl	L	async-hide	html
 1	piratebay.live	W	_pop
 1	pirateiro.com	W	_pop
 1	pixroute.com	R	ExoLoader
@@ -935,6 +949,7 @@
 1	player.igay69.com	C	adblockcheck	false
 1	player.igay69.com	R	BetterJsPop
 1	player.malfollado.com	C	adblockcheck	false
+1	player.pl	L	async-hide	html
 1	player.streaming-integrale.com	C	adblockcheck	false
 1	player.streaming-integrale.com	R	BetterJsPop
 1	playhydrax.com	R	AaDetector
@@ -1076,6 +1091,8 @@
 1	scnlog.me	W	_pop
 1	scrapywar.com	R	mdpDeBlocker
 1	se.pl	W	adquestoConfig
+1	seattletimes.com	L	async-hide	html
+1	secure.goskippy.com	L	async-hide	html
 1	see.xxx	R	ExoLoader
 1	seegames.xyz	W	_pop
 1	segurosdevida.site	W	_pop
@@ -1114,6 +1131,7 @@
 1	shorttrick.in	W	checkAdsStatus
 1	shrink.icu	W	_pop
 1	shrinkme.in	W	_pop
+1	shtms.co	A	data-ppcnt_ads	main
 1	silverblog.tv	W	_pop
 1	silverpic.com	W	_pop
 1	simpsonizados.me	W	_pop
@@ -1127,6 +1145,7 @@
 1	smoner.com	W	_pop
 1	smplace.com	R	ExoLoader
 1	snahp.it	W	_pop
+1	snaptik.app	A	data-ad	a[data-ad]
 1	soccerbox.st	R	aclib
 1	socceron.name	W	_pop
 1	socceronline.me	W	_pop
@@ -1279,6 +1298,7 @@
 1	tutsnode.org	W	ai_front
 1	tuxnews.it	R	adsBlocked
 1	tvn.pl	W	adquestoConfig
+1	tvn24.pl	L	async-hide	html
 1	tvplusgratis.com	W	_pop
 1	tvply.me	W	_pop
 1	tvserialnews.in	W	checkAdsStatus
@@ -1326,6 +1346,7 @@
 1	video.q34r.org	R	BetterJsPop
 1	videocdnal24.xyz	C	adblockcheck	false
 1	videocdnal24.xyz	R	BetterJsPop
+1	videostar.pl	L	async-hide	html
 1	videostreaming.rocks	W	_pop
 1	vidsrc.cc	R	aclib
 1	vidstreamz.online	R	AaDetector
@@ -1341,6 +1362,7 @@
 1	vivatube.com	R	BetterJsPop
 1	viveseries.com	W	_pop
 1	vizcloud.co	R	AaDetector
+1	vod.pl	L	async-hide	html
 1	voe.sx	R	AaDetector
 1	voe.sx	W	_pop
 1	voeunbl0ck.com	R	AaDetector
@@ -1552,8 +1574,15 @@
 15	ynet.co.il	D
 15	youtube.com	D
 15	zive.cz	D
+2	4pda.to	A	data-dotrack	a[data-dotrack]
+2	biedronka.pl	L	async-hide	html
+2	store.line.me	L	async-hide	html
+2	zoiper.com	L	track-click	a
 4	1090ys8.com	R	adBlockDetected
+4	91porna.com	A	data-ads_url	[data-ads_url]
 4	bde4.icu	C	canRunAds	true
+4	jkptgbf.xyz	A	data-ads_url	[data-ads_url]
+4	mfulbvu.xyz	A	data-ads_url	[data-ads_url]
 4	papalah.com	R	adBlockDetected
 4	slashlook.com	C	canRunAds	true
 4	tingfm.com	C	canRunAds	true
@@ -1588,12 +1617,14 @@
 8	karar67.com	R	isAdBlockActive
 8	kibrishakikat.com	R	isAdBlockActive
 8	kocaelisabah.com	R	isAdBlockActive
+8	leagueoflegends.com	L	async-hide	html
 8	macapp.org.cn	R	adBlockDetected
 8	marasfisilti.com	R	isAdBlockActive
 8	medebooks.xyz	W	ai_front
 8	mobafire.com	C	canRunAds	true
 8	mydramalist.com	C	canRunAds	true
 8	nehaberankara.com	R	isAdBlockActive
+8	oeko-planet.com	L	async-hide	html
 8	onlinehashcrack.com	C	canRunAds	true
 8	pgfire.net	C	canRunAds	true
 8	picmix.com	R	adBlockDetected

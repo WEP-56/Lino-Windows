@@ -5,8 +5,8 @@ using System.Text.RegularExpressions;
 
 namespace Lino.Core.Privacy;
 
-/// <summary>Only three fixed operations on explicitly audited top-level ad
-/// names; a rule row is data, never script source or a property path.</summary>
+/// <summary>Five fixed operations on explicitly audited top-level ad
+/// names and DOM pairs; a row is data, never script code or a property path.</summary>
 internal sealed partial class ScriptletRules
 {
     private sealed record Rule(int Mask,string Host,string Op,string Key,string Value);
@@ -27,6 +27,15 @@ internal sealed partial class ScriptletRules
     }.ToFrozenSet(StringComparer.Ordinal);
     private static readonly FrozenSet<string> Writes=new[]{
         "_pop","openPopUnder","checkAdsStatus","adquestoConfig","AdblockRegixFinder","adBlockEnabled","ai_front"
+    }.ToFrozenSet(StringComparer.Ordinal);
+    // Complete key/selector pair allowlist: arbitrary CSS, event, consent,
+    // paywall, security or navigation attributes cannot become actions.
+    private static readonly FrozenSet<string> DomClasses=new[]{
+        "async-hide=html","post-ads=.post-content.post-ads","xepo_ads=body","adstrick=.adstrick","track-click=a"
+    }.ToFrozenSet(StringComparer.Ordinal);
+    private static readonly FrozenSet<string> DomAttrs=new[]{
+        "data-block-adblock=.player-wrap","data-block-adblock=.player-wrap[data-block-adblock]","data-ad=a[data-ad]",
+        "data-ppcnt_ads=main","data-ads=.player-wrap","data-dotrack=a[data-dotrack]","data-ads_url=[data-ads_url]"
     }.ToFrozenSet(StringComparer.Ordinal);
     [GeneratedRegex(@"\A(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?\z",RegexOptions.NonBacktracking)]
     private static partial Regex HostName();
@@ -60,6 +69,10 @@ internal sealed partial class ScriptletRules
                 list.Add(new(mask,rh,"R",rk,""));
             else if(cells is [_,var wh,"W",var wk] && Writes.Contains(wk))
                 list.Add(new(mask,wh,"W",wk,""));
+            else if(cells is [_,var lh,"L",var lk,var lv] && DomClasses.Contains(lk+"="+lv))
+                list.Add(new(mask,lh,"L",lk,lv));
+            else if(cells is [_,var ah,"A",var ak,var av] && DomAttrs.Contains(ak+"="+av))
+                list.Add(new(mask,ah,"A",ak,av));
             else throw new InvalidDataException("Unrecognized scriptlet operation or arguments.");
         }
         return new(list.ToArray(),exceptions.ToFrozenSet(StringComparer.Ordinal),excludeOwaPath);

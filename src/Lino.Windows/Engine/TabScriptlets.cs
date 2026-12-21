@@ -26,11 +26,16 @@ public sealed partial class TabSurface
                 (plan.owa && location.href.toLowerCase().includes('/owa/service.svc'))) return;
             const exempt = new Set(plan.exempt.map(host => host.toLowerCase()));
             const actions = new Map();
+            const domActions = new Map();
             let host = location.hostname.toLowerCase().replace(/\.$/, '');
             while (host.includes('.')) {
                 if (exempt.has(host)) return;
                 if (Object.hasOwn(plan.hosts,host)) {
                     for (const [op,key,value] of plan.hosts[host]) {
+                        if (op==='L' || op==='A') {
+                            domActions.set(JSON.stringify([op,key,value]),[op,key,value]);
+                            continue;
+                        }
                         if (!actions.has(key)) actions.set(key,[op,value]);
                         else {
                             const previous = actions.get(key);
@@ -63,6 +68,58 @@ public sealed partial class TabSurface
                     }
                 } catch (_) { /* Optional subset does not break other page setup. */ }
             }
+            // Only matched, audited DOM pairs create an observer. The selectors
+            // are complete allowlisted literals, narrowed with the removal token.
+            // Incremental subtree/attribute work and a fixed lifetime work budget
+            // prevent tree-wide polling or mutation storms from consuming resources.
+            if(domActions.size===0 || domActions.size>16)return;
+            const dom=[...domActions.values()].map(([op,key,selector])=>({op,key,
+                selector:selector+(op==='L'?'.'+key:'['+key+']')}));
+            const apply=Reflect.apply;
+            const matches=Element.prototype.matches, queryElement=Element.prototype.querySelectorAll;
+            const queryDocument=Document.prototype.querySelectorAll, removeAttr=Element.prototype.removeAttribute;
+            const classList=Object.getOwnPropertyDescriptor(Element.prototype,'classList').get;
+            const removeClass=DOMTokenList.prototype.remove;
+            let budget=2048, stopped=false, observer;
+            const stop=()=>{stopped=true;observer?.disconnect();};
+            const inScope=()=>!(plan.owa && location.href.toLowerCase().includes('/owa/service.svc'));
+            const charge=()=>{if(!inScope()||--budget<0){stop();return false;}return !stopped;};
+            const strip=(node,action)=>{
+                if(!charge())return;
+                if(action.op==='L')apply(removeClass,apply(classList,node,[]),[action.key]);
+                else apply(removeAttr,node,[action.key]);
+            };
+            const inspect=(node,descendants)=>{
+                if(stopped || !charge())return;
+                const doc=node===document;
+                if(!doc&&node.nodeType!==1)return;
+                for(const action of dom){
+                    if(!charge())return;
+                    if(!doc&&apply(matches,node,[action.selector]))strip(node,action);
+                    if(!descendants||stopped)continue;
+                    const nodes=apply(doc?queryDocument:queryElement,node,[action.selector]);
+                    for(const candidate of nodes){if(stopped)return;strip(candidate,action);}
+                }
+            };
+            try{
+                observer=new MutationObserver(records=>{
+                    if(stopped)return;
+                    try{
+                        for(const record of records){
+                            if(!charge())return;
+                            if(record.type==='attributes')inspect(record.target,false);
+                            else for(const added of record.addedNodes){if(stopped)return;inspect(added,true);}
+                        }
+                    }catch(_){stop();}
+                });
+                observer.observe(document,{subtree:true,childList:true,attributes:true,
+                    attributeFilter:[...new Set(['class','id',...dom.filter(a=>a.op==='A').map(a=>a.key)])]});
+                // Include nodes already present before the observer starts.
+                const initial=()=>{try{inspect(document,true);}catch(_){stop();}};
+                if(document.readyState==='loading')window.addEventListener('DOMContentLoaded',initial,{once:true});
+                else initial();
+                window.addEventListener('pagehide',stop,{once:true});
+            }catch(_){stop();}
         })(
         """+ data + ")";
 

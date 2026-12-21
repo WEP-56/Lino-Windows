@@ -27,7 +27,10 @@ internal static class Program
         // site. Only locally mapped fixture.test documents are ever navigated.
         using(var baseline=JsonDocument.Parse(BrowserPrivacy.Default.ScriptletData()??throw new InvalidDataException("Bundled scriptlets unavailable.")))
         {
-            int hosts=baseline.RootElement.GetProperty("hosts").EnumerateObject().Count();
+            var plans=baseline.RootElement.GetProperty("hosts").EnumerateObject().ToArray();
+            int hosts=plans.Length;
+            int dom=plans.SelectMany(host=>host.Value.EnumerateArray()).Count(row=>row[0].GetString() is "L" or "A");
+            Require(dom>20,"Audited bundled DOM rows missing.");
             Require(hosts>100,"Pinned baseline unexpectedly empty.");
             Require(baseline.RootElement.GetProperty("owa").GetBoolean(),"Global fixed document exception lost.");
             Console.WriteLine($"Pinned baseline: {hosts} active literal hosts.");
@@ -36,7 +39,11 @@ internal static class Program
             "1\tfixture.test\tC\teval\tfalse","1\tfixture.test\tR\tObject.prototype.adsBlocked",
             "1\tfixture.test\tC\tcanRunAds\tnoopFunc","1\t*.fixture.test\tW\t_pop",
             "1\tfixture.test\tD","1\tfixture.test\tW\tconstructor","1\tfixture.test\tC\tadblockcheck\ttrue",
-            "1\tco.uk\tC\tcanRunAds\ttrue","1\tmielec.pl\tC\tisAdBlockerEnabled\tfalse"
+            "1\tco.uk\tC\tcanRunAds\ttrue","1\tmielec.pl\tC\tisAdBlockerEnabled\tfalse",
+            "1\tfixture.test\tL\tmodal-open\tbody","1\tfixture.test\tL\tasync-hide\tbody",
+            "1\tfixture.test\tA\thref\ta","1\tfixture.test\tA\tsandbox\tiframe",
+            "1\tfixture.test\tA\tdata-ad\tdiv","1\tfixture.test\tA\tonclick\ta",
+            "1\tfixture.test\tA\tdata-ad\ta[data-ad],body","1\tfixture.test\tL\tasync-hide\thtml:has(body)"
         })
         {
             bool failed=false;
@@ -50,6 +57,9 @@ internal static class Program
             "1\tfixture.test\tR\tadsBlocked",
             "1\tfixture.test\tW\t_pop",
             "2\tfixture.test\tC\tisAdBlockerEnabled\tfalse",
+            "1\tfixture.test\tL\tasync-hide\thtml",
+            "1\tfixture.test\tL\ttrack-click\ta",
+            "2\tfixture.test\tA\tdata-ad\ta[data-ad]",
             "1\tconflict.fixture.test\tR\tadBlockDetected",
             "15\texcept.fixture.test\tD",
             "15\t/owa/service.svc\tP"
@@ -83,6 +93,36 @@ internal static class Program
             </script><iframe src="index.html"></iframe>
             """);
 
+        File.WriteAllText(Path.Combine(web,"dom.html"),"""
+            <!doctype html><html class="async-hide root-keep"><head><link rel="icon" href="data:,"></head><body>
+            <a id="target" class="track-click keep" data-ad="ad" data-keep="stay" href="#safe">target</a>
+            <span id="unmatched" data-ad="preserve">unmatched</span>
+            <script>
+                const delay=()=>new Promise(resolve=>setTimeout(resolve,70));
+                const snapshot=node=>[!document.documentElement.classList.contains("async-hide"),
+                    !node.classList.contains("track-click"),!node.hasAttribute("data-ad"),
+                    node.classList.contains("keep")&&document.documentElement.classList.contains("root-keep"),
+                    node.getAttribute("data-keep")==="stay"&&node.getAttribute("href")==="#safe",
+                    document.getElementById("unmatched").hasAttribute("data-ad")].map(x=>x?"1":"0").join("");
+                window.addEventListener("DOMContentLoaded",async()=>{
+                    await delay();
+                    const original=document.getElementById("target"), initial=snapshot(original);
+                    document.documentElement.classList.add("async-hide");
+                    original.classList.add("track-click");original.setAttribute("data-ad","again");
+                    const added=document.createElement("div");
+                    added.innerHTML='<a class="track-click keep" data-ad="late" data-keep="stay" href="#safe">late</a>';
+                    document.body.append(added);
+                    await delay();
+                    document.title="dom:"+initial+":"+snapshot(original)+":"+snapshot(added.firstElementChild)+"@"+location.hostname+location.search;
+                    if(window!==top)parent.postMessage(document.title,location.origin);
+                },{once:true});
+            </script></body></html>
+            """);
+        File.WriteAllText(Path.Combine(web,"dom-frame.html"),"""
+            <!doctype html><link rel="icon" href="data:,"><script>
+              addEventListener("message",e=>{if(e.origin===location.origin)document.title="frame:"+e.data;});
+            </script><iframe src="dom.html"></iframe>
+            """);
         using var surface=new TabSurface{ProfileRoot=Path.Combine(root,"profile"),PrivacyForSpace=_=>policy};
         var app=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};
         var window=new Window {Title="Lino scriptlet document-start fixture",Content=surface,Width=620,Height=400};
@@ -90,7 +130,7 @@ internal static class Program
             int code=1;
             try
             {
-                using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(80));
+                using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(100));
                 const string space="scriptlets",tab="owned";
                 Require(await surface.ShowAsync(space,tab,"about:blank").WaitAsync(deadline.Token),"Initial synthetic controller refused.");
                 var core=((Grid)surface.Content).Children.OfType<WebView2>().Single().CoreWebView2;
@@ -110,6 +150,8 @@ internal static class Program
                 async Task Visit(string host,string path,string title)
                 {
                     string url="https://"+host+"/"+path;
+                    int query=path.IndexOf('?');
+                    if(path.StartsWith("dom",StringComparison.Ordinal))title+="@"+host+(query>=0?path[query..]:"");
                     surface.Navigate(url);
                     while(core.Source!=url||core.DocumentTitle!=title)await Task.Delay(60,deadline.Token);
                     Console.WriteLine($"PASS {host}/{path}: first-inline result {title}.");
@@ -124,15 +166,24 @@ internal static class Program
                 // Map query substring too, exercising the broad conservative URL exemption.
                 await Visit("fixture.test","index.html?url=/owa/service.svc","0000001");
                 await Visit("fixture.test","frame.html","frame:0000001");
+                await Visit("fixture.test","dom.html","dom:111111:111111:111111");
+                await Visit("child.fixture.test","dom.html","dom:111111:111111:111111");
+                await Visit("except.fixture.test","dom.html","dom:000111:000111:000111");
+                await Visit("allowed.fixture.test","dom.html","dom:000111:000111:000111");
+                await Visit("notfixture.test","dom.html","dom:000111:000111:000111");
+                await Visit("fixture.test","dom.html?url=/owa/service.svc","dom:000111:000111:000111");
+                await Visit("fixture.test","dom-frame.html","frame:dom:000111:000111:000111");
                 policy=BrowserPrivacy.ForScriptletFixture(typed,blockTrackers:false);
                 surface.RefreshScriptletPolicies();
                 await Settled(surface,space,deadline.Token);
                 await Visit("fixture.test","index.html?trackers=off","1011111");
+                await Visit("fixture.test","dom.html?trackers=off","dom:110111:110111:110111");
                 policy=BrowserPrivacy.ForScriptletFixture(typed,blockAds:false);
                 surface.RefreshScriptletPolicies();
                 await Settled(surface,space,deadline.Token);
-                Require(core.DocumentTitle=="1011111","Changing settings unexpectedly reloaded the current document.");
+                Require(core.DocumentTitle=="dom:110111:110111:110111@fixture.test?trackers=off","Changing settings unexpectedly reloaded the current document.");
                 await Visit("fixture.test","index.html?master=off","0000001");
+                await Visit("fixture.test","dom.html?master=off","dom:000111:000111:000111");
                 // Revoke during an asynchronous registration. Only the latest
                 // policy may run after the exact obsolete native ID retires.
                 policy=BrowserPrivacy.ForScriptletFixture(typed);
@@ -145,8 +196,9 @@ internal static class Program
                 surface.RefreshScriptletPolicies();
                 await Settled(surface,space,deadline.Token);
                 await Visit("fixture.test","index.html?restored","1111111");
+                await Visit("fixture.test","dom.html?restored","dom:111111:111111:111111");
                 Require(unmatched==0,"Synthetic document attempted a nonlocal resource request.");
-                Console.WriteLine("PASS strict allowlist, domain boundaries, conflicting operations, site/user/path/category exceptions, no iframe injection, live policy retirement and document-start semantics.");
+                Console.WriteLine("PASS strict allowlist, domain boundaries, conflicting operations, site/user/path/category exceptions, no iframe injection, live policy retirement and document-start semantics. PASS bounded literal DOM removal: initial and reinserted attributes/classes, added subtree, sibling data/navigation preservation, fresh-document exceptions and category/revoke.");
                 code=0;
             }
             catch(Exception ex){Console.Error.WriteLine(ex);}

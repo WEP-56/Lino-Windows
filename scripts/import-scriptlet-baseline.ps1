@@ -18,6 +18,11 @@ $constants=@('canRunAds=true','adblockcheck=false','isAdBlockerEnabled=false','i
 $reads=@('adsBlocked','ExoLoader','aclib','adcash','AaDetector','BetterJsPop','adBlockDetected',
     'mdp_deblocker','mdpDeBlocker','mdpDeBlockerDestroyer','isAdBlockActive','PopUnder','runAdblock','showADBOverlay')
 $writes=@('_pop','openPopUnder','checkAdsStatus','adquestoConfig','AdblockRegixFinder','adBlockEnabled','ai_front')
+# Only exact audited arguments; no generic modal, hidden, consent/paywall,
+# executable/event/security attributes or arbitrary selectors.
+$domClasses=@('async-hide=html','post-ads=.post-content.post-ads','xepo_ads=body','adstrick=.adstrick','track-click=a')
+$domAttrs=@('data-block-adblock=.player-wrap','data-block-adblock=.player-wrap[data-block-adblock]','data-ad=a[data-ad]',
+    'data-ppcnt_ads=main','data-ads=.player-wrap','data-dotrack=a[data-dotrack]','data-ads_url=[data-ads_url]')
 $hostSyntax='(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?'
 $wildSyntax='(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*\*'
 $rows=[Collections.Generic.Dictionary[string,int]]::new([StringComparer]::Ordinal)
@@ -55,6 +60,7 @@ function Add-Exception([string]$value) {
     return $false
 }
 $call='^(?<sites>[^#]+)#%#\s*//scriptlet\(\s*(?<q>[''"])(?<name>set-constant|abort-on-property-read|abort-on-property-write)\k<q>\s*,\s*(?<a>[''"])(?<key>[A-Za-z_$][A-Za-z0-9_$]{1,47})\k<a>(?:\s*,\s*(?<b>[''"])(?<value>true|false)\k<b>)?\s*\)\s*$'
+$domCall='^(?<sites>[^#]+)#%#\s*//scriptlet\(\s*(?<q>[''"])(?<name>remove-class|remove-attr)\k<q>\s*,\s*(?<a>[''"])(?<key>[A-Za-z][A-Za-z0-9_-]{1,47})\k<a>\s*,\s*(?<b>[''"])(?<selector>[A-Za-z0-9_.#\[\]-]{1,80})\k<b>(?:\s*,\s*(?<c>[''"])asap stay\k<c>)?\s*\)\s*$'
 foreach($category in $pins.Keys){
     [byte[]]$bytes=if($PSCmdlet.ParameterSetName -eq 'Checkout'){
         [IO.File]::ReadAllBytes((Join-Path $SourceCheckout ('lino/Resources/AdBlock/'+$category+'_optimized.txt.gz')))
@@ -88,12 +94,18 @@ foreach($category in $pins.Keys){
                 }else{Write-Host "Unrepresentable document exception: $($line.Substring(0,[Math]::Min($line.Length,160)))";$unresolvedExceptions++}
                 continue
             }
-            if($line -cnotmatch $call){continue}
-            $name=$matches.name;$key=$matches.key;$value=$matches.value;$sites=$matches.sites.Split(',')
-            $kind=if($name -ceq 'set-constant' -and $constants -ccontains "$key=$value"){'C'}
-              elseif($name -ceq 'abort-on-property-read' -and !$value -and $reads -ccontains $key){'R'}
-              elseif($name -ceq 'abort-on-property-write' -and !$value -and $writes -ccontains $key){'W'}
-              else{continue}
+            if($line -cmatch $call){
+                $name=$matches.name;$key=$matches.key;$value=$matches.value;$sites=$matches.sites.Split(',')
+                $kind=if($name -ceq 'set-constant' -and $constants -ccontains "$key=$value"){'C'}
+                  elseif($name -ceq 'abort-on-property-read' -and !$value -and $reads -ccontains $key){'R'}
+                  elseif($name -ceq 'abort-on-property-write' -and !$value -and $writes -ccontains $key){'W'}
+                  else{continue}
+            }elseif($line -cmatch $domCall){
+                $name=$matches.name;$key=$matches.key;$value=$matches.selector;$sites=$matches.sites.Split(',')
+                $kind=if($name -ceq 'remove-class' -and $domClasses -ccontains "$key=$value"){'L'}
+                  elseif($name -ceq 'remove-attr' -and $domAttrs -ccontains "$key=$value"){'A'}
+                  else{continue}
+            }else{continue}
             # Negative or unrepresentable scope may subtract from a positive
             # parent. Reject whole rule. Ignore positive wildcard/IP entries.
             $scope=[Collections.Generic.List[string]]::new()
