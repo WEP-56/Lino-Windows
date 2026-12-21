@@ -74,5 +74,17 @@ internal sealed class LocalPasswordVault(BrowserStore store,Guid space)
         return VaultDpapi.Open(ciphertext,space,id,secret:true);
     }
 
+    internal int ExportPlainCsv(string path,IReadOnlyCollection<Guid> confirmedIds)
+    {
+        var entries=List();
+        if(entries.Count==0 || !entries.Select(row=>row.Id).ToHashSet().SetEquals(confirmedIds) ||
+            entries.Count!=confirmedIds.Count)
+            throw new BrowserStateConflictException();
+        // One password at a time, only after the UI's explicit plaintext
+        // export confirmation. No browser-profile scraping or clipboard use.
+        return VaultCsv.WriteAtomic(path,entries.Select(entry=>
+            new VaultImportEntry(entry.Origin,entry.Username,Reveal(entry.Id))));
+    }
+
     internal bool Remove(Guid id) =>store.RemoveVaultEntry(space,id);
 }

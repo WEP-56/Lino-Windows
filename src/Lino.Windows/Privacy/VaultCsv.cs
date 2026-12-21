@@ -122,5 +122,83 @@ internal static class VaultCsv
         }
     }
 
+    // Only called after the vault UI has explicitly confirmed plaintext export.
+    // Keep the exact field contents for password-manager round trips. Quoting
+    // does not prevent spreadsheet formulas; the UI warns not to open in a sheet.
+    internal static int WriteAtomic(string path,IEnumerable<VaultImportEntry> records)
+    {
+        if(!Path.IsPathFullyQualified(path) || path.StartsWith(@"\\",StringComparison.Ordinal))
+            throw new IOException("Select a new local CSV file.");
+        path=Path.GetFullPath(path);
+        if(Path.GetPathRoot(path) is not {Length:3} root || root[1]!=':' ||
+            new DriveInfo(root).DriveType!=DriveType.Fixed ||
+            !Path.GetExtension(path).Equals(".csv",StringComparison.OrdinalIgnoreCase) ||
+            Path.GetFileName(path).Contains(':') || File.Exists(path) || Directory.Exists(path))
+            throw new IOException("Select a new local CSV file.");
+        string folder=Path.GetDirectoryName(path)??throw new IOException("Select a local folder.");
+        for(DirectoryInfo? part=new(folder);part!=null;part=part.Parent)
+            if((part.Attributes&FileAttributes.ReparsePoint)!=0)
+                throw new IOException("Redirected export directory is not supported.");
+
+        string temporary=Path.Combine(folder,$".lino-vault-export-{Guid.NewGuid():N}.tmp");
+        bool created=false;
+        try
+        {
+            int count;
+            using(var output=new FileStream(temporary,FileMode.CreateNew,FileAccess.Write,FileShare.None,4096,FileOptions.WriteThrough))
+            {
+                created=true;
+                using(var writer=new StreamWriter(output,new UTF8Encoding(false,true),4096,leaveOpen:true){NewLine="\r\n"})
+                    count=Write(writer,records);
+                output.Flush(flushToDisk:true);
+            }
+            File.Move(temporary,path,overwrite:false);
+            created=false;
+            return count;
+        }
+        finally
+        {
+            if(created)
+            {
+                try {File.Delete(temporary);}
+                catch(Exception error) when(error is IOException or UnauthorizedAccessException)
+                {throw new IncompleteVaultExportException();}
+            }
+        }
+    }
+
+    static int Write(TextWriter writer,IEnumerable<VaultImportEntry> records)
+    {
+        const string header="url,username,password";
+        writer.WriteLine(header);
+        var utf8=new UTF8Encoding(false,true);
+        long bytes=header.Length+2;
+        int count=0;
+        foreach(var record in records)
+        {
+            string[] fields=[record.Origin,record.Username,record.Password];
+            // Include double quotes, separators, escaping and CRLF in the
+            // bound before writing this row. Our own importer accepts the result.
+            bytes+=fields.Sum(field=>utf8.GetByteCount(field)+field.Count(c=>c=='"')+2)+4;
+            if(++count>MaxRows || bytes>MaxFileBytes || fields.Any(field=>field.Length>MaxFieldChars))
+                throw new InvalidDataException("Vault CSV exceeds the supported round-trip size limit.");
+            for(int i=0;i<fields.Length;i++)
+            {
+                if(i!=0)writer.Write(',');
+                writer.Write('"');
+                foreach(char c in fields[i])
+                {
+                    if(c=='"')writer.Write('"');
+                    writer.Write(c);
+                }
+                writer.Write('"');
+            }
+            writer.WriteLine();
+        }
+        if(count==0)throw new InvalidDataException("Nothing to export.");
+        return count;
+    }
     static FormatException Invalid() =>new("Select a supported UTF-8 password CSV with URL, username and password columns. Invalid or oversized records were not imported.");
 }
+
+internal sealed class IncompleteVaultExportException() : IOException("An incomplete export may remain in the chosen folder.");

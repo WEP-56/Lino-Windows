@@ -81,21 +81,21 @@ internal static class NativeDragPointerSmoke
 
                 // First demonstrate the genuine WPF drag source begins a
                 // gesture. Escape must suppress the pending pin operation.
-                await DragRow(source,Row(source,"TabList","Pointer drag sentinel"),source,(FrameworkElement)source.FindName("Pinned"),escape:true);
+                await DragRow(source,()=>Row(source,"TabList","Pointer drag sentinel"),source,()=>(FrameworkElement)source.FindName("Pinned"),escape:true);
                 await Dispatcher.Yield(DispatcherPriority.ContextIdle);
                 Check(sentinel.Kind==TabKind.Normal&&space.Tabs.Count==2&&app.Windows.OfType<MainWindow>().Count()==1,
                     "native Escape leaves tab kind, count and windows unchanged");
-                await DragRow(source,Row(source,"TabList","Pointer drag sentinel"),source,(FrameworkElement)source.FindName("Pinned"));
+                await DragRow(source,()=>Row(source,"TabList","Pointer drag sentinel"),source,()=>(FrameworkElement)source.FindName("Pinned"));
                 await Until(()=>sentinel.Kind==TabKind.Pinned,"native tab drag to pinned section");
                 Check(space.Tabs.Count==2,"pin gesture does not duplicate a logical tab");
-                await DragRow(source,Row(source,"Pinned","Pointer drag sentinel"),source,NewTabButton(source));
+                await DragRow(source,()=>Row(source,"Pinned","Pointer drag sentinel"),source,()=>NewTabButton(source));
                 await Until(()=>sentinel.Kind==TabKind.Normal,"native pinned tab drag back to ordinary section");
 
                 // Now exercise the actual native WebView2 LINK drag format,
                 // not a manually constructed DataObject/handler invocation.
                 var sourceCore=await Ready(source,primaryId,primaryUrl);
                 await PutLink(sourceCore,sidebarUrl);
-                await DragWebLink(source,source,NewTabButton(source));
+                await DragWebLink(source,source,()=>NewTabButton(source));
                 await Until(()=>space.Tabs.Any(t=>t.Url==sidebarUrl),"native owned WebView2 link drop into sidebar");
                 var linked=space.Tabs.Single(t=>t.Url==sidebarUrl);
                 var linkedCore=await Ready(source,linked.Id,sidebarUrl);
@@ -103,14 +103,14 @@ internal static class NativeDragPointerSmoke
                     "native WebView2 sidebar link created and selected exactly one tab via owned proxy");
 
                 await PutLink(linkedCore,addressUrl);
-                await DragWebLink(source,source,(FrameworkElement)source.FindName("AddressWell"));
+                await DragWebLink(source,source,()=>(FrameworkElement)source.FindName("AddressWell"));
                 await Ready(source,linked.Id,addressUrl);
                 Check(space.Tabs.Count==3&&linked.Url==addressUrl&&proxy.Received(addressUrl),
                     "native WebView2 address drop navigated the exact current logical tab");
 
                 target=NewWindow(true);
                 await Focus(source);
-                await DragRow(source,Row(source,"TabList","Pointer drag sentinel"),target,NewTabButton(target));
+                await DragRow(source,()=>Row(source,"TabList","Pointer drag sentinel"),target,()=>NewTabButton(target));
                 await Until(()=>windows.HasAssignedTabs(Cursor(target))&&!windows.CanAccess(Cursor(source),spaceId,dragId),
                     "native cross-window tab drop committed ownership");
                 Check(windows.VisibleTabs(Cursor(target),space).Single().Id==dragId&&space.Tabs.Count==3,
@@ -119,8 +119,7 @@ internal static class NativeDragPointerSmoke
                 await Focus(target);
                 // Target's visible single ordinary tab may have acquired a
                 // native page title; find the sole row, not a stale label.
-                var targetRow=((Panel)target.FindName("TabList")).Children.OfType<Grid>().Single().Children.OfType<Button>().First();
-                await DragRow(target,targetRow,source,NewTabButton(source));
+                await DragRow(target,()=>((Panel)target.FindName("TabList")).Children.OfType<Grid>().Single().Children.OfType<Button>().First(),source,()=>NewTabButton(source));
                 await Until(()=>windows.CanAccess(Cursor(source),spaceId,dragId)&&!target.IsVisible,
                     "native merge committed and closed the now-empty detached window");
                 Check(space.Tabs.Count==3&&Cursor(source).SelectedTab(spaceId)==dragId,
@@ -175,19 +174,27 @@ internal static class NativeDragPointerSmoke
         await Task.Delay(180);
     }
 
-    private static async Task DragWebLink(MainWindow source,MainWindow target,FrameworkElement drop)
+    private static async Task DragWebLink(MainWindow source,MainWindow target,Func<FrameworkElement> findDrop)
     {
         await Focus(source);
+        await Dispatcher.Yield(DispatcherPriority.ContextIdle);
         var view=View(source)??throw new InvalidOperationException("Expected WebView2 fixture view.");
+        var drop=findDrop();
         var from=view.PointToScreen(new Point(75,60));
         var move=view.PointToScreen(new Point(110,60));
         await NativeDragInput.Drag(Hwnd(source),Hwnd(target),from,move,Centre(drop));
     }
 
-    private static async Task DragRow(MainWindow source,Button row,MainWindow target,FrameworkElement drop,bool escape=false)
+    private static async Task DragRow(MainWindow source,Func<Button> findRow,MainWindow target,Func<FrameworkElement> findDrop,bool escape=false)
     {
         await Focus(source);
         await Dispatcher.Yield(DispatcherPriority.ContextIdle);
+        // Rendering may rebuild transient sidebar rows while activation or
+        // queued page notifications settle. Resolve fresh visuals only after
+        // the dispatcher is idle, with no await between lookup and geometry.
+        var row=findRow();var drop=findDrop();
+        if(PresentationSource.FromVisual(row)==null||PresentationSource.FromVisual(drop)==null)
+            throw new InvalidOperationException("Current fixture row or target has no PresentationSource after layout.");
         // Select a point clear of the close/mute affordances on the right.
         Point local=new(Math.Min(45,row.ActualWidth/3),row.ActualHeight/2);
         Point from=row.PointToScreen(local),move=row.PointToScreen(new Point(local.X+30,local.Y));

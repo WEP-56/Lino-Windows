@@ -37,7 +37,7 @@ internal static class LocalPasswordVaultSmoke
     {
         bool rejected=false;
         try {action();}
-        catch(Exception error) when(error is FormatException or CryptographicException or InvalidDataException or InvalidOperationException)
+        catch(Exception error) when(error is FormatException or CryptographicException or IOException or InvalidOperationException)
         {rejected=true;}
         Check(rejected,label);
     }
@@ -80,8 +80,9 @@ internal static class LocalPasswordVaultSmoke
         {
             string file=Path.Combine(folder.FullName,"store.db"), csv=Path.Combine(folder.FullName,"fixture.csv");
             string suffix=Guid.NewGuid().ToString("N");
-            string secret="fixture-secret-"+suffix, username="fixture-user-"+suffix, origin="https://"+suffix+".invalid";
-            File.WriteAllText(csv,"url,username,password\n"+origin+"/path,"+username+","+secret+"\n"+
+            string secret="fixture-secret-"+suffix+",\"quoted\"\nline", username="fixture-user-"+suffix, origin="https://"+suffix+".invalid";
+            string quoted="\""+secret.Replace("\"","\"\"")+"\"";
+            File.WriteAllText(csv,"url,username,password\n"+origin+"/path,"+username+","+quoted+"\n"+
                 origin+"/other,"+username+",duplicate\nhttps://other.invalid,second,another");
             Guid first,second,id;
             using (var store=new BrowserStore(file))
@@ -109,6 +110,42 @@ internal static class LocalPasswordVaultSmoke
                 Check(!store.RemoveVaultEntry(second,id),"another Space cannot delete selected credential");
                 var duplicate=a.PrepareImport(csv);
                 Check(duplicate.SealedEntries.Length==0 && duplicate.Skipped==3,"existing credentials are not overwritten");
+                string otherCsv=Path.Combine(folder.FullName,"other.csv");
+                File.WriteAllText(otherCsv,"url,username,password\nhttps://isolated-space.invalid,isolated-user,isolated-password");
+                b.ApplyImport(b.PrepareImport(otherCsv));
+                string export=Path.Combine(folder.FullName,"export.csv");
+                Guid[] ids=a.List().Select(row=>row.Id).ToArray();
+                Check(a.ExportPlainCsv(export,ids)==2,"explicit export writes exactly the current Space");
+                var imported=VaultCsv.Read(export);
+                Check(imported.Count==2 && imported.Single(row=>row.Origin==origin).Password==secret &&
+                    imported.All(row=>row.Origin!="https://isolated-space.invalid"),
+                    "export round-trips quotes and newline exactly and excludes other Space");
+                byte[] original=File.ReadAllBytes(export);
+                Reject(()=>a.ExportPlainCsv(export,ids),"existing CSV cannot be overwritten");
+                Check(File.ReadAllBytes(export).AsSpan().SequenceEqual(original),"existing export unchanged");
+                string wrong=Path.Combine(folder.FullName,"wrong.csv");
+                Reject(()=>b.ExportPlainCsv(wrong,ids),"confirmed export snapshot cannot be retargeted");
+                Check(!File.Exists(wrong) && Directory.GetFiles(folder.FullName,".lino-vault-export-*.tmp").Length==0,
+                    "rejected export does not publish a file or leave plaintext temp");
+                string incomplete=Path.Combine(folder.FullName,"failed.csv");
+                IEnumerable<VaultImportEntry> Broken()
+                {
+                    yield return new("https://synthetic.invalid","fake-user","fake-password");
+                    throw new InvalidDataException("Synthetic export failure.");
+                }
+                Reject(()=>VaultCsv.WriteAtomic(incomplete,Broken()),"late export failure rejected after writing a row");
+                Check(!File.Exists(incomplete) && Directory.GetFiles(folder.FullName,".lino-vault-export-*.tmp").Length==0,
+                    "late export failure publishes no partial file and cleans temporary plaintext");
+                string competing=Path.Combine(folder.FullName,"competing.csv");
+                IEnumerable<VaultImportEntry> Competing()
+                {
+                    yield return new("https://synthetic.invalid","fake-user","fake-password");
+                    File.WriteAllText(competing,"another writer's file");
+                }
+                Reject(()=>VaultCsv.WriteAtomic(competing,Competing()),"late competing destination refused");
+                Check(File.ReadAllText(competing)=="another writer's file" &&
+                    Directory.GetFiles(folder.FullName,".lino-vault-export-*.tmp").Length==0,
+                    "atomic non-overwrite keeps late existing file untouched and cleans temp");
                 foreach(string path in new[]{file,file+"-wal",file+"-shm"}.Where(File.Exists))
                 {
                     using var raw=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete);
@@ -133,7 +170,8 @@ internal static class LocalPasswordVaultSmoke
                 var a=new LocalPasswordVault(store,first);
                 Check(a.Reveal(id)==secret,"restart keeps DPAPI-encrypted credential usable");
                 var newSpace=new LocalPasswordVault(store,second);
-                Check(newSpace.List().Count==0,"separate Space remains empty");
+                Check(newSpace.List().Count==1 && newSpace.List().Single().Origin=="https://isolated-space.invalid",
+                    "separate Space retains only its own credential");
                 Guid otherId=a.List().Single(row=>row.Id!=id).Id;
                 Check(a.Remove(otherId) && a.List().Count==1,"explicit per-record deletion");
                 var session=store.LoadSession();

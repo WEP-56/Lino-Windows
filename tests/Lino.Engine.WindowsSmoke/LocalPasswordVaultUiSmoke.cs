@@ -10,6 +10,7 @@ using System.Windows.Media;
 using Lino.Core;
 using Lino.Windows;
 using Lino.Windows.Engine;
+using Lino.Windows.Privacy;
 
 namespace Lino.Engine.WindowsSmoke;
 
@@ -43,7 +44,7 @@ internal static class LocalPasswordVaultUiSmoke
                 ((TabSurface)owner.FindName("Surface")).ConfigureProfileRoot(Path.Combine(folder.FullName,"web-fixture"));
                 owner.Show();
                 await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ApplicationIdle);
-                await Check(owner,profile,first,second,csv,expected).WaitAsync(TimeSpan.FromSeconds(35));
+                await Check(owner,profile,first,second,csv,Path.Combine(folder.FullName,"export.csv"),expected).WaitAsync(TimeSpan.FromSeconds(35));
                 rc=0;
             }
             catch(Exception error){Console.Error.WriteLine(error);}
@@ -58,15 +59,16 @@ internal static class LocalPasswordVaultUiSmoke
         }
     }
 
-    static async Task Check(MainWindow owner,BrowserProfile profile,SpaceState first,SpaceState second,string csv,string secret)
+    static async Task Check(MainWindow owner,BrowserProfile profile,SpaceState first,SpaceState second,string csv,string exportPath,string secret)
     {
-        int pickerUses=0;
+        int pickerUses=0, exportPickerUses=0;
+        string? PickExport(Window _)=>++exportPickerUses==1?null:exportPath;
         string? Pick(Window _)=>++pickerUses==1?null:csv;
         // A caller cannot open another Space's vault behind the current one.
         owner.OpenLocalPasswordVault(owner,second,Pick);
         Assert(pickerUses==0 && FindWindow(owner,"LocalPasswordVault")==null,"non-current Space denied");
         Task drive=FirstDialog();
-        owner.OpenLocalPasswordVault(owner,first,Pick);
+        owner.OpenLocalPasswordVault(owner,first,Pick,PickExport);
         await drive;
         Assert(profile.Store.ReadVaultMetadata(first.Id).Count==1 && profile.Store.ReadVaultMetadata(second.Id).Count==0,
             "the actual vault dialog imported only into its own Space");
@@ -85,15 +87,25 @@ internal static class LocalPasswordVaultUiSmoke
             {
                 var list=Find<ListBox>(dialog,"VaultEntries");
                 var import=Find<Button>(dialog,"VaultImportCsv");
+                var export=Find<Button>(dialog,"VaultExportCsv");
                 var reveal=Find<Button>(dialog,"VaultReveal");
                 var delete=Find<Button>(dialog,"VaultDelete");
-                Assert(list.Items.Count==0 && !reveal.IsEnabled && !delete.IsEnabled,"empty real vault hides actions");
+                Assert(list.Items.Count==0 && !export.IsEnabled && !reveal.IsEnabled && !delete.IsEnabled,"empty real vault hides actions");
                 Click(import); // synthetic file selection canceled
                 Assert(list.Items.Count==0 && profile.Store.ReadVaultMetadata(first.Id).Count==0,"file picker cancel does not import");
                 await ConfirmClick(dialog,import,yes:false);
                 Assert(list.Items.Count==0 && profile.Store.ReadVaultMetadata(first.Id).Count==0,"import confirmation No does not import");
                 await ConfirmClick(dialog,import,yes:true);
                 Assert(list.Items.Count==1 && profile.Store.ReadVaultMetadata(first.Id).Count==1,"import confirmation Yes updates the real vault list");
+                Assert(export.IsEnabled,"real Space export is available after import");
+                Click(export);
+                Assert(!File.Exists(exportPath),"canceling export file chooser writes nothing");
+                await ConfirmClick(dialog,export,yes:false);
+                Assert(!File.Exists(exportPath),"default-No plaintext export confirmation writes nothing");
+                await ConfirmClick(dialog,export,yes:true);
+                var exported=VaultCsv.Read(exportPath);
+                Assert(exported.Count==1 && exported[0].Password==secret && exported[0].Origin=="https://ui-fixture.invalid",
+                    "explicit plaintext export confirmation produces the exact synthetic Space CSV");
                 list.SelectedIndex=0;
                 Assert(reveal.IsEnabled && delete.IsEnabled,"a selected row permits explicit actions");
 
@@ -114,7 +126,7 @@ internal static class LocalPasswordVaultUiSmoke
             try
             {
                 Assert(Find<ListBox>(dialog,"VaultEntries").Items.Count==0 &&
-                    !Find<Button>(dialog,"VaultReveal").IsEnabled && !Find<Button>(dialog,"VaultDelete").IsEnabled,
+                    !Find<Button>(dialog,"VaultExportCsv").IsEnabled && !Find<Button>(dialog,"VaultReveal").IsEnabled && !Find<Button>(dialog,"VaultDelete").IsEnabled,
                     "switching to a distinct Space exposes none of the imported credentials");
             }
             finally {if(dialog.IsVisible)dialog.Close();}

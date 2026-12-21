@@ -12,14 +12,14 @@ public partial class MainWindow
 {
     // Normal browser only. The captured Space is the one explicitly displayed
     // in Passwords settings; never retarget this dialog to a different Space.
-    internal void OpenLocalPasswordVault(Window owner,SpaceState target,Func<Window,string?>? fixturePicker=null)
+    internal void OpenLocalPasswordVault(Window owner,SpaceState target,Func<Window,string?>? fixturePicker=null,Func<Window,string?>? fixtureExportPicker=null)
     {
         if(ExcludesPublicIntegrations || !ready || !session.Spaces.Contains(target) || Space.Id!=target.Id)return;
         profile.Flush(); // Make the exact Space durable before its FK-protected vault can change.
         bool Current()=>ready && !ExcludesPublicIntegrations && profile.IsCurrentForManagedStartup &&
             session.Spaces.Contains(target) && Space.Id==target.Id && !profile.IsSpaceRendererBlocked(target.Id);
         if(!Current())return;
-        PasswordVaultDialog.Show(owner,new LocalPasswordVault(store,target.Id),target.Name,Current,fixturePicker);
+        PasswordVaultDialog.Show(owner,new LocalPasswordVault(store,target.Id),target.Name,Current,fixturePicker,fixtureExportPicker);
     }
 }
 
@@ -31,11 +31,11 @@ internal static class PasswordVaultDialog
         public override string ToString()=>"(credential selection)";
     }
 
-    internal static void Show(Window owner,LocalPasswordVault vault,string spaceName,Func<bool> current,Func<Window,string?>? fixturePicker)
+    internal static void Show(Window owner,LocalPasswordVault vault,string spaceName,Func<bool> current,Func<Window,string?>? fixturePicker,Func<Window,string?>? fixtureExportPicker)
     {
         // The test host supplies only a synthetic file-picker result. It must
         // not bypass the real import preview, confirmation, or storage path.
-        if(fixturePicker!=null && (Environment.GetEnvironmentVariable("GITHUB_ACTIONS")!="true" ||
+        if((fixturePicker!=null || fixtureExportPicker!=null) && (Environment.GetEnvironmentVariable("GITHUB_ACTIONS")!="true" ||
             Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT")!="github-hosted"))
             throw new InvalidOperationException("Fixture picker requires a hosted test.");
         var dialog=new Window {
@@ -49,8 +49,8 @@ internal static class PasswordVaultDialog
         var header=new StackPanel {Margin=new Thickness(0,0,0,12)};
         header.Children.Add(ToolWindow.Label(L("Local password vault","本地密码保管库"),22,true));
         header.Children.Add(ToolWindow.Label(spaceName,14,true));
-        var description=ToolWindow.Label(L("Stored only for this Space and encrypted for your current Windows account. Imported entries are separate from browser-saved passwords; no automatic filling or export.",
-            "仅属于当前空间，由当前 Windows 帐户加密保护。导入的记录独立于浏览器保存的密码，不会自动填充，也不会导出。"),12,muted:true);
+        var description=ToolWindow.Label(L("Stored only for this Space and encrypted for your current Windows account. Imported entries are separate from browser-saved passwords; no automatic filling. CSV export is manual and unencrypted.",
+            "仅属于当前空间，由当前 Windows 帐户加密保护。导入的记录独立于浏览器保存的密码，不会自动填充。CSV 导出仅手动执行，且为明文。"),12,muted:true);
         description.TextWrapping=TextWrapping.Wrap;header.Children.Add(description);
         DockPanel.SetDock(header,Dock.Top);body.Children.Add(header);
         var footer=new StackPanel {Margin=new Thickness(0,12,0,0)};
@@ -63,16 +63,18 @@ internal static class PasswordVaultDialog
         AutomationProperties.SetAutomationId(list,"VaultEntries");
         AutomationProperties.SetName(list,L("Imported credentials","已导入的凭据"));
         body.Children.Add(list);
-        Button import=null!, reveal=null!, delete=null!;
+        Button import=null!, export=null!, reveal=null!, delete=null!;
         import=ToolWindow.Button(L("Import CSV…","导入 CSV…"),Import);
+        export=ToolWindow.Button(L("Export Space CSV…","导出空间 CSV…"),Export);
         reveal=ToolWindow.Button(L("Reveal password…","显示密码…"),Reveal);
         delete=ToolWindow.Button(L("Delete…","删除…"),Delete);
         var close=ToolWindow.Button(L("Close","关闭"),()=>dialog.DialogResult=false);close.IsCancel=true;
         AutomationProperties.SetAutomationId(import,"VaultImportCsv");
+        AutomationProperties.SetAutomationId(export,"VaultExportCsv");
         AutomationProperties.SetAutomationId(reveal,"VaultReveal");
         AutomationProperties.SetAutomationId(delete,"VaultDelete");
         AutomationProperties.SetAutomationId(close,"VaultClose");
-        foreach(var button in new[]{import,reveal,delete,close})
+        foreach(var button in new[]{import,export,reveal,delete,close})
         {
             button.Margin=new Thickness(4,2,0,2);
             buttons.Children.Add(button);
@@ -86,6 +88,7 @@ internal static class PasswordVaultDialog
         {
             bool enabled=current() && list.SelectedItem is Choice;
             reveal.IsEnabled=delete.IsEnabled=enabled;
+            export.IsEnabled=current() && list.Items.Count>0;
         }
 
         void Refresh()
@@ -147,6 +150,40 @@ internal static class PasswordVaultDialog
             }
         }
 
+        void Export()
+        {
+            if(!current())return;
+            try
+            {
+                Guid[] ids=vault.List().Select(item=>item.Id).ToArray();
+                if(ids.Length==0)return;
+                var picker=new SaveFileDialog {
+                    Title=L("Export this Space to a new password CSV","将当前空间导出到新的密码 CSV"),
+                    FileName="lino-passwords.csv",DefaultExt=".csv",AddExtension=true,CheckPathExists=true,
+                    OverwritePrompt=false,Filter=L("CSV files (*.csv)|*.csv","CSV 文件 (*.csv)|*.csv")
+                };
+                string? chosen=fixtureExportPicker!=null ? fixtureExportPicker(dialog) :
+                    picker.ShowDialog(dialog)==true ? picker.FileName : null;
+                if(chosen==null || !current())return;
+                string warning=L($"Export {ids.Length} credential(s) from this Space to an UNENCRYPTED CSV? Anyone who can read the file can see the passwords. Choose a private local folder, not a shared or synced directory. An interrupted export may leave a plaintext .tmp file there. Use password-manager import; do not open in a spreadsheet.",
+                    $"将当前空间的 {ids.Length} 条凭据导出为未加密的明文 CSV？任何能读取文件的人都能看到密码。请选择私有本地文件夹，不要放在共享或同步目录。中断可能在该目录留下明文 .tmp 文件。请使用密码管理器导入，不要用电子表格打开。");
+                if(MessageBox.Show(dialog,warning,dialog.Title,MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No)!=MessageBoxResult.Yes ||
+                    !current())return;
+                int count=vault.ExportPlainCsv(chosen,ids);
+                notice.Text=L($"Exported {count} credentials to the chosen unencrypted CSV. Keep it private.",
+                    $"已将 {count} 条凭据导出到所选明文 CSV，请妥善保管。");
+            }
+            catch(IncompleteVaultExportException)
+            {
+                notice.Text=L("Export failed; an incomplete .lino-vault-export-*.tmp file may contain plaintext passwords in the chosen folder. Review and remove it.",
+                    "导出失败；所选文件夹中可能残留包含明文密码的 .lino-vault-export-*.tmp 文件，请检查并删除。");
+            }
+            catch(Exception error) when(IsVaultError(error))
+            {
+                notice.Text=L("Export failed. Existing files are never overwritten. Choose a new CSV in an ordinary local folder; export size is limited to 2 MiB.",
+                    "导出失败，不会覆盖已有文件。请选择普通本地文件夹中的新 CSV 文件；导出大小上限为 2 MiB。");
+            }
+        }
         void Reveal()
         {
             if(!current() || list.SelectedItem is not Choice picked)return;
