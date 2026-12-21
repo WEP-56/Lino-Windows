@@ -1,0 +1,46 @@
+name: Native DirectComposition corner feasibility
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - name: Prepare interactive desktop and Evergreen WebView2
+        shell: pwsh
+        run: ./scripts/ensure-webview2-ci.ps1
+      - name: Build isolated managed and native probe
+        shell: pwsh
+        run: |
+          $project = 'tests/Lino.DirectComposition.WindowsSmoke'
+          dotnet build -c Release $project
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs = & $vswhere -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw 'Hosted Visual C++ compiler unavailable.' }
+          $vcvars = Join-Path $vs 'VC/Auxiliary/Build/vcvars64.bat'
+          $source = (Resolve-Path "$project/CompositionTarget.cpp").Path
+          $out = Join-Path (Resolve-Path "$project/bin/Release/net10.0-windows").Path 'LinoDCompProbe.dll'
+          $build = 'call "' + $vcvars + '" && cl /nologo /EHsc /std:c++17 /LD /Fe:"' + $out + '" "' + $source + '" dcomp.lib user32.lib'
+          cmd.exe /d /s /c $build
+          exit $LASTEXITCODE
+      - name: Run native direct composition feasibility probe
+        shell: pwsh
+        env:
+          LINO_DCOMP_ARTIFACTS: ${{ runner.temp }}/lino-dcomp-corners
+        run: dotnet run -c Release --no-build --project tests/Lino.DirectComposition.WindowsSmoke
+      - name: Upload only owned fixture corner patches
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: directcomposition-owned-corners
+          path: ${{ runner.temp }}/lino-dcomp-corners
+          if-no-files-found: ignore
