@@ -34,13 +34,20 @@ jobs:
         env:
           LINO_HOSTED_MENU_ISLAND: ${{ runner.environment }}
         run: |
+          $probeStart = Get-Date
           & (Join-Path $env:RUNNER_TEMP 'lino-menu-island-publish/Lino.MenuIsland.WindowsSmoke.exe')
           $result = $LASTEXITCODE
           if ($result -eq 78) {
             'INCONCLUSIVE: actual native root/submenu Acrylic pixels not proved; no production enable.' >> $env:GITHUB_STEP_SUMMARY
             exit 0
           }
-          if ($result -ne 0) { exit $result }
+          if ($result -ne 0) {
+            "Probe exit status: $result"
+            Get-WinEvent -FilterHashtable @{LogName='Application';StartTime=$probeStart;Id=1000,1001,1026} -ErrorAction SilentlyContinue |
+              Where-Object { $_.Message -match 'Lino.MenuIsland.WindowsSmoke' } |
+              Select-Object -First 5 TimeCreated,Id,ProviderName,Message | Format-List | Out-String | Write-Host
+            exit $result
+          }
           'PASS: native WinUI root + submenu Acrylic underlying transmission and input. Isolated feasibility only.' >> $env:GITHUB_STEP_SUMMARY
       - uses: actions/upload-artifact@v4
         if: always()

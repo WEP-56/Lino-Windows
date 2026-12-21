@@ -29,6 +29,7 @@ internal static class Program
         Environment.GetEnvironmentVariable("GITHUB_EVENT_NAME")=="workflow_dispatch"&&
         Environment.GetEnvironmentVariable("GITHUB_REF")=="refs/heads/main"&&
         Environment.GetEnvironmentVariable("GITHUB_WORKFLOW_REF")==Repo+"/.github/workflows/windows-island-menu-composition.yml@refs/heads/main";
+    static void Mark(string detail){Console.WriteLine("MILESTONE "+detail);Console.Out.Flush();}
     static void Need(bool yes,string detail){if(!yes)throw new InvalidOperationException(detail);Console.WriteLine("PASS "+detail);}
     [STAThread] static int Main()
     {
@@ -36,6 +37,7 @@ internal static class Program
         string? temp=Environment.GetEnvironmentVariable("RUNNER_TEMP");
         if(string.IsNullOrWhiteSpace(temp)||!Directory.Exists(temp))return 78;
         var directory=Path.Combine(temp,"lino-island-menu-owned-patches");Directory.CreateDirectory(directory);
+        AppDomain.CurrentDomain.UnhandledException+=(_,e)=>{Console.Error.WriteLine("Managed unhandled: "+e.ExceptionObject);Console.Error.Flush();};
         var app=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};
         app.Startup+=async(_,_)=>{
             int rc=1;
@@ -54,10 +56,14 @@ internal static class Program
             @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize","EnableTransparency",null) is int value&&value==0)
             throw new Inconclusive("OS preference disallows transparency; no OS settings changed.");
         if(!DesktopAcrylicController.IsSupported())throw new Inconclusive("DesktopAcrylicController not supported.");
+        Mark("create WinUI dispatcher queue");
         var queue=Microsoft.UI.Dispatching.DispatcherQueueController.CreateOnCurrentThread();
+        Mark("WinUI dispatcher queue created");
         // Official XAML Island host pattern: WinUI runtime/metadata on the WPF
         // STA and pretranslate native content messages in the actual WPF pump.
+        Mark("construct WinUI Application");
         var xamlApp=new IslandXamlApp();
+        Mark("WinUI Application constructed");
         ComponentDispatcher.ThreadFilterMessage+=OnMessage;
         var background=new Grid{Background=new SolidColorBrush(Red)};
         var owner=new Window{Content=background,Width=780,Height=540,WindowStartupLocation=WindowStartupLocation.CenterScreen,Title="Owned WPF island backing"};
@@ -65,11 +71,12 @@ internal static class Program
         XC.MenuFlyout? menu=null;
         try
         {
-            owner.Show();owner.Activate();await Settle();
+            Mark("show WPF owner");owner.Show();owner.Activate();await Settle();
             nint ownerHwnd=new WindowInteropHelper(owner).Handle;
             Need(ownerHwnd!=0&&GetForegroundWindow()==ownerHwnd,"owned WPF host foreground");
-            island=new DesktopWindowXamlSource();
-            island.Initialize(Microsoft.UI.Win32Interop.GetWindowIdFromWindow(ownerHwnd));
+            Mark("new DesktopWindowXamlSource");island=new DesktopWindowXamlSource();
+            Mark("initialize DesktopWindowXamlSource");island.Initialize(Microsoft.UI.Win32Interop.GetWindowIdFromWindow(ownerHwnd));
+            Mark("DesktopWindowXamlSource initialized");
             var anchor=new XC.Button{Content="Owned anchor",RequestedTheme=X.ElementTheme.Light,
                 HorizontalAlignment=X.HorizontalAlignment.Stretch,VerticalAlignment=X.VerticalAlignment.Stretch};
             island.Content=anchor;
@@ -238,7 +245,9 @@ internal static class Program
         readonly WindowsXamlManager manager;
         internal IslandXamlApp()
         {
+            Mark("WinUI Application constructor body entered");
             manager=WindowsXamlManager.InitializeForCurrentThread();
+            Mark("WinUI WindowsXamlManager initialized");
             EnsureResources();
         }
         void EnsureResources()
@@ -246,7 +255,7 @@ internal static class Program
             if(!Resources.MergedDictionaries.Any(d=>d is XC.XamlControlsResources))
                 Resources.MergedDictionaries.Add(new XC.XamlControlsResources());
         }
-        protected override void OnLaunched(X.LaunchActivatedEventArgs args)=>EnsureResources();
+        protected override void OnLaunched(X.LaunchActivatedEventArgs args){Mark("WinUI OnLaunched");EnsureResources();}
         IXamlType IXamlMetadataProvider.GetXamlType(Type type)=>metadata.GetXamlType(type);
         IXamlType IXamlMetadataProvider.GetXamlType(string name)=>metadata.GetXamlType(name);
         XmlnsDefinition[] IXamlMetadataProvider.GetXmlnsDefinitions()=>metadata.GetXmlnsDefinitions();
