@@ -135,9 +135,9 @@ internal static class ProxyTimeZoneProbe
         if(ip.ValueKind!=JsonValueKind.String || ip.GetString() is not { Length:>0 and <=64 } text ||
             text.Contains('%') || !IPAddress.TryParse(text,out var address) || !PublicAddress(address) ||
             id.ValueKind!=JsonValueKind.String || id.GetString() is not {} zone ||
-            !BrowserTimeDisplay.IsSupported(zone))
+            !BrowserTimeDisplay.IsResolvedProxyZoneSupported(zone))
             throw new InvalidDataException();
-        // Use only the verified allowlisted IANA zone. Never retain or display IP.
+        // Use only the OS-recognized, syntactically bounded IANA zone. Never retain or display IP.
         return zone;
     }
 

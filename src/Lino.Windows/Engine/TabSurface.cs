@@ -234,8 +234,7 @@ public sealed partial class TabSurface : ContentControl, IDisposable
             }
             if (!managedOnly && !page.PrivateMode && TimeDisplayZoneForSpace?.Invoke(page.SpaceId) is { } zone)
             {
-                zone = ResolvePreparedTimeZone(page.SpaceId,zone);
-                var apply = WebsiteTimeDisplay.ApplyAsync(core, zone, page.Lifetime.Token);
+                var apply = ApplyPreparedTimeZoneAsync(core,page.SpaceId,zone,page.Lifetime.Token);
                 TrackNativeWork(page.SpaceId, apply);
                 await apply;
                 if (page.Closed || IsSpaceRendererBlocked?.Invoke(page.SpaceId)==true) return;

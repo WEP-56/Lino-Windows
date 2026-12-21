@@ -30,6 +30,18 @@ public static class BrowserTimeDisplay
             ("America/Los_Angeles", "Los Angeles (America/Los_Angeles)", "洛杉矶（America/Los_Angeles）")
         });
 
+    /// <summary>Provider input must be a bounded IANA identifier that the OS can map and resolve.
+    /// Native WebView2 must additionally verify the effective ID before navigation.</summary>
+    public static bool IsResolvedProxyZoneSupported(string? value)
+    {
+        if(IsSupported(value))return true;
+        if(value is null || value.Length is <1 or >128 || value.Split('/').Any(part=>
+            part.Length==0 || !char.IsAsciiLetter(part[0]) || part.Any(c=>
+                !char.IsAsciiLetterOrDigit(c) && c is not ('_' or '-' or '+'))))return false;
+        return TimeZoneInfo.TryConvertIanaIdToWindowsId(value,out var windowsId) && windowsId is not null &&
+            TimeZoneInfo.TryFindSystemTimeZoneById(windowsId,out _);
+    }
+
     public static bool IsSupported(string? value) =>
         value is not null && Choices.Any(option => string.Equals(option.Tag, value, StringComparison.Ordinal));
 }

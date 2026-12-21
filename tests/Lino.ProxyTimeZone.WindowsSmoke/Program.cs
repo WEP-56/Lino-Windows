@@ -63,7 +63,7 @@ internal static class Program
             int code=1;
             try
             {
-                using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(90));
+                using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(150));
                 var ct=deadline.Token;
                 Task<string> Lookup(string endpoint,Uri uri)=>ProxyTimeZoneProbe.ResolveFixtureAsync(endpoint,uri,publicCa,ct);
                 async Task Reject(Proxy proxy,Uri uri)
@@ -75,22 +75,29 @@ internal static class Program
                 using(var refused=new Proxy(false,directUri,certificates,"",refuse:true)){await Reject(refused,directUri);Require(refused.TransportCount>=1,"HTTP refusal did not reach selected proxy.");}
                 using(var refused=new Proxy(true,directUri,certificates,"",refuse:true)){await Reject(refused,directUri);Require(refused.TransportCount>=1,"SOCKS5 refusal did not reach selected proxy.");}
                 using(var malformed=new Proxy(false,Provider,certificates,"not-json")){await Reject(malformed,Provider);Require(malformed.Count==1,"Malformed fixture did not reach TLS HTTP.");}
-                using(var unsupported=new Proxy(false,Provider,certificates,Tokyo.Replace("Asia/Tokyo","Europe/Paris"))){await Reject(unsupported,Provider);Require(unsupported.Count==1,"Unsupported fixture did not reach TLS HTTP.");}
+                foreach(string bad in new[]{"Mars/Olympus","../../Asia/Tokyo","Pacific//Norfolk","Tokyo Standard Time","Asia/Tokyo ","Asia/Tokyo;alert(1)","Asia/"+new string('A',129)})
+                {
+                    Require(!BrowserTimeDisplay.IsResolvedProxyZoneSupported(bad),"Invalid provider zone passed the OS/syntax guard.");
+                    using var unsupported=new Proxy(false,Provider,certificates,Tokyo.Replace("Asia/Tokyo",bad));
+                    await Reject(unsupported,Provider);Require(unsupported.Count==1,"Unsupported fixture did not reach TLS HTTP.");
+                }
                 using(var redirect=new Proxy(false,Provider,certificates,"",redirect:directUri)){await Reject(redirect,Provider);Require(redirect.Count==1,"Redirect fixture did not reach TLS HTTP.");}
                 Require(!direct.Pending(),"Redirect reached direct origin.");
                 Console.WriteLine("PASS HTTP/SOCKS5 refusal, malformed and unsupported data, redirect rejection, no direct-origin connection.");
                 var cache=new ProxyTimeZoneSessionCache();
                 Guid aid=Guid.NewGuid(),bid=Guid.NewGuid();
-                surface.ProxyForSpace=raw=>raw==aid.ToString()?http.Endpoint:socks.Endpoint;
+                var routes=new Dictionary<Guid,string>{{aid,http.Endpoint},{bid,socks.Endpoint}};
+                surface.ProxyForSpace=raw=>routes[Guid.Parse(raw)];
                 surface.TimeDisplayZoneForSpace=_=>BrowserTimeDisplay.FollowProxyExit;
                 surface.ResolveProxyTimezoneAsync=(raw,endpoint)=>cache.Resolve(Guid.Parse(raw),endpoint,route=>Lookup(route,Provider));
-                async Task Visit(Guid id,string tab,string title)
+                async Task Visit(Guid id,string tab,params string[] titles)
                 {
                     Require(await surface.ShowAsync(id.ToString(),tab,"about:blank").WaitAsync(ct),"Controller failed");
                     var core=((Grid)surface.Content).Children.OfType<WebView2>().Single(v=>v.Visibility==Visibility.Visible).CoreWebView2 ?? throw new InvalidOperationException("Controller was not created.");
                     core.SetVirtualHostNameToFolderMapping("zone.fixture.test",web,CoreWebView2HostResourceAccessKind.DenyCors);
                     surface.Navigate("https://zone.fixture.test/index.html");
-                    while(core.DocumentTitle!=title)await Task.Delay(80,ct);
+                    while(!titles.Contains(core.DocumentTitle,StringComparer.Ordinal))await Task.Delay(80,ct);
+                    Console.WriteLine("PASS first-inline native zone and January/July offsets: "+core.DocumentTitle);
                 }
                 await Visit(aid,"a","Asia/Tokyo|-540|-540");
                 await Visit(aid,"b","Asia/Tokyo|-540|-540");
@@ -99,6 +106,23 @@ internal static class Program
                 Require(await cache.Resolve(aid,socks.Endpoint,route=>Lookup(route,Provider))=="America/New_York","Route change did not invalidate cache.");
                 Require(socks.Count==2 && !direct.Pending(),"Route invalidation or direct fallback failed.");
                 Console.WriteLine("PASS actual HTTP CONNECT and SOCKS5 domain tunnel + TLS, first-inline WebView2 IANA zone/winter/summer offsets, same-Space cache and route replacement.");
+                foreach(var (zone,titles) in new (string,string[])[]{
+                    ("Europe/Paris",["Europe/Paris|-60|-120"]),
+                    ("Asia/Kolkata",["Asia/Kolkata|-330|-330","Asia/Calcutta|-330|-330"]),
+                    ("Asia/Kathmandu",["Asia/Kathmandu|-345|-345","Asia/Katmandu|-345|-345"]),
+                    ("Australia/Sydney",["Australia/Sydney|-660|-600"])
+                })
+                {
+                    Require(BrowserTimeDisplay.IsResolvedProxyZoneSupported(zone)&&!BrowserTimeDisplay.IsSupported(zone),"Broader proxy zone should pass while manual choices remain unchanged.");
+                    var matchPrefs=new Dictionary<string,string>{{BrowserTimeDisplay.Preference,BrowserTimeDisplay.FollowProxyExit},{BrowserLanguage.Preference,BrowserLanguage.MatchTimeDisplay}};
+                    Require(BrowserLanguage.Resolve(matchPrefs,zone)==null,"Unknown locale must not be invented based on time zone.");
+                    using var extra=new Proxy(false,Provider,certificates,Tokyo.Replace("Asia/Tokyo",zone));
+                    var id=Guid.NewGuid(); routes[id]=extra.Endpoint;
+                    await Visit(id,"extra-"+id.ToString("N"),titles);
+                    Require(extra.Count==1,"A broader zone did not come from its actual fixed-route HTTPS lookup.");
+                }
+                Require(!direct.Pending(),"Broader zone caused direct fallback.");
+                Console.WriteLine("PASS OS-recognized IANA expansion, Chromium canonical aliases, fractional offsets, southern-hemisphere DST, unsupported syntax rejection; manual choices unchanged.");
                 code=0;
             }
             catch(Exception ex){Console.Error.WriteLine(ex);}

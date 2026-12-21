@@ -22,7 +22,7 @@ public sealed partial class TabSurface
         var probe=ResolveProxyTimezoneAsync(spaceId,route);
         TrackNativeWork(spaceId,probe);
         string zone=await probe;
-        if(!BrowserTimeDisplay.IsSupported(zone) || IsSpaceRendererBlocked?.Invoke(spaceId)==true ||
+        if(!BrowserTimeDisplay.IsResolvedProxyZoneSupported(zone) || IsSpaceRendererBlocked?.Invoke(spaceId)==true ||
             TimeDisplayZoneForSpace?.Invoke(spaceId)!=BrowserTimeDisplay.FollowProxyExit ||
             ProxyForSpace?.Invoke(spaceId)!=route || FixedProxyExceptionsForSpace?.Invoke(spaceId)!=null)
             throw new InvalidOperationException("The selected proxy time zone is not available for this Space.");
@@ -30,12 +30,18 @@ public sealed partial class TabSurface
         if(LanguageForResolvedProxyZone?.Invoke(spaceId,zone) is {} language)options.Language=language;
     }
 
+    private Task ApplyPreparedTimeZoneAsync(CoreWebView2 core,string spaceId,string requested,CancellationToken token)
+    {
+        string zone=ResolvePreparedTimeZone(spaceId,requested);
+        return WebsiteTimeDisplay.ApplyAsync(core,zone,token,requested==BrowserTimeDisplay.FollowProxyExit);
+    }
+
     private string ResolvePreparedTimeZone(string spaceId,string requested)
     {
         if(requested!=BrowserTimeDisplay.FollowProxyExit)return requested;
         if(preparedProxyZones.TryGetValue(spaceId,out var result) &&
             ProxyForSpace?.Invoke(spaceId)==result.Endpoint && FixedProxyExceptionsForSpace?.Invoke(spaceId)==null &&
-            BrowserTimeDisplay.IsSupported(result.Zone))return result.Zone;
+            BrowserTimeDisplay.IsResolvedProxyZoneSupported(result.Zone))return result.Zone;
         throw new InvalidOperationException("The current fixed proxy exit time zone is unavailable.");
     }
 }
