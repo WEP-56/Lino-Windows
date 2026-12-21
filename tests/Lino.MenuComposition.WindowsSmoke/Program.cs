@@ -84,7 +84,7 @@ internal static class Program
             VerticalAlignment=VerticalAlignment.Bottom,Background=new SolidColorBrush(Green),IsHitTestVisible=false};
         var content=new Grid{Background=Brushes.Transparent};content.Children.Add(items);content.Children.Add(marker);
         var fallback=new SolidColorBrush(Color.FromRgb(244,244,244));
-        var menu=new Window{Owner=owner,Content=content,Width=300,Height=165,
+        var menu=new Window{Content=content,Width=300,Height=165,
             WindowStyle=WindowStyle.None,ResizeMode=ResizeMode.NoResize,ShowInTaskbar=false,AllowsTransparency=false,
             Background=fallback,WindowStartupLocation=WindowStartupLocation.Manual};
         int calls=0;action.Click+=(_,_)=>calls++;
@@ -92,6 +92,7 @@ internal static class Program
         try
         {
             owner.Show();owner.Activate();await Settle();
+            menu.Owner=owner; // WPF requires the owner HWND to exist first.
             menu.Left=owner.Left+160;menu.Top=owner.Top+115;menu.Show();menu.Activate();await Settle();
             nint ownerHwnd=new WindowInteropHelper(owner).Handle,menuHwnd=new WindowInteropHelper(menu).Handle;
             Need(ownerHwnd!=0&&menuHwnd!=0&&GetForegroundWindow()==menuHwnd&&
