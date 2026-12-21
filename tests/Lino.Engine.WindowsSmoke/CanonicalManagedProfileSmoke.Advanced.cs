@@ -364,8 +364,33 @@ internal static partial class CanonicalManagedProfileSmoke
                     await Until(()=>(popup=PresentationSource.CurrentSources.Cast<PresentationSource>()
                         .Select(source=>source.RootVisual).OfType<Visual>().SelectMany(VisualTree).OfType<ContextMenu>()
                         .SingleOrDefault(item=>item.IsOpen && ReferenceEquals(item.PlacementTarget,more))) is not null);
-                    var submenu=popup!.Items.OfType<MenuItem>().Single(item=>Equals(item.Header,MainWindow.L("Reserve a saved advanced proxy","预留已保存高级代理")));
-                    var item=submenu.Items.OfType<MenuItem>().Single(candidate=>candidate.Header?.ToString()?.Contains(node.Name,StringComparison.Ordinal)==true);
+                    string menuLabel=MainWindow.L("Reserve a saved advanced proxy","预留已保存高级代理");
+                    var submenus=popup!.Items.OfType<MenuItem>().Where(item=>Equals(item.Header,menuLabel)).Take(2).ToArray();
+                    var choices=submenus.Length==1?submenus[0].Items.OfType<MenuItem>()
+                        .Where(candidate=>candidate.Header?.ToString()?.Contains(node.Name,StringComparison.Ordinal)==true).Take(2).ToArray()
+                        :Array.Empty<MenuItem>();
+                    if(submenus.Length>1||choices.Length>1)
+                        throw new InvalidOperationException("Ambiguous advanced decline reserve menu target.");
+                    if(submenus.Length==0||choices.Length==0)
+                    {
+                        // A native performance/setup operation can begin after
+                        // Ready() and before the actual More menu is built.
+                        // Match the affirmative fixture: no consent occurred;
+                        // retry the actual menu only if the ordinary state is
+                        // still unchanged. Never invoke an absent menu choice.
+                        if(!Unchanged())
+                            throw new InvalidOperationException("No visible advanced reserve choice but ordinary state changed.");
+                        var eligibility=(System.Collections.IEnumerable)typeof(MainWindow).GetMethod("ReservableAdvancedNodes",hidden)!
+                            .Invoke(window,[true])!;
+                        int eligibleNow=eligibility.Cast<object>().Count();
+                        string headers=string.Join(" | ",popup.Items.OfType<MenuItem>().Select(item=>item.Header?.ToString()));
+                        Console.WriteLine($"Advanced decline actual More attempt {attempt}: expected '{menuLabel}', ready={Ready()}, eligible now={eligibleNow}, actual top-level headers={headers}. No consent or marker. Reopening.");
+                        popup.IsOpen=false;
+                        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                        await Task.Delay(150,token);
+                        continue;
+                    }
+                    var item=choices[0];
                     invokeChoice=()=>item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
                 }
                 else
