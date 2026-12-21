@@ -72,10 +72,6 @@ internal static partial class LibraryWindows
             var p=Open(general,L("Appearance and everyday browsing.","外观与日常浏览。")); Heading(p,L("Appearance","外观"));
             Choice(p,L("Theme","颜色模式"),settings.Theme,[("System",L("Follow Windows","跟随 Windows")),("Light",L("Light","浅色")),("Dark",L("Dark","深色"))],
                 v=>{settings.Theme=v;Save();},"Appearance");
-            Switch(p,L("Native Acrylic menus (experimental)","原生亚克力菜单（实验性）"),settings.ExperimentalMenuAcrylic,
-                v=>{settings.ExperimentalMenuAcrylic=v;Save();},"Appearance");
-            Hint(p,L("Uses Windows 11 Desktop Acrylic on supported app menus. Windows, contrast mode or activation/layout changes may keep an opaque menu. The real translucent effect is not yet verified on physical Windows 11.",
-                "在支持的应用菜单中使用 Windows 11 桌面亚克力。系统、对比度模式或窗口位置/激活变化可能保留不透明菜单。真实透明效果尚未在实体 Windows 11 上验证。"));
             Choice(p,L("Interface language","界面语言"),settings.Language,[("System",L("Follow Windows","跟随 Windows")),("en","English"),("zh-Hans","简体中文")],
                 v=>{settings.Language=v;Save();},"Globe",L("Applies on restart.","重启后生效。"));
             Heading(p,L("Browser window","浏览器窗口"));

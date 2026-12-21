@@ -220,7 +220,6 @@ public partial class MainWindow
     {
         if(!privateMode)sharedAppearance=settings.Theme;
         LinoTheme.Apply(sharedAppearance??settings.Theme);
-        if(!privateMode)ExperimentalMenuAcrylic.Configure(settings.ExperimentalMenuAcrylic);
         ApplyFrameAppearance(LinoTheme.IsDark);
     }
     private void ApplyFrameAppearance(bool dark)

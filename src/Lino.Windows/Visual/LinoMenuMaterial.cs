@@ -1,6 +1,8 @@
 using System.Windows;
 using System.Windows.Media;
 
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Lino.MenuAcrylic.ProductWindowsSmoke")]
+
 namespace Lino.Windows;
 
 /// <summary>

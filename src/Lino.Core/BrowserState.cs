@@ -73,6 +73,7 @@ public sealed class BrowserSettings
     public bool AutoPictureInPicture { get; set; } = true;
     public bool RestoreSession { get; set; } = true;
     public string Theme { get; set; } = "System";
+    // Legacy serialized preference only. The unverified menu experiment was retired; never read by the UI.
     public bool ExperimentalMenuAcrylic { get; set; }
     public bool ShowSidebar { get; set; } = true;
     public bool ShowToolbar { get; set; } = true;

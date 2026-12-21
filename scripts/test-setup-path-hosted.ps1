@@ -179,8 +179,12 @@ try {
 }catch{Dump-OwnedSetup $ui $target;throw}
 $doneText=[LinoSetupUi]::AllText($done)
 if($doneText -notmatch 'installed successfully'){[LinoSetupUi]::Command($done,1)|Out-Null;throw "Unexpected Setup dialog: $doneText"}
-[LinoSetupUi]::Command($done,1)|Out-Null
-if(!$ui.Process.WaitForExit(20000) -or $ui.Process.ExitCode -ne 0){throw 'Interactive Setup did not finish successfully.'}
+Write-Host "Actual wrapper success dialog: $doneText"
+# Close the verified OK-only native message using its title-bar action.
+# Sending synthetic WM_COMMAND IDOK can be ignored by modern MessageBox hosts.
+if(![LinoSetupUi]::PostMessage($done,0x10,[IntPtr]::Zero,[IntPtr]::Zero)){throw 'Cannot close verified Setup completion dialog.'}
+if(!$ui.Process.WaitForExit(20000)){Dump-OwnedSetup $ui $target;throw 'Interactive Setup did not exit after closing its success dialog.'}
+if($ui.Process.ExitCode -ne 0){throw "Interactive Setup success dialog returned nonzero exit $($ui.Process.ExitCode)."}
 Assert-Installed $target '0.1.13';Test-Shortcuts $target $true
 Write-Host 'PASS actual UI custom Unicode/spaced path installation, original Velopack registration and shortcuts.'
 
