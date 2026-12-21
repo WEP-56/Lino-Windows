@@ -1,0 +1,58 @@
+name: Hosted single-HWND menu composition feasibility
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  single-composition:
+    if: github.repository == 'WEP-56/Lino-Windows' && github.ref == 'refs/heads/main'
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - name: Refuse non-hosted runs
+        if: runner.environment != 'github-hosted'
+        shell: pwsh
+        run: throw 'Disposable hosted Windows only.'
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - name: Prepare interactive desktop
+        shell: pwsh
+        run: ./scripts/ensure-webview2-ci.ps1
+      - name: Publish composition probe self-contained and measure WPF baseline delta
+        shell: pwsh
+        run: |
+          $new = Join-Path $env:RUNNER_TEMP 'lino-menu-composition-publish'
+          $old = Join-Path $env:RUNNER_TEMP 'lino-menu-wpf-baseline'
+          dotnet publish tests/Lino.MenuComposition.WindowsSmoke -c Release -r win-x64 --self-contained true -o $new
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet publish tests/Lino.MenuAcrylic.WindowsSmoke -c Release -r win-x64 --self-contained true -o $old
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $a = (Get-ChildItem -LiteralPath $new -Recurse -File | Measure-Object Length -Sum).Sum
+          $b = (Get-ChildItem -LiteralPath $old -Recurse -File | Measure-Object Length -Sum).Sum
+          "Composition self-contained publish: $a bytes; WPF-only baseline: $b bytes; delta: $($a-$b) bytes" | Tee-Object -FilePath (Join-Path $env:RUNNER_TEMP 'lino-menu-composition-size.txt')
+          Get-ChildItem -LiteralPath $new -Recurse -File | Sort-Object Length -Descending | Select-Object -First 20 Name,Length
+      - name: Probe real same-HWND composition pixels and stock control input
+        shell: pwsh
+        env:
+          LINO_HOSTED_MENU_COMPOSITION: ${{ runner.environment }}
+        run: |
+          & (Join-Path $env:RUNNER_TEMP 'lino-menu-composition-publish/Lino.MenuComposition.WindowsSmoke.exe')
+          $result = $LASTEXITCODE
+          if ($result -eq 78) {
+            'INCONCLUSIVE: same-HWND Acrylic pixels not proved; do not enable product material.' >> $env:GITHUB_STEP_SUMMARY
+            exit 0
+          }
+          if ($result -ne 0) { exit $result }
+          'PASS: actual same-HWND DesktopAcrylicController underlying transmission, foreground and input. Root proof only.' >> $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: same-hwnd-owned-menu-patches
+          path: |
+            ${{ runner.temp }}/lino-menu-composition-owned-patches/*.png
+            ${{ runner.temp }}/lino-menu-composition-size.txt
+          if-no-files-found: ignore
+          retention-days: 3
