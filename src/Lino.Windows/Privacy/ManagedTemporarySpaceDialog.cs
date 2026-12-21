@@ -16,6 +16,12 @@ internal static class ManagedTemporarySpaceDialog
 
     // Enable only after the real window-to-pinned-child HTTPS path is verified.
     private static readonly bool SessionHttpsAuthenticationEnabled=false;
+    // Only enable after the native route can prove authenticated CONNECT and rejection.
+    private static readonly bool SessionSocksAuthenticationEnabled=false;
+
+    internal static bool CanUseSessionCredentials(SavedProxyProfile profile) =>
+        (SessionHttpsAuthenticationEnabled && profile.Endpoint.StartsWith("https://",StringComparison.Ordinal)) ||
+        (SessionSocksAuthenticationEnabled && profile.Endpoint.StartsWith("socks5://",StringComparison.Ordinal));
     private static readonly bool SessionHttpChainEnabled=true;
 
     internal static Selection? SelectPreset(SavedHttpProxyChain pair,string archivePath,
@@ -61,11 +67,11 @@ internal static class ManagedTemporarySpaceDialog
         body.Children.Add(ToolWindow.Label(proxyLabel, 13, true));
         body.Children.Add(proxy);
         CheckBox? requireAuthentication=null;
-        if(SessionHttpsAuthenticationEnabled)
+        if(SessionHttpsAuthenticationEnabled || SessionSocksAuthenticationEnabled)
         {
             requireAuthentication=new CheckBox
             {
-                Content=L("Use HTTPS proxy credentials for this window only","仅在本窗口使用 HTTPS 代理凭据"),
+                Content=L("Use proxy credentials for this window only","仅在本窗口使用代理凭据"),
                 IsEnabled=false,Margin=new Thickness(0,6,0,0)
             };
             body.Children.Add(requireAuthentication);
@@ -177,7 +183,7 @@ internal static class ManagedTemporarySpaceDialog
                 return;
             }
             if(requireAuthentication is not null) requireAuthentication.IsEnabled=proxy.SelectedIndex>=0 &&
-                choices[proxy.SelectedIndex].Endpoint.StartsWith("https://",StringComparison.Ordinal);
+                CanUseSessionCredentials(choices[proxy.SelectedIndex]);
             if(useChain is not null) useChain.IsEnabled=secondChoices.Length>0;
             if(secondPicker is not null) secondPicker.IsEnabled=true;
             if(secondPicker is not null && exitLabel is not null)
@@ -191,7 +197,7 @@ internal static class ManagedTemporarySpaceDialog
             {
                 requireAuthentication.IsChecked=false;
                 requireAuthentication.IsEnabled=proxy.SelectedIndex>=0 &&
-                    choices[proxy.SelectedIndex].Endpoint.StartsWith("https://",StringComparison.Ordinal);
+                    CanUseSessionCredentials(choices[proxy.SelectedIndex]);
             }
             if(useChain is not null && secondPicker is not null)
             {
@@ -234,9 +240,9 @@ internal static class ManagedTemporarySpaceDialog
 
     private static ManagedUpstreamCredentials? PromptCredentials(Window owner,SavedProxyProfile profile)
     {
-        if(!SessionHttpsAuthenticationEnabled || !profile.Endpoint.StartsWith("https://",StringComparison.Ordinal))
-            return null;
-        string title=L("HTTPS proxy credentials","HTTPS 代理凭据");
+        if(!CanUseSessionCredentials(profile)) return null;
+        bool socks=profile.Endpoint.StartsWith("socks5://",StringComparison.Ordinal);
+        string title=socks?L("SOCKS5 proxy credentials","SOCKS5 代理凭据"):L("HTTPS proxy credentials","HTTPS 代理凭据");
         var dialog=new Window
         {
             Title=title,Owner=owner,ShowInTaskbar=false,WindowStartupLocation=WindowStartupLocation.CenterOwner,
@@ -249,6 +255,16 @@ internal static class ManagedTemporarySpaceDialog
         body.Children.Add(ToolWindow.Label(profile.Endpoint,12,muted:true));
         body.Children.Add(ToolWindow.Label(L("Used only for this window. Lino does not save these credentials.",
             "凭据仅用于本窗口，Lino 不会保存。"),12,muted:true));
+        CheckBox? acknowledge=null;
+        if(socks)
+        {
+            var warning=ToolWindow.Label(L("SOCKS5 sends the username and password in plain text to the proxy server. Use a trusted route only.",
+                "SOCKS5 会以明文向代理服务器发送用户名和密码。请仅使用可信的连接。"),12,true);
+            warning.TextWrapping=TextWrapping.Wrap;
+            body.Children.Add(warning);
+            acknowledge=new CheckBox {Content=L("I understand this proxy-hop risk","我了解此连接风险"),Margin=new Thickness(0,6,0,8)};
+            body.Children.Add(acknowledge);
+        }
         string userLabel=L("Proxy username","代理用户名");
         string passwordLabel=L("Proxy password","代理密码");
         body.Children.Add(ToolWindow.Label(userLabel,12));
@@ -268,16 +284,23 @@ internal static class ManagedTemporarySpaceDialog
         ManagedUpstreamCredentials? credentials=null;
         var accept=ToolWindow.Button(L("Continue","继续"),()=>
         {
+            if(acknowledge is not null && acknowledge.IsChecked!=true) return;
             using var secret=password.SecurePassword;
             try {credentials=new ManagedUpstreamCredentials(profile,user.Text,secret);}
             catch(FormatException)
             {
-                notice.Text=L("Enter a valid username and password for this HTTPS endpoint.","请输入此 HTTPS 端点的有效用户名和密码。");
+                notice.Text=L("Enter a valid username and password for this proxy endpoint.","请输入此代理端点的有效用户名和密码。");
                 return;
             }
             dialog.DialogResult=true;
         });
-        accept.IsDefault=true;
+        accept.IsDefault=!socks;
+        if(acknowledge is not null)
+        {
+            accept.IsEnabled=false;
+            acknowledge.Checked+=(_,_)=>accept.IsEnabled=true;
+            acknowledge.Unchecked+=(_,_)=>accept.IsEnabled=false;
+        }
         ToolWindow.Accent(accept);
         buttons.Children.Add(accept);
         body.Children.Add(buttons);

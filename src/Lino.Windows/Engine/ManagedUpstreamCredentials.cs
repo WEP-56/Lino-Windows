@@ -21,8 +21,9 @@ internal sealed class ManagedUpstreamCredentials : IDisposable
     {
         _profileId=profile.Id;
         _endpoint=ProxyEndpoint.Normalize(profile.Endpoint);
-        if(_profileId==Guid.Empty || !_endpoint.StartsWith("https://",StringComparison.Ordinal) ||
-            username.Length is <1 or >128 || username.Contains(':') || username.Any(char.IsControl) ||
+        bool socks=_endpoint.StartsWith("socks5://",StringComparison.Ordinal);
+        if(_profileId==Guid.Empty || (!socks && !_endpoint.StartsWith("https://",StringComparison.Ordinal)) ||
+            username.Length is <1 or >128 || (!socks && username.Contains(':')) || username.Any(char.IsControl) ||
             password.Length is <1 or >256)
             throw Invalid();
         _username=username;
@@ -30,11 +31,14 @@ internal sealed class ManagedUpstreamCredentials : IDisposable
         try
         {
             _password.MakeReadOnly();
-            _=StrictUtf8.GetByteCount(username);
+            int userBytes=StrictUtf8.GetByteCount(username);
+            if(socks && userBytes>255) throw Invalid();
             UsePassword(_password,chars=>
             {
                 if(chars.Any(char.IsControl)) throw Invalid();
-                _=StrictUtf8.GetByteCount(chars);
+                int bytes=StrictUtf8.GetByteCount(chars);
+                // SOCKS5 username/password authentication encodes each length in one byte.
+                if(socks && bytes>255) throw Invalid();
             });
         }
         catch(EncoderFallbackException) {Dispose();throw Invalid();}
@@ -70,5 +74,5 @@ internal sealed class ManagedUpstreamCredentials : IDisposable
         }
     }
 
-    private static FormatException Invalid()=>new("Invalid session-only HTTPS proxy credentials or route.");
+    private static FormatException Invalid()=>new("Invalid session-only upstream proxy credentials or route.");
 }

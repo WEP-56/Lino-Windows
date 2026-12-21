@@ -71,6 +71,7 @@ internal static partial class ManagedTemporarySpaceWindowSmoke
                 throw new InvalidOperationException("The rejected startup changed the owner window, preferences, tabs or history.");
             Console.WriteLine("PASS invalid pinned archive closed the exact staged managed window without upstream or owner changes");
             await RejectUntrustedHttpsAsync(owner,ownerProfile,archivePath,token);
+            await CheckAuthenticatedSocksWindowAsync(owner,ownerProfile,archivePath,token);
             await CheckHttpChainWindowsAsync(owner,ownerProfile,archivePath,token);
             managed=await owner.OpenManagedTemporarySpaceAsync(
                 new ManagedTemporarySpaceDialog.Selection(proxy,archivePath),token)

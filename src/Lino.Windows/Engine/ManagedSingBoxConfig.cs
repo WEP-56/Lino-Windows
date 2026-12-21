@@ -49,8 +49,9 @@ internal static class ManagedSingBoxConfig
         var outbound=CreateOutbound(profile,ingressPort,UpstreamTag);
         if(credentials is null) return Serialize(ingressPort,[outbound],UpstreamTag,blocked,tls);
         credentials.RequireFor(profile);
-        if(outbound.Type!="http" || outbound.Tls?.Enabled!=true || tls is null)
-            throw new FormatException("Session credentials require an authenticated managed listener and an HTTPS upstream.");
+        if(tls is null || (outbound.Type!="socks" &&
+            !(outbound.Type=="http" && outbound.Tls?.Enabled==true)))
+            throw new FormatException("Session credentials require an authenticated managed listener and an HTTPS or SOCKS5 upstream.");
         return SerializeAuthenticated(ingressPort,outbound,blocked,tls,credentials);
     }
 
@@ -136,8 +137,13 @@ internal static class ManagedSingBoxConfig
             writer.WriteString("tag",outbound.Tag);
             writer.WriteString("server",outbound.Server);
             writer.WriteNumber("server_port",outbound.ServerPort);
-            writer.WritePropertyName("tls");
-            JsonSerializer.Serialize(writer,outbound.Tls,Options);
+            if(outbound.Tls is not null)
+            {
+                writer.WritePropertyName("tls");
+                JsonSerializer.Serialize(writer,outbound.Tls,Options);
+            }
+            if(outbound.Version is not null) writer.WriteString("version",outbound.Version);
+            if(outbound.Network is not null) writer.WriteString("network",outbound.Network);
             credentials.WriteFields(writer);
             writer.WriteEndObject();
             writer.WriteEndArray();
