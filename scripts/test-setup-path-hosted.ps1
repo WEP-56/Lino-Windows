@@ -122,10 +122,10 @@ function Assert-Installed($path,$version){
   if([IO.File]::ReadAllText($sentinel) -ne $marker){throw 'Browser data sentinel changed.'}
 }
 function Test-Shortcuts($path,[bool]$present){
-  # Velopack 1.2.161 uses FOLDERID_StartMenu directly for StartMenuRoot.
+  # Velopack 1.2.161 known_path.rs uses FOLDERID_StartMenu + Programs.
   $shell=New-Object -ComObject WScript.Shell
   $name='Lino Browser (Windows port).lnk'
-  $folders=@([Environment]::GetFolderPath('StartMenu'),[Environment]::GetFolderPath('DesktopDirectory'))|Where-Object {$_}|Select-Object -Unique
+  $folders=@((Join-Path ([Environment]::GetFolderPath('StartMenu')) 'Programs'),[Environment]::GetFolderPath('DesktopDirectory'))|Where-Object {$_}|Select-Object -Unique
   $count=0
   foreach($folder in $folders){
     $link=Join-Path $folder $name
