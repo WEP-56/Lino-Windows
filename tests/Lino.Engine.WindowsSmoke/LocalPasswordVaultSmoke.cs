@@ -20,6 +20,7 @@ internal static class LocalPasswordVaultSmoke
                Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT")!="github-hosted")
                 throw new InvalidOperationException("Requires disposable hosted Windows.");
             CheckCsv();
+            CheckCsvPaths();
             CheckDpapi();
             CheckStore();
             return LocalPasswordVaultUiSmoke.Run();
@@ -59,6 +60,32 @@ internal static class LocalPasswordVaultSmoke
         Reject(()=>VaultCsv.Read(new StringReader("url,username,password\nhttps://example.invalid,user,"+new string('a',4097))), "oversized field rejected");
     }
 
+    static void CheckCsvPaths()
+    {
+        Check(VaultCsv.IsOrdinaryPathPart(FileAttributes.Directory,directory:true) &&
+            VaultCsv.IsOrdinaryPathPart(FileAttributes.Archive,directory:false) &&
+            !VaultCsv.IsOrdinaryPathPart(FileAttributes.Directory|FileAttributes.ReparsePoint,directory:true) &&
+            !VaultCsv.IsOrdinaryPathPart(FileAttributes.ReparsePoint,directory:false) &&
+            !VaultCsv.IsOrdinaryPathPart(FileAttributes.Offline,directory:false),
+            "ordinary path gate rejects directory junction, file link and offline data");
+        var folder=Directory.CreateTempSubdirectory("Lino-vault-path-fixture-");
+        try
+        {
+            string source=Path.Combine(folder.FullName,"source.csv"),link=Path.Combine(folder.FullName,"linked.csv");
+            File.WriteAllText(source,"url,username,password\nhttps://path-fixture.invalid,user,pwd");
+            Check(VaultCsv.Read(source).Count==1,"ordinary local CSV can be read");
+            bool linked=false;
+            try {File.CreateSymbolicLink(link,source);linked=true;}
+            catch(Exception error) when(error is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+            {Console.WriteLine("Hosted symlink creation unavailable; pure reparse attribute gate verified.");}
+            if(linked)
+            {
+                try {Reject(()=>VaultCsv.Read(link),"actual synthetic file reparse point refused before CSV read");}
+                finally {File.Delete(link);}
+            }
+        }
+        finally {folder.Delete(recursive:true);}
+    }
     static void CheckDpapi()
     {
         Guid space=Guid.NewGuid(),entry=Guid.NewGuid();
@@ -133,7 +160,10 @@ internal static class LocalPasswordVaultSmoke
                     yield return new("https://synthetic.invalid","fake-user","fake-password");
                     throw new InvalidDataException("Synthetic export failure.");
                 }
-                Reject(()=>VaultCsv.WriteAtomic(incomplete,Broken()),"late export failure rejected after writing a row");
+                bool lateRejected=false;
+                try {VaultCsv.WriteAtomic(incomplete,Broken());}
+                catch(InvalidDataException error) when(error.Message=="Synthetic export failure.") {lateRejected=true;}
+                Check(lateRejected,"late export failure rejected after writing a row");
                 Check(!File.Exists(incomplete) && Directory.GetFiles(folder.FullName,".lino-vault-export-*.tmp").Length==0,
                     "late export failure publishes no partial file and cleans temporary plaintext");
                 string competing=Path.Combine(folder.FullName,"competing.csv");

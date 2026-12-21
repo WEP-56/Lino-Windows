@@ -494,4 +494,5 @@ RejectNamed(()=>SingBoxListenerImport.Read(new MemoryStream(new byte[SingBoxList
     "Local sing-box JSON import has a byte ceiling");
 
 checks += await RemoteSubscriptionChecks.RunAsync();
+checks += ProxySourceCatalogChecks.Run();
 Console.WriteLine($"Privacy/proxy: {checks} offline assertions passed; no URLs fetched.");

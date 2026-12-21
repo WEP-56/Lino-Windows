@@ -77,6 +77,8 @@ public static class RemoteProxySubscription
         }
     }
 
+    public static void RequireSupportedUrl(string raw)=>_ = ValidateUrl(raw);
+
     internal static Uri ValidateUrl(string raw)
     {
         if(string.IsNullOrEmpty(raw) || raw.Length>2048 || !raw.StartsWith("https://",StringComparison.OrdinalIgnoreCase) ||
@@ -138,7 +140,7 @@ public static class RemoteProxySubscription
                 throw Invalid();
             using var bounded=new MemoryStream(bytes,0,count,writable:false);
             string snapshot=SavedProxySubscriptionContent.ReadText(bounded);
-            return SavedProxySubscriptionContent.Preview(snapshot,existing);
+            return SavedProxySubscriptionContent.Preview(snapshot,existing,includeLabels:false);
         }
         finally {CryptographicOperations.ZeroMemory(bytes);}
     }

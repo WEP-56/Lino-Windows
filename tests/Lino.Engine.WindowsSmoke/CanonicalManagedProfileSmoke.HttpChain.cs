@@ -44,6 +44,14 @@ internal static partial class CanonicalManagedProfileSmoke
             // process registration, external activation or automatic windows.
             int result=0;
             try {await VerifyCanonicalChainAsync(this,root,archive);}
+            catch(CanonicalChainObservationInterrupted error)
+            {
+                // A peer reset before we could inspect its application bytes
+                // is not a verified empty socket. This run is inconclusive,
+                // never a successful zero-traffic assertion.
+                Console.Error.WriteLine("INCONCLUSIVE canonical chain wire observation (fresh full-run retest required): "+error);
+                result=75;
+            }
             catch(Exception error){Console.Error.WriteLine(error);result=1;}
             finally {Shutdown(result);}
         }
@@ -255,20 +263,35 @@ internal static partial class CanonicalManagedProfileSmoke
         await CheckPendingChainPeersAsync(first,(IPEndPoint)second.LocalEndpoint,beforeStop:false,token);
     }
 
+    private sealed class CanonicalChainObservationInterrupted(string message,SocketException error):IOException(message,error);
+
+    private static async Task<TcpClient> AcceptPendingChainPeerAsync(TcpListener first,string phase,CancellationToken token)
+    {
+        try {return await first.AcceptTcpClientAsync(token);}
+        catch(SocketException error) when(error.SocketErrorCode is SocketError.ConnectionReset or SocketError.ConnectionAborted)
+        {
+            throw new CanonicalChainObservationInterrupted(
+                $"Pending canonical entry connection reset or aborted before accept returned an inspectable socket ({phase}).",error);
+        }
+    }
+
     private static async Task CheckPendingChainPeersAsync(TcpListener first,IPEndPoint second,bool beforeStop,CancellationToken token)
     {
         string phase=beforeStop?"pre-stop, armed":"after exact retirement";
         int empty=0, exact=0;
         for(int i=0;i<8 && first.Pending();i++)
         {
-            using var peer=await first.AcceptTcpClientAsync(token);
+            using var peer=await AcceptPendingChainPeerAsync(first,phase,token);
             using var limit=CancellationTokenSource.CreateLinkedTokenSource(token);
             limit.CancelAfter(TimeSpan.FromSeconds(1));
             var firstByte=new byte[1];
             int received;
             try {received=await peer.Client.ReceiveAsync(firstByte.AsMemory(),SocketFlags.Peek,limit.Token);}
             catch(SocketException error) when(error.SocketErrorCode is SocketError.ConnectionReset or SocketError.ConnectionAborted)
-            {received=0;}
+            {
+                throw new CanonicalChainObservationInterrupted(
+                    $"Pending canonical entry connection reset or aborted before received bytes were observable ({phase}).",error);
+            }
             catch(OperationCanceledException error) when(!token.IsCancellationRequested)
             {throw new InvalidOperationException($"Unclassified pending canonical entry socket ({phase}).",error);}
             if(received==0) {empty++;continue;}

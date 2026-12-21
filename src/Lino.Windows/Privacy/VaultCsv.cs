@@ -21,6 +21,9 @@ internal static class VaultCsv
 
     internal static List<VaultImportEntry> Read(string path)
     {
+        path=OrdinaryCsvPath(path);
+        if(!IsOrdinaryPathPart(File.GetAttributes(path),directory:false))
+            throw new IOException("Select an ordinary local CSV file.");
         using var file=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read);
         if(file.Length is <=0 or >MaxFileBytes)
             throw Invalid();
@@ -127,19 +130,16 @@ internal static class VaultCsv
     // does not prevent spreadsheet formulas; the UI warns not to open in a sheet.
     internal static int WriteAtomic(string path,IEnumerable<VaultImportEntry> records)
     {
-        if(!Path.IsPathFullyQualified(path) || path.StartsWith(@"\\",StringComparison.Ordinal))
-            throw new IOException("Select a new local CSV file.");
-        path=Path.GetFullPath(path);
-        if(Path.GetPathRoot(path) is not {Length:3} root || root[1]!=':' ||
-            new DriveInfo(root).DriveType!=DriveType.Fixed ||
-            !Path.GetExtension(path).Equals(".csv",StringComparison.OrdinalIgnoreCase) ||
-            Path.GetFileName(path).Contains(':') || File.Exists(path) || Directory.Exists(path))
-            throw new IOException("Select a new local CSV file.");
+        path=OrdinaryCsvPath(path);
         string folder=Path.GetDirectoryName(path)??throw new IOException("Select a local folder.");
-        for(DirectoryInfo? part=new(folder);part!=null;part=part.Parent)
-            if((part.Attributes&FileAttributes.ReparsePoint)!=0)
-                throw new IOException("Redirected export directory is not supported.");
-
+        // Reject existing files, directories and even dangling reparse leaves
+        // without following them through File.Exists.
+        try
+        {
+            _=File.GetAttributes(path);
+            throw new IOException("Select a new local CSV file.");
+        }
+        catch(FileNotFoundException) { }
         string temporary=Path.Combine(folder,$".lino-vault-export-{Guid.NewGuid():N}.tmp");
         bool created=false;
         try
@@ -167,6 +167,32 @@ internal static class VaultCsv
         }
     }
 
+    static string OrdinaryCsvPath(string path)
+    {
+        if(!Path.IsPathFullyQualified(path) || path.StartsWith(@"\\",StringComparison.Ordinal))
+            throw new IOException("Select an ordinary local CSV file.");
+        path=Path.GetFullPath(path);
+        if(Path.GetPathRoot(path) is not {Length:3} root || root[1]!=':' ||
+            new DriveInfo(root).DriveType!=DriveType.Fixed ||
+            !Path.GetExtension(path).Equals(".csv",StringComparison.OrdinalIgnoreCase) ||
+            Path.GetFileName(path).Contains(':'))
+            throw new IOException("Select an ordinary local CSV file.");
+
+        string folder=Path.GetDirectoryName(path)??throw new IOException("Select a local folder.");
+        // Walk root-to-leaf: don't inspect files below a junction/reparse
+        // directory which might redirect to a remote or unexpected location.
+        Stack<string> parents=new();
+        for(DirectoryInfo? part=new(folder);part!=null;part=part.Parent)
+            parents.Push(part.FullName);
+        foreach(string parent in parents)
+            if(!IsOrdinaryPathPart(File.GetAttributes(parent),directory:true))
+                throw new IOException("Redirected local directory is not supported.");
+        return path;
+    }
+
+    internal static bool IsOrdinaryPathPart(FileAttributes attributes,bool directory) =>
+        (attributes&(FileAttributes.ReparsePoint|FileAttributes.Offline|FileAttributes.Device))==0 &&
+        ((attributes&FileAttributes.Directory)!=0)==directory;
     static int Write(TextWriter writer,IEnumerable<VaultImportEntry> records)
     {
         const string header="url,username,password";

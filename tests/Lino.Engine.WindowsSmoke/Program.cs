@@ -24,6 +24,7 @@ static class Program
             return ManagedAdvancedProtocolSmoke.Run(protocolArchive,protocolName);
         if(args is [PinnedSingBoxAcquisitionSmoke.Switch])
             return PinnedSingBoxAcquisitionSmoke.RunAsync().GetAwaiter().GetResult();
+        if(args is [SavedSubscriptionHostedSmoke.Switch]) return SavedSubscriptionHostedSmoke.Run();
         if(args is [CanonicalManagedProfileSmoke.HttpChainSwitch,var chainArchive])
             return CanonicalManagedProfileSmoke.RunHttpChain(chainArchive);
         if(args is [CanonicalManagedProfileSmoke.Switch]) return CanonicalManagedProfileSmoke.Run();

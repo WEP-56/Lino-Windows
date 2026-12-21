@@ -42,6 +42,7 @@ internal static class ProxySubscriptionImportFixture
             return true;
         };
 
+        await SavedProxySourceFixture.RunAsync(owner);
         await RemoteTrialAsync();
         Need(saves==0 && store.LoadSettings().SavedProxies.SequenceEqual([existing]),
             "Canceling remote subscription left no persisted URL or new node.");

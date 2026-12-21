@@ -9,9 +9,17 @@ namespace Lino.Windows.Privacy;
 
 internal static class RemoteProxySubscriptionDialog
 {
-    internal static IReadOnlyList<SavedProxyProfile>? Choose(Window owner,IReadOnlyList<SavedProxyProfile> existing)
+    internal static IReadOnlyList<SavedProxyProfile>? Choose(Window owner,IReadOnlyList<SavedProxyProfile> existing) =>
+        ChooseCore(owner,existing,null,null);
+
+    internal static IReadOnlyList<SavedProxyProfile>? ChooseSaved(Window owner,IReadOnlyList<SavedProxyProfile> existing,
+        ProxySubscriptionSource source,Func<bool> isCurrent) => ChooseCore(owner,existing,source,isCurrent);
+
+    private static IReadOnlyList<SavedProxyProfile>? ChooseCore(Window owner,IReadOnlyList<SavedProxyProfile> existing,
+        ProxySubscriptionSource? source,Func<bool>? isCurrent)
     {
-        string title=L("Fetch HTTPS subscription","读取 HTTPS 订阅");
+        string title=source is null?L("Fetch HTTPS subscription","读取 HTTPS 订阅"):
+            L("Refresh saved subscription","刷新已保存订阅");
         var dialog=new Window
         {
             Title=title,Owner=owner,WindowStartupLocation=WindowStartupLocation.CenterOwner,
@@ -22,17 +30,27 @@ internal static class RemoteProxySubscriptionDialog
         dialog.Content=ToolWindow.DialogContent(body);
         body.Children.Add(ToolWindow.Label(title,24,true));
         var note=ToolWindow.Label(L(
-            "This one-time fetch uses a direct HTTPS connection from this computer, not the Space or system proxy. The provider can see your direct IP. Only public IPv4 HTTPS on port 443 is supported; redirects are refused. The URL is not saved and never refreshed automatically.",
-            "此次读取使用本机直连 HTTPS，不通过空间或系统代理。订阅方可能看到你的直连 IP。仅支持公网 IPv4 HTTPS 443 端口，不跟随重定向。网址不保存、不自动刷新。"),12,muted:true);
+            "This one-time fetch uses a direct HTTPS connection from this computer, not the Space or system proxy. The provider can see your direct IP. Only public IPv4 HTTPS on port 443 is supported; redirects are refused. Never fetched automatically.",
+            "此次读取使用本机直连 HTTPS，不通过空间或系统代理。订阅方可能看到你的直连 IP。仅支持公网 IPv4 HTTPS 443 端口，不跟随重定向。不会自动读取。")+
+            (source is null?L(" The URL is not saved."," 网址不保存。"):""),12,muted:true);
         note.TextWrapping=TextWrapping.Wrap;
         note.Margin=new Thickness(0,4,0,8);
         body.Children.Add(note);
         string urlLabel=L("Subscription URL (may contain a token; hidden)","订阅网址（可能含有令牌，隐藏输入）");
-        body.Children.Add(ToolWindow.Label(urlLabel,12,true));
         var url=new PasswordBox {MaxLength=2048,MinHeight=32};
         AutomationProperties.SetName(url,urlLabel);
         AutomationProperties.SetAutomationId(url,"RemoteSubscriptionUrl");
-        body.Children.Add(url);
+        if(source is null)
+        {
+            body.Children.Add(ToolWindow.Label(urlLabel,12,true));
+            body.Children.Add(url);
+        }
+        else
+        {
+            body.Children.Add(ToolWindow.Label(source.Name,15,true));
+            body.Children.Add(ToolWindow.Label(L("Stored URL stays protected until you click Fetch. This refresh only adds new unique supported endpoints, never changes or removes existing ones.",
+                "已保存的网址保持加密，直至明确点击读取。刷新仅添加不重复的受支持地址，不更改或删除现有地址。"),12,muted:true));
+        }
         var notice=ToolWindow.Label("",12);
         notice.TextWrapping=TextWrapping.Wrap;
         body.Children.Add(notice);
@@ -53,6 +71,12 @@ internal static class RemoteProxySubscriptionDialog
         controls.Children.Add(cancel);
         var accept=ToolWindow.Button(L("Add to draft","添加到草稿"),()=>{
             if(pending is not null || candidate.Count==0) return;
+            if(source is not null)
+            {
+                try { if(isCurrent?.Invoke()!=true) {ResetPreview();return;} }
+                catch(Exception error) when(error is InvalidOperationException or FormatException or Microsoft.Data.Sqlite.SqliteException or System.IO.IOException)
+                {ResetPreview();return;}
+            }
             result=candidate.ToArray();
             dialog.DialogResult=true;
         });
@@ -61,7 +85,7 @@ internal static class RemoteProxySubscriptionDialog
         ToolWindow.Accent(accept);
         var fetch=ToolWindow.Button(L("Fetch via direct HTTPS","通过直连 HTTPS 读取"),()=>{});
         AutomationProperties.SetAutomationId(fetch,"RemoteSubscriptionFetch");
-        fetch.IsEnabled=false;
+        fetch.IsEnabled=source is not null;
         controls.Children.Add(fetch);
         controls.Children.Add(accept);
         body.Children.Add(controls);
@@ -86,7 +110,7 @@ internal static class RemoteProxySubscriptionDialog
             ResetPreview();
             var attempt=new CancellationTokenSource();
             pending=attempt;
-            string input=url.Password;
+            string input=source is null?url.Password:"";
             clearing=true;
             url.Clear();
             clearing=false;
@@ -95,8 +119,14 @@ internal static class RemoteProxySubscriptionDialog
             notice.Text=L("Fetching one bounded snapshot…","正在读取一次订阅快照…");
             try
             {
+                if(source is not null)
+                {
+                    if(isCurrent?.Invoke()!=true) throw new InvalidOperationException();
+                    input=VaultDpapi.OpenSubscriptionUrl(source.ProtectedUrl,source.Id);
+                }
                 var imported=await RemoteProxySubscription.PreviewAsync(input,existing.ToArray(),attempt.Token);
                 if(closed || attempt.IsCancellationRequested) return;
+                if(source is not null && isCurrent?.Invoke()!=true) throw new InvalidOperationException();
                 candidate=imported.Profiles;
                 notice.Text=L(
                     $"New: {candidate.Count}. Duplicate: {imported.Duplicates}. Unsupported or credentials omitted: {imported.Unsupported}. Save the catalog separately to keep these.",
@@ -106,7 +136,7 @@ internal static class RemoteProxySubscriptionDialog
                 accept.IsEnabled=candidate.Count>0;
             }
             catch(OperationCanceledException) when(attempt.IsCancellationRequested) {}
-            catch(Exception error) when(error is FormatException or HttpRequestException or InvalidOperationException or ArgumentException or OperationCanceledException)
+            catch(Exception error) when(error is FormatException or HttpRequestException or InvalidOperationException or ArgumentException or OperationCanceledException or System.Security.Cryptography.CryptographicException or Microsoft.Data.Sqlite.SqliteException or System.IO.IOException)
             {
                 if(!closed) notice.Text=L("Could not read a supported public HTTPS subscription within its limits. Check the address and try again. Nothing was saved.",
                     "无法在限制内读取有效的公网 HTTPS 订阅。请检查地址后重试，未保存任何内容。");
@@ -117,7 +147,7 @@ internal static class RemoteProxySubscriptionDialog
                 input="";
                 pending=null;
                 attempt.Dispose();
-                if(!closed) url.IsEnabled=true;
+                if(!closed){url.IsEnabled=true;fetch.IsEnabled=source is not null;}
             }
         };
         dialog.Closed+=(_,_)=>{

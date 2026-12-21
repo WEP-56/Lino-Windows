@@ -38,8 +38,48 @@ internal static class VaultDpapi
     {
         if(space==Guid.Empty || entry==Guid.Empty)throw new CryptographicException("Invalid vault scope.");
         byte[] bytes=Utf8.GetBytes($"Lino local credential vault v1:{space:D}:{entry:D}:{(secret?"secret":"metadata")}");
+        return Transform(input,bytes,protect);
+    }
+
+    // Distinct purpose entropy, bound to the stable source ID. A copied vault
+    // blob or ciphertext from another source cannot be opened here.
+    internal static string ProtectSubscriptionUrl(string url,Guid source)
+    {
+        byte[] plain=Utf8.GetBytes(url);
+        try
+        {
+            if(plain.Length is <1 or >8192) throw new CryptographicException("Invalid protected subscription URL.");
+            return Convert.ToBase64String(Transform(plain,SubscriptionBinding(source),protect:true));
+        }
+        finally {CryptographicOperations.ZeroMemory(plain);}
+    }
+
+    internal static string OpenSubscriptionUrl(string protectedUrl,Guid source)
+    {
+        if(protectedUrl.Length is <4 or >44_000) throw new CryptographicException("Invalid protected subscription URL.");
+        byte[] encrypted;
+        try {encrypted=Convert.FromBase64String(protectedUrl);}
+        catch(FormatException){throw new CryptographicException("Invalid protected subscription URL.");}
+        if(encrypted.Length is <1 or >32_768) throw new CryptographicException("Invalid protected subscription URL.");
+        byte[] plain=Transform(encrypted,SubscriptionBinding(source),protect:false);
+        try
+        {
+            if(plain.Length is <1 or >8192) throw new CryptographicException("Invalid protected subscription URL.");
+            return Utf8.GetString(plain);
+        }
+        finally {CryptographicOperations.ZeroMemory(plain);}
+    }
+
+    private static byte[] SubscriptionBinding(Guid source)
+    {
+        if(source==Guid.Empty) throw new CryptographicException("Invalid protected subscription source.");
+        return Utf8.GetBytes($"Lino proxy subscription URL v1:{source:D}");
+    }
+
+    private static byte[] Transform(byte[] input,byte[] entropy,bool protect)
+    {
         using var source=new NativeBuffer(input);
-        using var binding=new NativeBuffer(bytes);
+        using var binding=new NativeBuffer(entropy);
         Blob output=default;
         nint description=0;
         try

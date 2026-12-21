@@ -9,7 +9,7 @@ jobs:
   remote-subscription:
     if: github.ref == 'refs/heads/main' && github.repository == 'WEP-56/Lino-Windows'
     runs-on: windows-2025
-    timeout-minutes: 5
+    timeout-minutes: 8
     steps:
       - name: Require fresh GitHub-hosted runner
         if: runner.environment != 'github-hosted'
@@ -27,3 +27,11 @@ jobs:
         if: runner.environment == 'github-hosted'
         shell: pwsh
         run: dotnet run -c Release --project tests/Lino.Privacy.Checks -- --hosted-remote-subscription
+      - name: Ensure native Windows browser runtime
+        if: runner.environment == 'github-hosted'
+        shell: pwsh
+        run: ./scripts/ensure-webview2-ci.ps1
+      - name: Verify actual saved-source Refresh, preview, Cancel and explicit catalog Save
+        if: runner.environment == 'github-hosted'
+        shell: pwsh
+        run: dotnet run -c Release --project tests/Lino.Engine.WindowsSmoke -- --hosted-saved-subscription

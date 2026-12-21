@@ -74,6 +74,7 @@ internal static class Program
         var serve=ServeAsync(httpStop.Token);
         try
         {
+            await FreshInventoryCanaryAsync();
             await ArmAsync(aId,"A default",false,"","a-owned");
             await ArmAsync(bId,"B protected",true,"","b-owned");
             await ArmAsync(aId,"A unchanged after protected B",false,"a-owned","a-owned");
@@ -155,6 +156,45 @@ internal static class Program
             }
         }
 
+        async Task FreshInventoryCanaryAsync()
+        {
+            // Reproduce the original WebView2 enumeration API on a fresh raw
+            // profile with the same options as TabSurface. No extensions
+            // are installed by this canary and no website is navigated.
+            var view=new WebView2 { Width=1,Height=1,Visibility=Visibility.Hidden };
+            grid.Children.Add(view);
+            Process? process=null;
+            string phase="fresh raw runtime";
+            try
+            {
+                var udf=Path.Combine(root.FullName,"InventoryCanary");
+                var env=await CoreWebView2Environment.CreateAsync(userDataFolder:udf,
+                    options:new CoreWebView2EnvironmentOptions{
+                        ExclusiveUserDataFolderAccess=false,AreBrowserExtensionsEnabled=true,
+                        ScrollBarStyle=SystemParameters.HighContrast?CoreWebView2ScrollbarStyle.Default:CoreWebView2ScrollbarStyle.FluentOverlay
+                    }).WaitAsync(token);
+                Require(string.Equals(env.UserDataFolder,udf,StringComparison.OrdinalIgnoreCase),"Inventory canary UDF mismatch.");
+                var opts=env.CreateCoreWebView2ControllerOptions();opts.IsInPrivateModeEnabled=false;
+                await view.EnsureCoreWebView2Async(env,opts).WaitAsync(token);
+                process=Process.GetProcessById((int)view.CoreWebView2.BrowserProcessId);
+                phase="fresh raw enumeration";
+                var rows=await view.CoreWebView2.Profile.GetBrowserExtensionsAsync().WaitAsync(token);
+                phase="fresh raw count";
+                Console.WriteLine($"Fresh raw native inventory count={rows.Count}; no fixture extension installed.");
+            }
+            catch(Exception error)
+            {
+                // This auxiliary observation cannot override the actual product
+                // arm; the product must still independently pass every guard.
+                Console.WriteLine($"Fresh raw native inventory observation: {phase}; {error.GetType().Name} 0x{error.HResult:X8}.");
+            }
+            finally
+            {
+                grid.Children.Remove(view);view.Dispose();
+                if(process!=null){using(process)await process.WaitForExitAsync(token).WaitAsync(TimeSpan.FromSeconds(25),token);}
+            }
+        }
+
         async Task RejectUnknownExtensionAsync()
         {
             // Seed an inert unrelated extension only in a synthetic disposable UDF.
@@ -172,6 +212,9 @@ internal static class Program
                 process=Process.GetProcessById((int)view.CoreWebView2.BrowserProcessId);
                 var installed=await view.CoreWebView2.Profile.AddBrowserExtensionAsync(dir).WaitAsync(token);
                 Require(installed.IsEnabled,"Unknown fixture extension not installed.");
+                var inventory=await view.CoreWebView2.Profile.GetBrowserExtensionsAsync().WaitAsync(token);
+                Require(inventory.Count>=1 && Enumerable.Range(0,inventory.Count).Any(i=>
+                    inventory[i].Id==installed.Id && inventory[i].IsEnabled),"Native inventory did not contain the fixture's enabled unrelated extension.");
             }
             finally
             {

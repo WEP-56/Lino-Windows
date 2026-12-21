@@ -85,10 +85,33 @@ internal sealed class ProxyProfilePicker
 
     internal static void EditCatalog(Window owner,Func<IReadOnlyList<SavedProxyProfile>> readCatalog,
         Func<IReadOnlyList<SpaceState>> readSpaces,Func<IReadOnlyList<SavedHttpProxyChain>> readPairs,
-        Func<IReadOnlyList<SavedProxyProfile>,IReadOnlyList<SavedHttpProxyChain>,bool> saveCatalog)
+        Func<IReadOnlyList<SavedProxyProfile>,IReadOnlyList<SavedHttpProxyChain>,bool> saveCatalog) =>
+        EditCatalogWithPreview(owner,readCatalog,readSpaces,readPairs,saveCatalog,[]);
+
+    internal static void EditCatalogWithPreview(Window owner,Func<IReadOnlyList<SavedProxyProfile>> readCatalog,
+        Func<IReadOnlyList<SpaceState>> readSpaces,Func<IReadOnlyList<SavedHttpProxyChain>> readPairs,
+        Func<IReadOnlyList<SavedProxyProfile>,IReadOnlyList<SavedHttpProxyChain>,bool> saveCatalog,
+        IReadOnlyList<SavedProxyProfile> preview)
     {
         var before=readCatalog().ToArray();
         var beforePairs=readPairs().ToArray();
+        var initial=before.ToList();
+        try
+        {
+            foreach(var candidate in preview)
+            {
+                if(initial.Any(node=>node.Id==candidate.Id || DisplayableEndpoint(node)==candidate.Endpoint) ||
+                    SavedProxyProfiles.Create(candidate.Name,candidate.Endpoint,initial,candidate.Id)!=candidate)
+                    throw new FormatException();
+                initial.Add(candidate);
+            }
+        }
+        catch(Exception error) when(error is FormatException or ArgumentException)
+        {
+            MessageBox.Show(owner,L("The proxy catalog changed. Refresh again before adding these nodes.",
+                "代理目录已变化，请重新刷新后添加条目。"),L("Proxy catalog","代理目录"),MessageBoxButton.OK,MessageBoxImage.Warning);
+            return;
+        }
         string caption=L("Manage saved proxies","管理已保存的代理");
         var dialog=new Window { Title=caption, Owner=owner, ShowInTaskbar=false, Width=530, Height=440,
             MinHeight=360, MinWidth=440, WindowStartupLocation=WindowStartupLocation.CenterOwner };
@@ -100,7 +123,10 @@ internal sealed class ProxyProfilePicker
             "在这里管理已保存的代理地址；要选择某个空间使用的代理，请在该空间的设置中选择。"),12,muted:true);
         hint.TextWrapping=TextWrapping.Wrap;
         body.Children.Add(hint);
-        var picker=new ProxyProfilePicker(dialog,body,new Dictionary<string,string>(),before,readSpaces(),catalogOnly:true,existingPairs:beforePairs);
+        var picker=new ProxyProfilePicker(dialog,body,new Dictionary<string,string>(),initial,readSpaces(),catalogOnly:true,existingPairs:beforePairs);
+        if(preview.Count>0)
+            body.Children.Add(ToolWindow.Label(L($"{preview.Count} refreshed endpoints are only in this draft. Save to keep them; Cancel discards them.",
+                $"{preview.Count} 个刷新后的地址仅在当前草稿中。保存后保留，取消则丢弃。"),12,muted:true));
         var exportRow=new WrapPanel { Margin=new Thickness(0,12,0,0) };
         var includeNames=new CheckBox { Content=L("Include proxy names","包含代理名称"), VerticalAlignment=VerticalAlignment.Center,
             Margin=new Thickness(0,0,8,0) };

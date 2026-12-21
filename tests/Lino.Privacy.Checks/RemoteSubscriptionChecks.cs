@@ -49,17 +49,18 @@ internal static class RemoteSubscriptionChecks
 
         var existing=SavedProxyProfiles.Create("Existing","http://old-proxy.invalid:80",[]);
         string raw="http://old-proxy.invalid:80\n"+
-            "socks5://new-owned.invalid:1080#Fixture%20node\n"+
+            "socks5://new-owned.invalid:1080#https%3A%2F%2Fsource.invalid%2F%3Ftoken%3Dsynthetic-label-secret\n"+
             "http://private-user:synthetic-password@skip.invalid:80\n"+
             "vless://synthetic-advanced-credential@skip.invalid:443";
         using(var response=new HttpResponseMessage(HttpStatusCode.OK){Content=new StringContent(raw,Encoding.UTF8)})
         {
             var preview=await RemoteProxySubscription.ReadPreviewAsync(response,[existing],CancellationToken.None);
             Need(preview.Profiles.Count==1 && preview.Profiles[0].Endpoint=="socks5://new-owned.invalid:1080" &&
-                preview.Profiles[0].Name=="Fixture node" && preview.Duplicates==1 && preview.Unsupported==2,
+                preview.Profiles[0].Name==preview.Profiles[0].Endpoint && preview.Duplicates==1 && preview.Unsupported==2,
                 "Response did not produce exactly the supported unique draft node.");
-            Need(preview.Profiles.All(p=>!p.ToString().Contains("synthetic",StringComparison.Ordinal)),
-                "Credential-bearing entries leaked into sanitized preview.");
+            Need(preview.Profiles.All(p=>!p.ToString().Contains("synthetic",StringComparison.Ordinal)) &&
+                !SavedProxyProfiles.ExportText(preview.Profiles,includeNames:true).Contains("token",StringComparison.Ordinal),
+                "Credential-bearing entries or an untrusted provider fragment leaked into preview/export.");
         }
         using(var response=new HttpResponseMessage(HttpStatusCode.OK)
         {
@@ -67,7 +68,7 @@ internal static class RemoteSubscriptionChecks
         })
         {
             var preview=await RemoteProxySubscription.ReadPreviewAsync(response,[],CancellationToken.None);
-            Need(preview.Profiles.Count==1 && preview.Profiles[0].Name=="Base64","A bounded Base64 snapshot was not decoded.");
+            Need(preview.Profiles.Count==1 && preview.Profiles[0].Name==preview.Profiles[0].Endpoint,"A bounded Base64 snapshot did not decode/omit its provider label.");
         }
         foreach(HttpStatusCode code in new[]{HttpStatusCode.MovedPermanently,HttpStatusCode.TemporaryRedirect,
             HttpStatusCode.ProxyAuthenticationRequired,HttpStatusCode.PartialContent,HttpStatusCode.InternalServerError})
@@ -123,7 +124,7 @@ internal static class RemoteSubscriptionChecks
         var existing=SavedProxyProfiles.Create("Existing synthetic route","https://owned-subscription-fixture.invalid:443",[]);
         var preview=await RemoteProxySubscription.PreviewAsync(url,[existing],timeout.Token);
         if(preview.Profiles.Count!=1 || preview.Profiles[0].Endpoint!="socks5://owned-subscription-fixture.invalid:1080" ||
-            preview.Profiles[0].Name!="Hosted SOCKS snapshot" || preview.Duplicates!=1 || preview.Unsupported!=2)
+            preview.Profiles[0].Name!=preview.Profiles[0].Endpoint || preview.Duplicates!=1 || preview.Unsupported!=2)
             throw new InvalidOperationException("Pinned public subscription did not yield the exact sanitized new draft.");
         Console.WriteLine("PASS hosted product HTTPS subscription fetch: real DNS, pinned public IPv4 direct dial, TLS/HTTP, duplicate/credential rejection, sanitized draft");
     }

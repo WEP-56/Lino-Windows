@@ -104,11 +104,27 @@ internal static class WebRtcProfileExtension
             var (extension,marker)=EnsureFiles(profileRoot);
             var profile=core.Profile;
             var env=core.Environment;
-            stage="installed extension enumeration";
-            var found=await profile.GetBrowserExtensionsAsync().WaitAsync(active);
-            if(found.Any(item=>item.Id!=Id||item.Name!=Name)||found.Count>1)
+            stage="native extension enumeration request";
+            var enumerate=profile.GetBrowserExtensionsAsync();
+            trackNative(enumerate);
+            var found=await enumerate.WaitAsync(active);
+            stage="native extension count";
+            int count=found.Count;
+            // Use the native snapshot's count/index path as in Microsoft's
+            // WebView2 extension management sample. No enumeration of empty COM
+            // lists and no opening user pages with an unknown extension.
+            if(count>1)
+            {
+                stage="multiple installed extensions";
                 throw new InvalidOperationException("An unrelated extension exists in the selected profile.");
-            if(found.Count==0)
+            }
+            CoreWebView2BrowserExtension? existing=count==1?found[0]:null;
+            if(existing!=null && (existing.Id!=Id||existing.Name!=Name))
+            {
+                stage="unrelated installed extension";
+                throw new InvalidOperationException("An unrelated extension exists in the selected profile.");
+            }
+            if(existing==null)
             {
                 stage="extension install";
                 var install=profile.AddBrowserExtensionAsync(extension);
@@ -119,15 +135,27 @@ internal static class WebRtcProfileExtension
                 if(installed.Id!=Id||installed.Name!=Name||!installed.IsEnabled)
                     throw new InvalidOperationException("The built-in WebRTC policy extension was not verified.");
             }
-            else if(!found[0].IsEnabled)
+            else if(!existing.IsEnabled)
             {
                 // Do not silently override a disabled or modified extension.
+                stage="known extension disabled";
                 throw new InvalidOperationException("The built-in WebRTC policy extension is disabled.");
             }
             stage="profile proof cache";
             var proven=Verified.GetOrCreateValue(env);
             var proof=(profile.ProfileName,core.BrowserProcessId);
-            if(proven.Contains(proof)&&found.Count==1) return;
+            if(proven.Contains(proof)&&existing!=null) return;
+            // Re-read the exact one-extension inventory after installation or
+            // reopening. A returned install object alone cannot prove the set.
+            stage="native extension inventory recheck";
+            var recheck=profile.GetBrowserExtensionsAsync();
+            trackNative(recheck);
+            var current=await recheck.WaitAsync(active);
+            if(current.Count!=1||current[0].Id!=Id||current[0].Name!=Name||!current[0].IsEnabled)
+            {
+                stage="extension inventory recheck mismatch";
+                throw new InvalidOperationException("The profile's sole enabled built-in extension could not be confirmed.");
+            }
             var control=new WebView2
             {
                 Width=1,Height=1,Visibility=Visibility.Hidden,

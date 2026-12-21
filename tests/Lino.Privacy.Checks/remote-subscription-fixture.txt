@@ -1,4 +1,4 @@
 https://owned-subscription-fixture.invalid:443#Hosted%20HTTPS%20snapshot
-socks5h://owned-subscription-fixture.invalid:1080#Hosted%20SOCKS%20snapshot
+socks5h://owned-subscription-fixture.invalid:1080#https%3A%2F%2Fsource.invalid%2F%3Ftoken%3Dsynthetic-label-secret
 http://fixture:synthetic-not-a-real-secret@ignored.invalid:8080
 vless://00000000-0000-0000-0000-000000000001@ignored.invalid:443

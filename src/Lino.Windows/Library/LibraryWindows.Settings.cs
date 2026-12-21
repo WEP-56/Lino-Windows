@@ -411,6 +411,8 @@ internal static partial class LibraryWindows
                     ()=>owner.SpaceSettingsTargets,()=>settings.SavedHttpChains ?? [],owner.SaveNamedProxyCatalog));
             manage.HorizontalAlignment=HorizontalAlignment.Left;
             p.Children.Add(SettingsCard(manage));
+            p.Children.Add(SettingsCard(Button(L("Saved subscription sources…","已保存订阅源…"),
+                ()=>owner.OpenSavedProxySubscriptions(w)),glyph:"Globe"));
             var chains=Button(L("Manage saved HTTP pairs…","管理已保存的 HTTP 代理组合…"),()=>
                 Lino.Windows.Privacy.SavedHttpProxyChainDialog.Edit(w,()=>settings.SavedProxies,
                     ()=>settings.SavedHttpChains ?? [],owner.SaveNamedHttpPairs));

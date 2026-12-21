@@ -124,14 +124,10 @@ internal static class PasswordVaultDialog
             if(chosen==null)return;
             try
             {
-                string path=chosen;
-                // Never fetch a remote path or automatically scan another browser.
-                if(!Path.IsPathFullyQualified(path) || Path.GetPathRoot(path) is not {Length:3} root ||
-                   root[1]!=':' || new DriveInfo(root).DriveType!=DriveType.Fixed ||
-                   !Path.GetExtension(path).Equals(".csv",StringComparison.OrdinalIgnoreCase))
-                    throw new FormatException();
                 if(!current())return;
-                var plan=vault.PrepareImport(path);
+                // The shared CSV validator admits only ordinary local fixed-drive
+                // paths and rejects redirects before the selected file is read.
+                var plan=vault.PrepareImport(chosen);
                 int count=plan.SealedEntries.Length;
                 if(count==0)
                 {
@@ -250,7 +246,7 @@ internal static class PasswordVaultDialog
         return clean+(value.Length>160?"…":"");
     }
 
-    static bool IsVaultError(Exception error)=>error is IOException or UnauthorizedAccessException or
+    static bool IsVaultError(Exception error)=>error is IOException or InvalidDataException or UnauthorizedAccessException or
         FormatException or System.Text.DecoderFallbackException or System.Security.Cryptography.CryptographicException or
         System.Text.Json.JsonException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException or
         ArgumentException or InvalidCastException;

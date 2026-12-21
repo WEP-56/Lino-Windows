@@ -19,7 +19,7 @@ public static class SavedProxySubscriptionContent
     }
 
     public static (IReadOnlyList<SavedProxyProfile> Profiles,int Unsupported,int Duplicates) Preview(
-        string text,IReadOnlyList<SavedProxyProfile> existing)
+        string text,IReadOnlyList<SavedProxyProfile> existing,bool includeLabels=true)
     {
         if(text.Length>MaxInputBytes) throw Invalid();
         try {if(Utf8.GetByteCount(text)>MaxInputBytes) throw Invalid();}
@@ -46,6 +46,11 @@ public static class SavedProxySubscriptionContent
             }
             try
             {
+                // Remote providers can place arbitrary tokens, URLs or other
+                // credential text in #labels. Remote callers explicitly omit
+                // all provider labels; local user-authored imports retain them.
+                if(!includeLabels && prepared.IndexOf('#') is int fragment && fragment>=0)
+                    prepared=prepared[..fragment];
                 var result=SavedProxyProfiles.ParseImport(prepared,snapshot);
                 if(result.Count==0) {duplicates++;continue;}
                 accepted.Add(result[0]);
