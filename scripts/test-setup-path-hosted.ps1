@@ -127,7 +127,7 @@ $aliasDrive=@('Z:','Y:','X:','W:'|Where-Object {$_ -notin $usedDrives})|Select-O
 if(!$aliasDrive){throw 'No disposable drive letter available for SUBST regression.'}
 & subst.exe $aliasDrive $data
 try {
-  $aliasChild=$aliasDrive+'\must-not-install-subst'
+  $aliasChild=$aliasDrive+[char]92+'must-not-install-subst'
   if((Run-Silent $first $aliasChild $null) -eq 0 -or (Test-Path -LiteralPath (Join-Path $data 'must-not-install-subst'))){throw 'Protected data directory was accessed via SUBST drive alias.'}
   Write-Host 'PASS actual SUBST protected-directory drive alias refused.'
 } finally {& subst.exe $aliasDrive /d}
