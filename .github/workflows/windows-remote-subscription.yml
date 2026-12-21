@@ -35,3 +35,8 @@ jobs:
         if: runner.environment == 'github-hosted'
         shell: pwsh
         run: dotnet run -c Release --project tests/Lino.Engine.WindowsSmoke -- --hosted-saved-subscription
+
+      - name: Verify actual protected advanced subscription import and repeat refresh
+        if: runner.environment == 'github-hosted'
+        shell: pwsh
+        run: dotnet run -c Release --no-build --project tests/Lino.Engine.WindowsSmoke -- --hosted-advanced-subscription

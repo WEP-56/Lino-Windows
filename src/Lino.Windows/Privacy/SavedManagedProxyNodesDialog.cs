@@ -15,7 +15,8 @@ internal static class SavedManagedProxyNodesDialog
     private sealed record Row(SavedManagedProxyNode Node,string Label);
     private static Row Present(SavedManagedProxyNode node)=>new(node,$"{node.Name} — {node.Protocol} · {node.Endpoint["https://".Length..]}");
 
-    internal static void Manage(Window owner,BrowserStore store)
+    internal static readonly bool AdvancedImportEnabled=false;
+    internal static void Manage(Window owner,BrowserStore store,bool fixtureAllowImport=false)
     {
         var before=store.LoadManagedProxyNodes();
         var draft=before.Nodes.ToList();
@@ -29,8 +30,8 @@ internal static class SavedManagedProxyNodesDialog
         var body=new StackPanel();
         dialog.Content=ToolWindow.DialogContent(body);
         body.Children.Add(ToolWindow.Label(title,24,true));
-        var hint=ToolWindow.Label(L("Credentials and optional private CA are encrypted for this Windows account. Use these nodes only through an explicitly selected Managed Temporary Space. Replacing a node changes future selections only; it does not rebind any active connection.",
-            "凭据和可选私有 CA 由当前 Windows 账户加密。仅在明确选择托管临时空间时使用。替换节点仅影响以后选择，不改绑任何现有连接。"),12,muted:true);
+        var hint=ToolWindow.Label(L("Credentials and optional private CA are encrypted for this Windows account. Use these nodes through an explicitly selected Managed Temporary Space or frozen ordinary Space reservation. Replacing a node never rebinds an active connection; existing ordinary reservations require explicit recovery.",
+            "凭据和可选私有 CA 由当前 Windows 账户加密。用于明确选择的托管临时空间或冻结的普通空间预留。替换节点不会改绑任何现有连接；既有普通预留须明确恢复。"),12,muted:true);
         hint.TextWrapping=TextWrapping.Wrap;
         body.Children.Add(hint);
         var list=new ListBox {DisplayMemberPath=nameof(Row.Label),Height=180,Margin=new Thickness(0,8,0,4)};
@@ -47,6 +48,23 @@ internal static class SavedManagedProxyNodesDialog
         AutomationProperties.SetAutomationId(edit,"SavedManagedNodeEdit");
         AutomationProperties.SetAutomationId(remove,"SavedManagedNodeRemove");
         actions.Children.Add(add);actions.Children.Add(edit);actions.Children.Add(remove);
+        if(AdvancedImportEnabled || fixtureAllowImport)
+        {
+            foreach(bool remote in new[]{false,true})
+            {
+                var import=ToolWindow.Button(remote?L("Fetch advanced subscription…","获取高级订阅…"):L("Import advanced list…","导入高级列表…"),()=>{
+                    if(draft.Count>=SavedManagedProxyNodes.MaxNodes)return;
+                    try
+                    {
+                        if(AdvancedProxyImportDialog.Choose(dialog,store,draft.ToArray(),remote) is {Count:>0} nodes)
+                        {draft.AddRange(nodes);Populate(nodes[0].Id);}
+                    }
+                    catch(Exception error) when(error is FormatException or InvalidOperationException or SqliteException or System.IO.IOException or System.Text.Json.JsonException)
+                    {notice.Text=L("Could not import protected nodes. Nothing saved.","无法导入受保护节点，未保存任何内容。");}
+                });
+                AutomationProperties.SetAutomationId(import,remote?"SavedAdvancedImportRemote":"SavedAdvancedImportLocal");actions.Children.Add(import);
+            }
+        }
         body.Children.Add(actions);
         var buttons=new WrapPanel {Margin=new Thickness(0,10,0,0)};
         var cancel=ToolWindow.Button(L("Cancel","取消"),()=>dialog.DialogResult=false);

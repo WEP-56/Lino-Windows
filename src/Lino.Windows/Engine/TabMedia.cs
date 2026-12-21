@@ -13,6 +13,7 @@ public sealed partial class TabSurface
 {
     readonly Dictionary<Page,BrowserMediaState> media = [];
     readonly HashSet<Page> mediaQueries = [];
+    readonly Dictionary<(Page Page,ulong Navigation),HashSet<Task<string>>> timedOutMediaCalls = [];
     DispatcherTimer? mediaPoll;
     bool mediaPolling;
     int observedMediaIndex, undiscoveredMediaIndex;
@@ -211,24 +212,57 @@ public sealed partial class TabSurface
         if (!CanProbeMedia(page) || page.Core is not { } core) return null;
         ulong nav = page.Navigation;
         string url = page.Url;
+        Task<string>? pending=null;
         try
         {
-            string value = await core.ExecuteScriptAsync("(() => { if (location.href !== " +
-                JsonSerializer.Serialize(url) + ") return null; " + PickMedia + operation + " })()")
-                .WaitAsync(TimeSpan.FromSeconds(2));
+            pending = core.ExecuteScriptAsync("(() => { if (location.href !== " +
+                JsonSerializer.Serialize(url) + ") return null; " + PickMedia + operation + " })()");
+            string value = await pending.WaitAsync(TimeSpan.FromSeconds(2));
             if (page.Closed || page.NativeInvalid || page.Loading || page.Navigation!=nav || page.Url!=url ||
                 value.Length>maxLength || value=="null") return null;
             return JsonDocument.Parse(value,new JsonDocumentOptions { MaxDepth=4 });
         }
         catch (TimeoutException)
         {
-            // A hung document shouldn't accrue one outstanding script per timer tick.
-            if (page.Navigation==nav) page.MediaBlockedNavigation=nav;
+            // A hung document must not accrue scripts every timer tick. A
+            // slow (but eventually settled) call must not disable media forever.
+            if(pending!=null && !page.Closed && !page.NativeInvalid && page.Navigation==nav)
+            {
+                var key=(page,nav);
+                if(!timedOutMediaCalls.TryGetValue(key,out var calls))timedOutMediaCalls.Add(key,calls=[]);
+                if(calls.Add(pending))
+                {
+                    page.MediaBlockedNavigation=nav;
+                    _=ReleaseMediaBlockWhenSettledAsync(page,nav,pending);
+                }
+            }
             return null;
         }
         catch (Exception e) when (e is COMException or InvalidOperationException or JsonException)
         {
             return null;
+        }
+    }
+
+    async Task ReleaseMediaBlockWhenSettledAsync(Page page,ulong navigation,Task<string> call)
+    {
+        // Do not process a timed-out result or issue another command. Only
+        // unblock this same document after every timed-out native call settles.
+        try { await call.WaitAsync(page.Lifetime.Token); }
+        catch(Exception e) when(e is OperationCanceledException or COMException or InvalidOperationException or NotSupportedException) {}
+        finally
+        {
+            if(timedOutMediaCalls.TryGetValue((page,navigation),out var calls))
+            {
+                calls.Remove(call);
+                if(calls.Count==0)
+                {
+                    timedOutMediaCalls.Remove((page,navigation));
+                    if(!disposed && !page.Closed && !page.NativeInvalid && page.Navigation==navigation &&
+                        page.MediaBlockedNavigation==navigation)
+                        page.MediaBlockedNavigation=null;
+                }
+            }
         }
     }
 }

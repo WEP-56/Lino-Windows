@@ -1,0 +1,9 @@
+vless://11111111-1111-4111-8111-111111111111@vless-fixture.invalid:443?security=tls&type=tcp&encryption=none&sni=vless-fixture.invalid#SYNTHETIC_FRAGMENT_NOT_PERSISTED
+vmess://eyJ2IjoiMiIsInBzIjoiU1lOVEhFVElDX0ZSQUdNRU5UX05PVF9QRVJTSVNURUQiLCJhZGQiOiJ2bWVzcy1maXh0dXJlLmludmFsaWQiLCJwb3J0IjoiNDQzIiwiaWQiOiIyMjIyMjIyMi0yMjIyLTQyMjItODIyMi0yMjIyMjIyMjIyMjIiLCJhaWQiOiIwIiwic2N5IjoiYXV0byIsIm5ldCI6InRjcCIsInR5cGUiOiJub25lIiwidGxzIjoidGxzIiwic25pIjoidm1lc3MtZml4dHVyZS5pbnZhbGlkIn0=
+ss://YWVzLTEyOC1nY206c3ludGhldGljLXRlc3Qtc3MtY3JlZGVudGlhbA==@ss-fixture.invalid:8388#SYNTHETIC_FRAGMENT_NOT_PERSISTED
+trojan://synthetic-test-trojan-credential@trojan-fixture.invalid:443?sni=trojan-fixture.invalid#SYNTHETIC_FRAGMENT_NOT_PERSISTED
+hy2://synthetic-test-hysteria2-credential@hy2-fixture.invalid:443?sni=hy2-fixture.invalid#SYNTHETIC_FRAGMENT_NOT_PERSISTED
+trojan://different-fixture-credential@trojan-fixture.invalid:443?sni=trojan-fixture.invalid#SYNTHETIC_FRAGMENT_NOT_PERSISTED
+vless://33333333-3333-4333-8333-333333333333@reality-fixture.invalid:443?security=reality
+hy2://synthetic-test-insecure@insecure-fixture.invalid:443?insecure=1
+ss://YWVzLTEyOC1nY206c3ludGhldGljLXRlc3Qtc3MtY3JlZGVudGlhbA==@plugin-fixture.invalid:8388?plugin=v2ray-plugin

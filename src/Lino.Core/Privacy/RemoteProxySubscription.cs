@@ -13,8 +13,14 @@ namespace Lino.Core.Privacy;
 /// </summary>
 public static class RemoteProxySubscription
 {
-    public static async Task<(IReadOnlyList<SavedProxyProfile> Profiles,int Unsupported,int Duplicates)> PreviewAsync(
-        string url,IReadOnlyList<SavedProxyProfile> existing,CancellationToken caller)
+    public static Task<(IReadOnlyList<SavedProxyProfile> Profiles,int Unsupported,int Duplicates)> PreviewAsync(
+        string url,IReadOnlyList<SavedProxyProfile> existing,CancellationToken caller) =>
+        FetchAsync(url,(response,token)=>ReadPreviewAsync(response,existing,token),caller);
+
+    public static Task<AdvancedProxyImportBatch> PreviewAdvancedAsync(string url,CancellationToken caller) =>
+        FetchAsync(url,(response,token)=>ReadTypedAsync(response,AdvancedProxySubscriptionContent.Preview,token),caller);
+
+    private static async Task<T> FetchAsync<T>(string url,Func<HttpResponseMessage,CancellationToken,Task<T>> project,CancellationToken caller)
     {
         Uri target=ValidateUrl(url);
         using var limit=CancellationTokenSource.CreateLinkedTokenSource(caller);
@@ -65,7 +71,7 @@ public static class RemoteProxySubscription
         {
             token.ThrowIfCancellationRequested();
             using var response=await http.SendAsync(request,HttpCompletionOption.ResponseHeadersRead,token).ConfigureAwait(false);
-            return await ReadPreviewAsync(response,existing,token).ConfigureAwait(false);
+            return await project(response,token).ConfigureAwait(false);
         }
         catch(OperationCanceledException) when(caller.IsCancellationRequested) {throw;}
         catch(Exception error) when(error is HttpRequestException or IOException or OperationCanceledException or
@@ -121,8 +127,11 @@ public static class RemoteProxySubscription
         };
     }
 
-    internal static async Task<(IReadOnlyList<SavedProxyProfile> Profiles,int Unsupported,int Duplicates)> ReadPreviewAsync(
-        HttpResponseMessage response,IReadOnlyList<SavedProxyProfile> existing,CancellationToken token)
+    internal static Task<(IReadOnlyList<SavedProxyProfile> Profiles,int Unsupported,int Duplicates)> ReadPreviewAsync(
+        HttpResponseMessage response,IReadOnlyList<SavedProxyProfile> existing,CancellationToken token) =>
+        ReadTypedAsync(response,text=>SavedProxySubscriptionContent.Preview(text,existing,includeLabels:false),token);
+
+    private static async Task<T> ReadTypedAsync<T>(HttpResponseMessage response,Func<string,T> project,CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         // No redirects, challenges, partial bodies, compressed responses, or
@@ -140,7 +149,7 @@ public static class RemoteProxySubscription
                 throw Invalid();
             using var bounded=new MemoryStream(bytes,0,count,writable:false);
             string snapshot=SavedProxySubscriptionContent.ReadText(bounded);
-            return SavedProxySubscriptionContent.Preview(snapshot,existing,includeLabels:false);
+            return project(snapshot);
         }
         finally {CryptographicOperations.ZeroMemory(bytes);}
     }

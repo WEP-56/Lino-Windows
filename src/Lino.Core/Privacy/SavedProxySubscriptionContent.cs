@@ -12,23 +12,33 @@ public static class SavedProxySubscriptionContent
     public static string ReadText(Stream input)
     {
         byte[] bytes=new byte[MaxInputBytes+1];
-        int length=input.ReadAtLeast(bytes,bytes.Length,throwOnEndOfStream:false);
-        if(length>MaxInputBytes) throw Invalid();
-        int offset=bytes.AsSpan(0,length).StartsWith(new byte[]{0xef,0xbb,0xbf})?3:0;
-        return DecodeText(bytes.AsSpan(offset,length-offset));
+        try
+        {
+            int length=input.ReadAtLeast(bytes,bytes.Length,throwOnEndOfStream:false);
+            if(length>MaxInputBytes) throw Invalid();
+            int offset=bytes.AsSpan(0,length).StartsWith(new byte[]{0xef,0xbb,0xbf})?3:0;
+            return DecodeText(bytes.AsSpan(offset,length-offset));
+        }
+        finally {System.Security.Cryptography.CryptographicOperations.ZeroMemory(bytes);}
     }
 
-    public static (IReadOnlyList<SavedProxyProfile> Profiles,int Unsupported,int Duplicates) Preview(
-        string text,IReadOnlyList<SavedProxyProfile> existing,bool includeLabels=true)
+    internal static string NormalizeSnapshot(string text)
     {
         if(text.Length>MaxInputBytes) throw Invalid();
         try {if(Utf8.GetByteCount(text)>MaxInputBytes) throw Invalid();}
         catch(EncoderFallbackException) {throw Invalid();}
         text=text.TrimStart('\uFEFF').Trim();
-        if(text.Length==0) return ([],0,0);
-        if(!text.Contains("://",StringComparison.Ordinal))
-            text=Unwrap(text);
+        if(text.Length==0) return "";
+        if(!text.Contains("://",StringComparison.Ordinal)) text=Unwrap(text);
         if(text.Length>SavedProxyProfiles.MaxImportCharacters || text.Contains('\0')) throw Invalid();
+        return text;
+    }
+
+    public static (IReadOnlyList<SavedProxyProfile> Profiles,int Unsupported,int Duplicates) Preview(
+        string text,IReadOnlyList<SavedProxyProfile> existing,bool includeLabels=true)
+    {
+        text=NormalizeSnapshot(text);
+        if(text.Length==0)return ([],0,0);
 
         var accepted=new List<SavedProxyProfile>();
         var snapshot=new List<SavedProxyProfile>(existing);
@@ -98,7 +108,12 @@ public static class SavedProxySubscriptionContent
             encoded.Append('=',4-encoded.Length%4);
         }
         string decoded;
-        try {decoded=DecodeText(Convert.FromBase64String(encoded.ToString())).TrimStart('\uFEFF');}
+        try
+        {
+            byte[] bytes=Convert.FromBase64String(encoded.ToString());
+            try {decoded=DecodeText(bytes).TrimStart('\uFEFF');}
+            finally {System.Security.Cryptography.CryptographicOperations.ZeroMemory(bytes);}
+        }
         catch(FormatException) {throw Invalid();}
         if(!decoded.Contains("://",StringComparison.Ordinal)) throw Invalid();
         return decoded;
