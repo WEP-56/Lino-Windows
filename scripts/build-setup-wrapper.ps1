@@ -19,9 +19,11 @@ try {
   $vswhere=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
   $installation=(& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1)
   if(!$installation){throw 'Visual Studio C++ tools are required on the build runner.'}
-  $dev=Join-Path $installation 'Common7/Tools/VsDevCmd.bat'
-  $envLines=& cmd.exe /d /s /c "`"`"$dev`" -no_logo -arch=x64 -host_arch=x64 && set`""
-  foreach($line in $envLines){$index=$line.IndexOf('=');if($index -gt 0){[Environment]::SetEnvironmentVariable($line.Substring(0,$index),$line.Substring($index+1),'Process')}}
+  # Microsoft's documented Developer PowerShell entry point avoids cmd.exe
+  # quoting/escaping differences for paths containing Program Files spaces.
+  $dev=Join-Path $installation 'Common7/Tools/Launch-VsDevShell.ps1'
+  & $dev -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+  if(!(Get-Command cl.exe -ErrorAction SilentlyContinue) -or !(Get-Command rc.exe -ErrorAction SilentlyContinue)){throw 'MSVC/Windows SDK tools were not activated.'}
   Push-Location $stage.FullName
   try {
     & rc.exe /nologo /fo setup.res setup.rc
