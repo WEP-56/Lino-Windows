@@ -41,7 +41,29 @@ using System;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Collections.Generic;
+[ComImport,Guid("000214F9-0000-0000-C000-000000000046"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface ShellLinkW {
+    [PreserveSig] int GetPath([Out,MarshalAs(UnmanagedType.LPWStr)] StringBuilder file,int capacity,IntPtr findData,uint flags);
+    [PreserveSig] int GetIDList(out IntPtr pidl);
+    [PreserveSig] int SetIDList(IntPtr pidl);
+    [PreserveSig] int GetDescription([Out,MarshalAs(UnmanagedType.LPWStr)] StringBuilder text,int capacity);
+    [PreserveSig] int SetDescription([MarshalAs(UnmanagedType.LPWStr)] string text);
+    [PreserveSig] int GetWorkingDirectory([Out,MarshalAs(UnmanagedType.LPWStr)] StringBuilder text,int capacity);
+    [PreserveSig] int SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)] string text);
+    [PreserveSig] int GetArguments([Out,MarshalAs(UnmanagedType.LPWStr)] StringBuilder text,int capacity);
+}
 public static class LinoSetupUi {
+    public static string[] ReadShellLink(string path) {
+        object obj=Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("00021401-0000-0000-C000-000000000046"),true));
+        try {
+            ((System.Runtime.InteropServices.ComTypes.IPersistFile)obj).Load(path,0);
+            var link=(ShellLinkW)obj;
+            var target=new StringBuilder(32768); var args=new StringBuilder(4096);
+            Marshal.ThrowExceptionForHR(link.GetPath(target,target.Capacity,IntPtr.Zero,0));
+            Marshal.ThrowExceptionForHR(link.GetArguments(args,args.Capacity));
+            return new[]{target.ToString(),args.ToString()};
+        } finally { Marshal.FinalReleaseComObject(obj); }
+    }
     public delegate bool EnumProc(IntPtr hwnd, IntPtr param);
     [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb,IntPtr param);
     [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr hwnd,EnumProc cb,IntPtr param);
@@ -123,7 +145,6 @@ function Assert-Installed($path,$version){
 }
 function Test-Shortcuts($path,[bool]$present){
   # Velopack 1.2.161 known_path.rs uses FOLDERID_StartMenu + Programs.
-  $shell=New-Object -ComObject WScript.Shell
   $name='Lino Browser (Windows port).lnk'
   $folders=@((Join-Path ([Environment]::GetFolderPath('StartMenu')) 'Programs'),[Environment]::GetFolderPath('DesktopDirectory'))|Where-Object {$_}|Select-Object -Unique
   $count=0
@@ -131,10 +152,10 @@ function Test-Shortcuts($path,[bool]$present){
     $link=Join-Path $folder $name
     if(!(Test-Path -LiteralPath $link -PathType Leaf)){Write-Host ("Expected shortcut missing under "+(Split-Path $folder -Leaf));continue}
     if(!$present){throw 'Uninstall left the exact Lino user shortcut.'}
-    $shortcut=$shell.CreateShortcut($link)
-    $target=$shortcut.TargetPath
+    $shortcut=[LinoSetupUi]::ReadShellLink($link)
+    $target=$shortcut[0]
     $expected=@((Join-Path $path 'current\LinoBrowser.exe'),(Join-Path $path 'Lino Browser (Windows port).exe'))
-    if($target -notin $expected -or $shortcut.Arguments -or !(Test-Path -LiteralPath $target -PathType Leaf)){
+    if($target -notin $expected -or $shortcut[1] -or !(Test-Path -LiteralPath $target -PathType Leaf)){
       Write-Host ("Unexpected shortcut target: "+$target.Replace($root,'%FIXTURE%').Replace($env:USERPROFILE,'%USERPROFILE%'))
       throw 'Actual Lino shortcut does not target the selected installed executable.'
     }
