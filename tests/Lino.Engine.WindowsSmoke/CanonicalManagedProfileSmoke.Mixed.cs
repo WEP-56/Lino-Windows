@@ -7,11 +7,15 @@ using System.Security;
 using System.Text;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Automation;
+using System.Windows.Interop;
+using System.Windows.Media;
 using System.Windows.Threading;
 using Lino.Core;
 using Lino.Core.Privacy;
 using Lino.Windows;
 using Lino.Windows.Engine;
+using Lino.Windows.Privacy;
 using Microsoft.Web.WebView2.Wpf;
 
 namespace Lino.Engine.WindowsSmoke;
@@ -105,6 +109,7 @@ internal static partial class CanonicalManagedProfileSmoke
         profile.Store.DisableManagedSpaceOnRestart(durable,profile.Store.LoadSettings(),positiveId,positive.Preferences[ManagedSpaceIntent.Preference],entry);
         if(ManagedSpaceIntent.ReservesOrdinaryRenderer(profile.Store.LoadSession().Spaces.Single(space=>space.Id==positiveId).Preferences))throw new InvalidOperationException("Mixed recovery stayed held.");
         Console.WriteLine("PASS canonical V5 HTTP entry to protected VLESS exit, exact owned marker, entry-refusal zero exit, wrong exit auth no origin, frozen named/credential changes held, same UDF and explicit recovery.");
+        await CheckMixedNamedManagerAsync(root,good,enabled,token);
 
         SavedManagedProxyNode Node(string credential,string label)
         {
@@ -191,6 +196,98 @@ internal static partial class CanonicalManagedProfileSmoke
             Console.WriteLine($"PASS mixed case {mode}, entry={entryCount}, exit={exitCount}.");
         }
     }
+    private static async Task CheckMixedNamedManagerAsync(string root,SavedManagedProxyNode exitNode,bool enabled,CancellationToken token)
+    {
+        const BindingFlags hidden=BindingFlags.Instance|BindingFlags.NonPublic;
+        string database=Path.Combine(root,"mixed-named-manager-fixture.db");string name="Owned manager mixed pair";
+        using var unreachable=new Socket(AddressFamily.InterNetwork,SocketType.Stream,ProtocolType.Tcp){ExclusiveAddressUse=true};unreachable.Bind(new IPEndPoint(IPAddress.Loopback,0));
+        var entry=new SavedProxyProfile(Guid.NewGuid(),"Manager owned HTTP",$"http://{unreachable.LocalEndPoint}");Guid id,tabId;
+        using(var seed=new BrowserStore(database))
+        {
+            var settings=seed.LoadSettings();settings.OnboardingComplete=true;settings.RestoreSession=true;settings.SavedProxies=[entry];seed.SaveSettings(settings);
+            var session=seed.LoadSession();var space=session.Spaces.Single();id=space.Id;
+            var tab=new TabState{Url="about:blank",Title="Owned prior tab"};space.Tabs.Add(tab);space.SelectedTabId=tabId=tab.Id;
+            space.Preferences[SavedProxyProfiles.Preference]=entry.Id.ToString("D");seed.SaveSession(session);seed.SaveManagedProxyNodes(seed.LoadManagedProxyNodes(),[exitNode]);
+        }
+        var resources=new ResourceDictionary{Source=new Uri("pack://application:,,,/LinoBrowser;component/Visual/Chrome.xaml")};Application.Current.Resources.MergedDictionaries.Add(resources);
+        using var profile=new BrowserProfile(database);var owner=new MainWindow(profile);
+        try
+        {
+            owner.Show();var surface=(TabSurface)owner.FindName("Surface");
+            bool Ready()=>surface.HasReadyDocument(id.ToString(),tabId.ToString(),"about:blank") && !profile.HasPendingNativeSpaceWork(id)&&!surface.HasPendingNativeWork(id.ToString());
+            await Until(Ready);
+            foreach(bool save in new[]{false,true})
+            {
+                var known=owner.OwnedWindows.Cast<Window>().ToHashSet();
+                var automate=owner.Dispatcher.InvokeAsync(()=>{
+                    var modal=owner.OwnedWindows.Cast<Window>().Single(window=>!known.Contains(window)&&window.IsVisible);
+                    try
+                    {
+                        var first=Find<ComboBox>(modal,"MixedChainEntry");var second=Find<ComboBox>(modal,"MixedChainExit");
+                        if(first.SelectedIndex!=-1||second.SelectedIndex!=-1)throw new InvalidOperationException("Mixed pair was implicitly selected.");
+                        Find<TextBox>(modal,"MixedChainName").Text=name;first.SelectedIndex=0;second.SelectedIndex=0;
+                        Click(Find<Button>(modal,"MixedChainAdd"));
+                        if(Find<ListBox>(modal,"MixedChainList").Items.Count!=1||profile.Store.LoadHttpAdvancedChains().Chains.Count!=0)
+                            throw new InvalidOperationException("Named mixed draft wrote before Save or failed to add.");
+                        Click(Find<Button>(modal,save?"MixedChainSave":"MixedChainCancel"));
+                    }
+                    finally{if(modal.IsVisible)modal.Close();}
+                },DispatcherPriority.Background);
+                try{if(enabled)owner.OpenSavedMixedChains(owner);else SavedHttpAdvancedChainsDialog.Manage(owner,profile.Store);}
+                finally{if(automate.Status==DispatcherOperationStatus.Pending)automate.Abort();}
+                await automate.Task;
+                if(profile.Store.LoadHttpAdvancedChains().Chains.Count!=(save?1:0))throw new InvalidOperationException("Mixed manager Cancel/Save boundary failed.");
+            }
+            var chain=profile.Store.LoadHttpAdvancedChains().Chains.Single();
+            if(chain.Name!=name||chain.EntryId!=entry.Id||chain.ExitId!=exitNode.Id|| ManagedSpaceIntent.ReservesOrdinaryRenderer(profile.Store.LoadSession().Spaces.Single().Preferences))
+                throw new InvalidOperationException("Named pair changed the route or had wrong identity.");
+            nint hwnd=new WindowInteropHelper(owner).Handle;
+            bool proved=false;
+            for(int attempt=0;attempt<3&&!proved;attempt++)
+            {
+                await Until(Ready);ContextMenu? popup=null;Action invoke;
+                if(enabled)
+                {
+                    var more=((StackPanel)owner.FindName("ToolbarActions")).Children.OfType<Button>().Single();more.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await Until(()=>(popup=PresentationSource.CurrentSources.Cast<PresentationSource>().Select(source=>source.RootVisual).OfType<Visual>()
+                        .SelectMany(VisualTree).OfType<ContextMenu>().SingleOrDefault(item=>item.IsOpen && ReferenceEquals(item.PlacementTarget,more))) is not null);
+                    var submenu=popup!.Items.OfType<MenuItem>().Single(item=>Equals(item.Header,MainWindow.L("Reserve a saved HTTP/VLESS pair","预留已保存 HTTP/VLESS 双跳链")));
+                    var selected=submenu.Items.OfType<MenuItem>().Single(item=>Equals(item.Header,name));invoke=()=>selected.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+                }
+                else
+                {
+                    var selection=(System.Collections.IEnumerable)typeof(MainWindow).GetMethod("ReservableMixedChains",hidden)!.Invoke(owner,[true])!;
+                    object choice=selection.Cast<object>().Single();var action=typeof(MainWindow).GetMethod("ReserveCurrentManagedMixed",hidden)!;invoke=()=>action.Invoke(owner,[choice,true]);
+                }
+                var invocation=owner.Dispatcher.InvokeAsync(invoke);
+                try
+                {
+                    nint dialog=0;await Until(()=>(dialog=OwnReserveDialog(hwnd))!=0||invocation.Task.IsCompleted);
+                    if(dialog==0){await invocation.Task;if(popup is not null)popup.IsOpen=false;continue;}
+                    string body=string.Join("\n",StaticReserveTexts(dialog));int firstAt=body.IndexOf(entry.Endpoint,StringComparison.Ordinal);int exitAt=body.IndexOf(exitNode.Name,StringComparison.Ordinal);
+                    if(firstAt<0||exitAt<=firstAt||!body.Contains(name,StringComparison.Ordinal)||(ReserveSendMessage(dialog,0x400,0,0).ToInt64()&0xffff)!=7)
+                        throw new InvalidOperationException("Mixed reserve confirmation did not show ordered exact pair and default No.");
+                    proved=true;
+                }
+                finally
+                {
+                    if(OwnReserveDialog(hwnd) is var dialogOwned && dialogOwned!=0)ReservePostMessage(dialogOwned,0x111,7,0);
+                    if(invocation.Status==DispatcherOperationStatus.Pending)invocation.Abort();
+                }
+                await invocation.Task.WaitAsync(token);if(popup is not null)popup.IsOpen=false;
+            }
+            if(!proved||!owner.IsVisible||owner.HasManagedPersistentLatch||profile.IsManagedSpaceReserved(id)||
+                ManagedSpaceIntent.ReservesOrdinaryRenderer(profile.Store.LoadSession().Spaces.Single().Preferences))throw new InvalidOperationException("Mixed reserve decline changed state or never appeared.");
+            Console.WriteLine("PASS actual named HTTP/VLESS manager Add/Cancel/Save and ordered reserve confirmation default No, no live or durable reservation.");
+        }
+        finally{owner.Close();Application.Current.Resources.MergedDictionaries.Remove(resources);}
+        async Task Until(Func<bool> condition){using var budget=CancellationTokenSource.CreateLinkedTokenSource(token);budget.CancelAfter(TimeSpan.FromSeconds(15));while(!condition())await Task.Delay(40,budget.Token);}
+        static void Click(Button item)=>item.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        static T Find<T>(DependencyObject start,string automationId) where T:DependencyObject=>LogicalTree(start).OfType<T>().Single(item=>AutomationProperties.GetAutomationId(item)==automationId);
+        static IEnumerable<DependencyObject> LogicalTree(DependencyObject start){yield return start;foreach(var kid in LogicalTreeHelper.GetChildren(start).OfType<DependencyObject>())foreach(var nested in LogicalTree(kid))yield return nested;}
+        static IEnumerable<DependencyObject> VisualTree(DependencyObject start){yield return start;for(int i=0;i<VisualTreeHelper.GetChildrenCount(start);i++)foreach(var child in VisualTree(VisualTreeHelper.GetChild(start,i)))yield return child;}
+    }
+
     private static async Task ListenAsync(TcpListener listener,Func<TcpClient,Task> handle,CancellationToken token)
     {
         var tasks=new List<Task>();
@@ -235,12 +332,19 @@ internal static partial class CanonicalManagedProfileSmoke
     {
         using var lifetime=CancellationTokenSource.CreateLinkedTokenSource(token);
         var one=a.CopyToAsync(b,lifetime.Token);var two=b.CopyToAsync(a,lifetime.Token);
-        try
+        await Task.WhenAny(one,two);lifetime.Cancel();
+        var both=Task.WhenAll(one,two);
+        try{await both;}
+        catch
         {
-            try{await (await Task.WhenAny(one,two));}
-            finally{lifetime.Cancel();try{await Task.WhenAll(one,two);}catch(OperationCanceledException) when(lifetime.IsCancellationRequested){}}
+            if(both.Exception is { } errors)
+            {
+                var causes=errors.Flatten().InnerExceptions;
+                if(causes.Count>0 && causes.All(error=>error is IOException{InnerException:SocketException{SocketErrorCode:SocketError.ConnectionReset}}))
+                    throw new MixedRelayResetException((IOException)causes[0]);
+                throw errors.Flatten();
+            }
+            if(!lifetime.IsCancellationRequested)throw;
         }
-        catch(IOException error) when(error.InnerException is SocketException{SocketErrorCode:SocketError.ConnectionReset})
-        {throw new MixedRelayResetException(error);}
     }
 }
