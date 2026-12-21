@@ -63,9 +63,10 @@ internal static class PasswordVaultDialog
         AutomationProperties.SetAutomationId(list,"VaultEntries");
         AutomationProperties.SetName(list,L("Imported credentials","已导入的凭据"));
         body.Children.Add(list);
-        var import=ToolWindow.Button(L("Import CSV…","导入 CSV…"),Import);
-        var reveal=ToolWindow.Button(L("Reveal password…","显示密码…"),Reveal);
-        var delete=ToolWindow.Button(L("Delete…","删除…"),Delete);
+        Button import=null!, reveal=null!, delete=null!;
+        import=ToolWindow.Button(L("Import CSV…","导入 CSV…"),Import);
+        reveal=ToolWindow.Button(L("Reveal password…","显示密码…"),Reveal);
+        delete=ToolWindow.Button(L("Delete…","删除…"),Delete);
         var close=ToolWindow.Button(L("Close","关闭"),()=>dialog.DialogResult=false);close.IsCancel=true;
         AutomationProperties.SetAutomationId(import,"VaultImportCsv");
         AutomationProperties.SetAutomationId(reveal,"VaultReveal");

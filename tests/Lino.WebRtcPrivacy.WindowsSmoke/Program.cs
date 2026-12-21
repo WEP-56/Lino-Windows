@@ -1,0 +1,292 @@
+using System.Buffers.Binary;
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.IO;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Controls;
+using Lino.Core;
+using Lino.Core.Privacy;
+using Lino.Windows.Engine;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.Wpf;
+using Microsoft.Win32;
+
+internal static class Program
+{
+    const uint Cookie=0x2112a442;
+    [STAThread]
+    static int Main()
+    {
+        if(Environment.GetEnvironmentVariable("GITHUB_ACTIONS")!="true"||
+            Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT")!="github-hosted"||
+            !Environment.UserInteractive||HasOverrides())
+        { Console.WriteLine("UNSUPPORTED: disposable hosted runtime without overrides required.");return 78; }
+        var app=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};
+        var grid=new Grid();
+        var win=new Window{Width=580,Height=360,Content=grid,Title="Synthetic Lino WebRTC profile privacy"};
+        win.Loaded+=async (_,_)=>{
+            using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(220));
+            int result=1;
+            try {await RunAsync(grid,deadline.Token);result=0;}
+            catch(Exception error)
+            {
+                Console.Error.WriteLine($"FAIL: {error.GetType().Name} (0x{error.HResult:X8})");
+                if(error is FixtureFailure)Console.Error.WriteLine(error.Message);
+            }
+            finally{app.Shutdown(result);}
+        };
+        return app.Run(win);
+    }
+
+    static async Task RunAsync(Grid grid,CancellationToken token)
+    {
+        var root=Directory.CreateTempSubdirectory("Lino-WebRtcNative-");
+        string profileRoot=Path.Combine(root.FullName,"Profiles");
+        var a=new SpaceState{Name="Owned A"};
+        var b=new SpaceState{Name="Owned B"};
+        var unknown=new SpaceState{Name="Owned unrelated extension"};
+        string aId=a.Id.ToString(),bId=b.Id.ToString(),unknownId=unknown.Id.ToString();
+        var prefs=new Dictionary<string,Dictionary<string,string>>();
+        using var store=new BrowserStore(Path.Combine(root.FullName,"Synthetic.sqlite"));
+        void Save(bool enabled)
+        {
+            if(enabled)b.Preferences[BrowserWebRtcPolicy.Preference]="true";
+            else b.Preferences.Remove(BrowserWebRtcPolicy.Preference);
+            unknown.Preferences[BrowserWebRtcPolicy.Preference]="true";
+            var state=store.LoadSession();state.Spaces=[a,b,unknown];state.SelectedSpaceId=a.Id;
+            store.SaveSession(state);
+            prefs=store.LoadSession().Spaces.ToDictionary(space=>space.Id.ToString(),space=>space.Preferences);
+            Require(!BrowserWebRtcPolicy.IsEnabled(prefs[aId])&&BrowserWebRtcPolicy.IsEnabled(prefs[bId])==enabled,
+                "Space policy did not persist independently.");
+        }
+        Save(true);
+
+        using var origin=new TcpListener(IPAddress.Loopback,0);
+        origin.Server.ExclusiveAddressUse=true;origin.Start();
+        int httpPort=((IPEndPoint)origin.LocalEndpoint).Port;
+        var routes=new ConcurrentDictionary<string,(int Stun,string Seed)>();
+        var requests=new ConcurrentDictionary<string,int>();
+        using var httpStop=CancellationTokenSource.CreateLinkedTokenSource(token);
+        var serve=ServeAsync(httpStop.Token);
+        try
+        {
+            await ArmAsync(aId,"A default",false,"","a-owned");
+            await ArmAsync(bId,"B protected",true,"","b-owned");
+            await ArmAsync(aId,"A unchanged after protected B",false,"a-owned","a-owned");
+            Save(false);
+            await ArmAsync(bId,"B same UDF disabled",false,"b-owned","b-owned");
+            Save(true);
+            await ArmAsync(bId,"B same UDF re-enabled",true,"b-owned","b-owned");
+            await RejectUnknownExtensionAsync();
+            Console.WriteLine("PASS ordinary profile startup admits the first page only after native restriction, independent Space unchanged, same-UDF disable/re-enable and storage retained, unrelated extension refused.");
+        }
+        finally{httpStop.Cancel();try{await serve;}catch(OperationCanceledException)when(httpStop.IsCancellationRequested){}}
+
+        TabSurface NewSurface()=>new()
+        {
+            ProfileRoot=profileRoot,
+            RestrictNonProxiedWebRtcForSpace=id=>BrowserWebRtcPolicy.IsEnabled(prefs[id])
+        };
+
+        async Task ArmAsync(string id,string arm,bool restricted,string before,string seed)
+        {
+            using var udp=new UdpClient(AddressFamily.InterNetwork);
+            udp.Client.ExclusiveAddressUse=true;
+            udp.Client.Bind(new IPEndPoint(IPAddress.Loopback,0));
+            int port=((IPEndPoint)udp.Client.LocalEndPoint!).Port;
+            string path="/sample-"+Guid.NewGuid().ToString("N"),url=$"http://127.0.0.1:{httpPort}{path}";
+            routes[path]=(port,seed);
+            using var stop=CancellationTokenSource.CreateLinkedTokenSource(token);
+            int bindings=0;
+            var receiver=ReceiveAsync(udp,()=>Interlocked.Increment(ref bindings),stop.Token);
+            using var surface=NewSurface();
+            grid.Children.Add(surface);
+            Process? process=null;
+            string? failed=null;
+            surface.PageChanged+=page=>{if(page.Error!=null)failed=page.Error;};
+            try
+            {
+                Require(await surface.ShowAsync(id,"tab",url).WaitAsync(token),arm+": admission refused.");
+                Require(failed==null,arm+": "+failed);
+                var view=((Panel)surface.Content).Children.OfType<WebView2>().Single();
+                var core=view.CoreWebView2??throw new FixtureFailure(arm+": missing browser.");
+                process=Process.GetProcessById((int)core.BrowserProcessId);
+                Require(string.Equals(Path.GetFullPath(core.Environment.UserDataFolder),
+                    Path.Combine(profileRoot,Guid.Parse(id).ToString("N")),StringComparison.OrdinalIgnoreCase),arm+": wrong UDF.");
+                using var per=CancellationTokenSource.CreateLinkedTokenSource(token);
+                per.CancelAfter(TimeSpan.FromSeconds(25));
+                while(true)
+                {
+                    await Task.Delay(80,per.Token);
+                    Require(failed==null,arm+": "+failed);
+                    if(core.Source!=url)continue;
+                    using var data=JsonDocument.Parse(await core.ExecuteScriptAsync("globalThis.iceReport").WaitAsync(per.Token));
+                    var r=data.RootElement;
+                    if(r.ValueKind!=JsonValueKind.Object || !r.GetProperty("completed").GetBoolean())continue;
+                    await Task.Delay(200,per.Token);
+                    bool numeric=r.GetProperty("numeric").GetBoolean();
+                    int observed=Volatile.Read(ref bindings);
+                    Require(r.GetProperty("previous").GetString()==before,arm+": wrong prior owned page storage.");
+                    Require(!core.CanGoBack && requests.GetValueOrDefault(path)==1,arm+": unexpected first-page history/navigation.");
+                    Console.WriteLine($"{arm}: bindings={observed} numeric={numeric} protected={restricted} previousStorageMatched=true");
+                    if(restricted)
+                        Require(observed==0&&!numeric&&r.GetProperty("host").GetInt32()==0&&r.GetProperty("srflx").GetInt32()==0,
+                            arm+": direct WebRTC owned sentinel still reachable or candidates present.");
+                    else
+                        Require(observed>0&&numeric,arm+": default owned UDP control did not demonstrate reachability.");
+                    break;
+                }
+            }
+            finally
+            {
+                surface.Dispose();grid.Children.Remove(surface);
+                stop.Cancel();try{await receiver;}catch(OperationCanceledException)when(stop.IsCancellationRequested){}
+                if(process!=null){using(process)await process.WaitForExitAsync(token).WaitAsync(TimeSpan.FromSeconds(25),token);}
+            }
+        }
+
+        async Task RejectUnknownExtensionAsync()
+        {
+            // Seed an inert unrelated extension only in a synthetic disposable UDF.
+            var dir=Directory.CreateDirectory(Path.Combine(root.FullName,"FixtureExtension")).FullName;
+            File.WriteAllText(Path.Combine(dir,"manifest.json"),"""{"manifest_version":3,"name":"Unrelated fixture","version":"1.0.0"}""");
+            string udf=Path.Combine(profileRoot,unknown.Id.ToString("N"));
+            var view=new WebView2();
+            grid.Children.Add(view);
+            Process? process=null;
+            try
+            {
+                var env=await CoreWebView2Environment.CreateAsync(userDataFolder:udf,options:new CoreWebView2EnvironmentOptions{AreBrowserExtensionsEnabled=true}).WaitAsync(token);
+                Require(Path.GetFullPath(env.UserDataFolder)==udf,"Unknown fixture UDF mismatch.");
+                await view.EnsureCoreWebView2Async(env).WaitAsync(token);
+                process=Process.GetProcessById((int)view.CoreWebView2.BrowserProcessId);
+                var installed=await view.CoreWebView2.Profile.AddBrowserExtensionAsync(dir).WaitAsync(token);
+                Require(installed.IsEnabled,"Unknown fixture extension not installed.");
+            }
+            finally
+            {
+                grid.Children.Remove(view);view.Dispose();
+                if(process!=null){using(process)await process.WaitForExitAsync(token).WaitAsync(TimeSpan.FromSeconds(25),token);}
+            }
+            using var surface=NewSurface();
+            grid.Children.Add(surface);
+            string? error=null;
+            surface.PageChanged+=p=>error=p.Error;
+            string path="/sample-"+Guid.NewGuid().ToString("N");
+            routes[path]=(1,"must-not-open"); // No STUN listener; HTTP itself must remain zero.
+            try
+            {
+                Require(await surface.ShowAsync(unknownId,"unknown",$"http://127.0.0.1:{httpPort}{path}").WaitAsync(token),"Unknown test admission did not enter startup.");
+                Require(error?.Contains("Cannot confirm the selected WebRTC restriction",StringComparison.Ordinal)==true &&
+                    requests.GetValueOrDefault(path)==0,"Unrelated installed extension did not fail closed before first navigation.");
+                Console.WriteLine("PASS unrelated extension refused without page request.");
+            }
+            finally{surface.Dispose();grid.Children.Remove(surface);}
+        }
+
+        async Task ServeAsync(CancellationToken stop)
+        {
+            while(true)
+            {
+                using var client=await origin.AcceptTcpClientAsync(stop).ConfigureAwait(false);
+                using var per=CancellationTokenSource.CreateLinkedTokenSource(stop);per.CancelAfter(TimeSpan.FromSeconds(3));
+                using var stream=client.GetStream();
+                try
+                {
+                    var bytes=new byte[8192];int used=0;string? path=null;
+                    while(used<bytes.Length)
+                    {
+                        int n=await stream.ReadAsync(bytes.AsMemory(used),per.Token);if(n==0)break;used+=n;
+                        string header=Encoding.ASCII.GetString(bytes,0,used);
+                        if(!header.Contains("\r\n\r\n",StringComparison.Ordinal))continue;
+                        var first=header[..header.IndexOf("\r\n",StringComparison.Ordinal)].Split(' ');
+                        if(first is ["GET",var target,"HTTP/1.1"])path=target;
+                        break;
+                    }
+                    (int Stun,string Seed) route=default;
+                    bool known=path!=null&&routes.TryGetValue(path,out route);
+                    if(known)requests.AddOrUpdate(path!,1,(_,n)=>n+1);
+                    string body=known?Page(route.Stun,route.Seed):"";
+                    string response="HTTP/1.1 "+(known?"200 OK":"404 Not Found")+
+                        "\r\nContent-Type: text/html; charset=utf-8\r\nContent-Security-Policy: default-src 'none'; script-src 'unsafe-inline'"+
+                        $"\r\nConnection: close\r\nCache-Control: no-store\r\nContent-Length: {Encoding.UTF8.GetByteCount(body)}\r\n\r\n"+body;
+                    await stream.WriteAsync(Encoding.UTF8.GetBytes(response),per.Token);
+                }
+                catch(IOException){}
+                catch(OperationCanceledException)when(!stop.IsCancellationRequested){}
+            }
+        }
+    }
+
+    static string Page(int port,string seed)=>$$"""
+        <!doctype html><script>
+        (async()=>{
+          const previous=localStorage.getItem("fixture")||"";
+          localStorage.setItem("fixture","{{seed}}");
+          const report=globalThis.iceReport={completed:false,numeric:false,host:0,srflx:0,previous};
+          const pc=new RTCPeerConnection({iceServers:[{urls:"stun:127.0.0.1:{{port}}"}]});
+          pc.onicecandidate=({candidate:c})=>{
+            if(!c)return;
+            const a=c.address||"";
+            if(c.type==="host"||c.type==="srflx"){
+              report[c.type]++;
+              if(/^[0-9.]+$/.test(a)||a.includes(":"))report.numeric=true;
+            }
+          };
+          pc.onicegatheringstatechange=()=>{
+            if(pc.iceGatheringState==="complete"){report.completed=true;pc.close();}
+          };
+          pc.createDataChannel("owned-fixture");
+          try{await pc.setLocalDescription(await pc.createOffer());}catch{pc.close();}
+        })();
+        </script><p>Local synthetic privacy test only</p>
+        """;
+
+    static async Task ReceiveAsync(UdpClient udp,Action record,CancellationToken token)
+    {
+        while(true)
+        {
+            var packet=await udp.ReceiveAsync(token).ConfigureAwait(false);
+            byte[] bytes=packet.Buffer;
+            if(!packet.RemoteEndPoint.Address.Equals(IPAddress.Loopback)||bytes.Length<20||
+                BinaryPrimitives.ReadUInt16BigEndian(bytes.AsSpan(0,2))!=1||
+                BinaryPrimitives.ReadUInt16BigEndian(bytes.AsSpan(2,2))!=bytes.Length-20||
+                BinaryPrimitives.ReadUInt32BigEndian(bytes.AsSpan(4,4))!=Cookie)continue;
+            record();
+            byte[] reply=new byte[32];
+            BinaryPrimitives.WriteUInt16BigEndian(reply.AsSpan(0,2),0x0101);
+            BinaryPrimitives.WriteUInt16BigEndian(reply.AsSpan(2,2),12);
+            bytes.AsSpan(4,16).CopyTo(reply.AsSpan(4));
+            BinaryPrimitives.WriteUInt16BigEndian(reply.AsSpan(20,2),0x0020);
+            BinaryPrimitives.WriteUInt16BigEndian(reply.AsSpan(22,2),8);
+            reply[25]=1;
+            BinaryPrimitives.WriteUInt16BigEndian(reply.AsSpan(26,2),(ushort)(packet.RemoteEndPoint.Port^0x2112));
+            BinaryPrimitives.WriteUInt32BigEndian(reply.AsSpan(28,4),0x7f000001^Cookie);
+            await udp.SendAsync(reply.AsMemory(),packet.RemoteEndPoint,token).ConfigureAwait(false);
+        }
+    }
+
+    static bool HasOverrides()
+    {
+        foreach(string name in new[]{"USER_DATA_FOLDER","ADDITIONAL_BROWSER_ARGUMENTS","BROWSER_EXECUTABLE_FOLDER","RELEASE_CHANNEL_PREFERENCE"})
+            if(!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WEBVIEW2_"+name)))return true;
+        string app=Path.GetFileName(Environment.ProcessPath)??"";
+        foreach(var hive in new[]{RegistryHive.CurrentUser,RegistryHive.LocalMachine})
+        foreach(var view in new[]{RegistryView.Registry32,RegistryView.Registry64})
+        {
+            using var registry=RegistryKey.OpenBaseKey(hive,view);
+            foreach(string name in new[]{"UserDataFolder","AdditionalBrowserArguments","BrowserExecutableFolder","ReleaseChannelPreference"})
+            {
+                using var key=registry.OpenSubKey(@"SOFTWARE\Policies\Microsoft\Edge\WebView2\"+name);
+                if(key?.GetValue(app)!=null||key?.GetValue("*")!=null)return true;
+            }
+        }
+        return false;
+    }
+    static void Require(bool ok,string description){if(!ok)throw new FixtureFailure(description);}
+    sealed class FixtureFailure(string message):Exception(message);
+}
