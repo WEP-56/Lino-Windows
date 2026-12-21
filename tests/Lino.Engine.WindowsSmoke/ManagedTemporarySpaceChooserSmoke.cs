@@ -188,8 +188,8 @@ internal static partial class ManagedTemporarySpaceWindowSmoke
     }
     private static async Task CheckAdvancedProtocolChooserAsync(MainWindow owner)
     {
-        Require(ManagedProtocolDialog.Enabled.SequenceEqual(new[]{ManagedProtocol.Vless,ManagedProtocol.VMess,ManagedProtocol.Trojan}),
-            "only the three fully verified advanced protocol options are enabled");
+        Require(ManagedProtocolDialog.Enabled.SequenceEqual(new[]{ManagedProtocol.Vless,ManagedProtocol.VMess,ManagedProtocol.Shadowsocks,ManagedProtocol.Trojan,ManagedProtocol.Hysteria2}),
+            "all five fully verified advanced protocol options are enabled");
         var before=owner.OwnedWindows.Cast<Window>().ToHashSet();
         foreach(bool acceptDraft in new[]{false,true})
         {

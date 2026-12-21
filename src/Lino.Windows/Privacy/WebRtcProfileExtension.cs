@@ -95,21 +95,27 @@ internal static class WebRtcProfileExtension
         deadline.CancelAfter(TimeSpan.FromSeconds(24));
         var active=deadline.Token;
         bool locked=false;
+        string stage="admission";
         try
         {
             await InstallGate.WaitAsync(active);locked=true;
             if(core.Profile.IsInPrivateModeEnabled) throw new InvalidOperationException("The WebRTC policy requires an ordinary Space.");
+            stage="fixed source";
             var (extension,marker)=EnsureFiles(profileRoot);
             var profile=core.Profile;
             var env=core.Environment;
+            stage="installed extension enumeration";
             var found=await profile.GetBrowserExtensionsAsync().WaitAsync(active);
             if(found.Any(item=>item.Id!=Id||item.Name!=Name)||found.Count>1)
                 throw new InvalidOperationException("An unrelated extension exists in the selected profile.");
             if(found.Count==0)
             {
+                stage="extension install";
                 var install=profile.AddBrowserExtensionAsync(extension);
                 trackNative(install);
                 var installed=await install.WaitAsync(active);
+                stage=installed.Id!=Id?"extension identity mismatch":
+                    installed.Name!=Name?"extension name mismatch":"extension enabled check";
                 if(installed.Id!=Id||installed.Name!=Name||!installed.IsEnabled)
                     throw new InvalidOperationException("The built-in WebRTC policy extension was not verified.");
             }
@@ -118,6 +124,7 @@ internal static class WebRtcProfileExtension
                 // Do not silently override a disabled or modified extension.
                 throw new InvalidOperationException("The built-in WebRTC policy extension is disabled.");
             }
+            stage="profile proof cache";
             var proven=Verified.GetOrCreateValue(env);
             var proof=(profile.ProfileName,core.BrowserProcessId);
             if(proven.Contains(proof)&&found.Count==1) return;
@@ -130,38 +137,53 @@ internal static class WebRtcProfileExtension
             {
                 // Never navigate the user's current tab to the marker, so it
                 // cannot appear in that tab's back/forward list.
+                stage="marker visual";
                 host.Children.Add(control);
                 await Lino.Windows.Engine.TabSurface.WaitUntilLoadedAsync(control,active);
+                stage="marker controller options";
                 var options=env.CreateCoreWebView2ControllerOptions();
                 options.ProfileName=profile.ProfileName;
                 options.IsInPrivateModeEnabled=false;
+                stage="marker attach";
                 var ensure=control.EnsureCoreWebView2Async(env,options);
                 trackNative(ensure);
                 await ensure.WaitAsync(active);
                 var probe=control.CoreWebView2;
+                stage=probe is null?"marker controller unavailable":
+                    probe.BrowserProcessId!=core.BrowserProcessId?"marker browser process mismatch":
+                    probe.Profile.IsInPrivateModeEnabled?"marker private mode mismatch":
+                    probe.Profile.ProfileName!=profile.ProfileName?"marker profile mismatch":"marker UDF check";
                 if(probe is null||probe.BrowserProcessId!=core.BrowserProcessId||
                     probe.Profile.IsInPrivateModeEnabled||probe.Profile.ProfileName!=profile.ProfileName||
                     !string.Equals(probe.Environment.UserDataFolder,env.UserDataFolder,StringComparison.OrdinalIgnoreCase))
                     throw new InvalidOperationException("The local marker did not attach to the exact Space profile.");
+                stage="marker permissions";
                 probe.Settings.AreHostObjectsAllowed=false;
                 probe.Settings.IsWebMessageEnabled=false;
                 probe.Settings.AreDevToolsEnabled=false;
                 probe.NavigationStarting+=(_,args)=>{if(args.Uri!=Marker)args.Cancel=true;};
                 probe.NewWindowRequested+=(_,args)=>args.Handled=true;
+                stage="marker local mapping";
                 probe.SetVirtualHostNameToFolderMapping(Host,marker,CoreWebView2HostResourceAccessKind.Deny);
                 probe.AddWebResourceRequestedFilter("*",CoreWebView2WebResourceContext.All);
                 probe.WebResourceRequested+=(_,args)=>{
                     if(args.Request.Uri!=Marker)
                         args.Response=env.CreateWebResourceResponse(new MemoryStream(),403,"Forbidden","");
                 };
+                stage="marker navigation";
                 probe.Navigate(Marker);
+                stage="native policy readback";
                 while(true)
                 {
                     await Task.Delay(80,active);
                     if(probe.Source!=Marker)continue;
                     string? value=JsonSerializer.Deserialize<string>(await probe.ExecuteScriptAsync(
                         "document.documentElement?.getAttribute('data-lino-webrtc-policy') ?? null").WaitAsync(active));
-                    if(value=="unsupported")throw new InvalidOperationException("WebView2 did not confirm the native WebRTC privacy setting.");
+                    if(value=="unsupported")
+                    {
+                        stage="native policy not controllable";
+                        throw new InvalidOperationException("WebView2 did not confirm the native WebRTC privacy setting.");
+                    }
                     if(value=="applied")break;
                 }
                 proven.Add(proof);
@@ -176,7 +198,9 @@ internal static class WebRtcProfileExtension
             ArgumentException or NotSupportedException or NotImplementedException or JsonException ||
             error is OperationCanceledException && !token.IsCancellationRequested)
         {
-            throw new InvalidOperationException("Cannot confirm the selected WebRTC restriction. No page was opened. Disable this restriction in Space settings and restart to recover.",error);
+            // Fixed stage names and native error type/code only; no URL, local
+            // profile path, extension metadata or inner exception text.
+            throw new InvalidOperationException($"Cannot confirm the selected WebRTC restriction. No page was opened. Disable this restriction in Space settings and restart to recover. ({stage}; {error.GetType().Name} 0x{error.HResult:X8})",error);
         }
         finally { if(locked) InstallGate.Release(); }
     }
@@ -213,6 +237,7 @@ internal static class WebRtcProfileExtension
                 stream.Write(bytes);
             }
             if((File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0||
+                new FileInfo(path).Length!=bytes.Length||
                 !File.ReadAllBytes(path).AsSpan().SequenceEqual(bytes))
                 throw new InvalidOperationException("The built-in WebRTC policy source did not match its fixed version.");
         }

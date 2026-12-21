@@ -131,7 +131,13 @@ internal static class Program
                     bool numeric=r.GetProperty("numeric").GetBoolean();
                     int observed=Volatile.Read(ref bindings);
                     Require(r.GetProperty("previous").GetString()==before,arm+": wrong prior owned page storage.");
-                    Require(!core.CanGoBack && requests.GetValueOrDefault(path)==1,arm+": unexpected first-page history/navigation.");
+                    using(var history=JsonDocument.Parse(await core.CallDevToolsProtocolMethodAsync("Page.getNavigationHistory","{}").WaitAsync(per.Token)))
+                    {
+                        Require(history.RootElement.GetProperty("entries").EnumerateArray().All(entry=>
+                            entry.GetProperty("url").GetString() is "about:blank" ||
+                            entry.GetProperty("url").GetString()==url),arm+": privacy control marker entered the user tab history.");
+                    }
+                    Require(requests.GetValueOrDefault(path)==1,arm+": unexpected first-page navigation count.");
                     Console.WriteLine($"{arm}: bindings={observed} numeric={numeric} protected={restricted} previousStorageMatched=true");
                     if(restricted)
                         Require(observed==0&&!numeric&&r.GetProperty("host").GetInt32()==0&&r.GetProperty("srflx").GetInt32()==0,
@@ -210,7 +216,7 @@ internal static class Program
                     (int Stun,string Seed) route=default;
                     bool known=path!=null&&routes.TryGetValue(path,out route);
                     if(known)requests.AddOrUpdate(path!,1,(_,n)=>n+1);
-                    string body=known?Page(route.Stun,route.Seed):"";
+                    string body=known?Page(route.Stun,route.Seed ?? throw new FixtureFailure("Owned route seed missing.")):"";
                     string response="HTTP/1.1 "+(known?"200 OK":"404 Not Found")+
                         "\r\nContent-Type: text/html; charset=utf-8\r\nContent-Security-Policy: default-src 'none'; script-src 'unsafe-inline'"+
                         $"\r\nConnection: close\r\nCache-Control: no-store\r\nContent-Length: {Encoding.UTF8.GetByteCount(body)}\r\n\r\n"+body;

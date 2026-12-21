@@ -13,7 +13,7 @@ internal static class ManagedProtocolDialog
     // Enable each option independently after real native positive/negative
     // protocol evidence. Never offer unverified advanced routes as ordinary fixed proxies.
     internal static IReadOnlyList<ManagedProtocol> Enabled {get;}=Array.AsReadOnly(new[]
-        {ManagedProtocol.Vless,ManagedProtocol.VMess,ManagedProtocol.Trojan});
+        {ManagedProtocol.Vless,ManagedProtocol.VMess,ManagedProtocol.Shadowsocks,ManagedProtocol.Trojan,ManagedProtocol.Hysteria2});
 
     internal static ManagedProtocolRoute? Choose(Window owner)
     {
