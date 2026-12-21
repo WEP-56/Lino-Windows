@@ -26,7 +26,20 @@ Lino Browser for Windows 是 [Lino Browser](https://github.com/the-lino/LinoBrow
 - 平台：Windows 11 x64
 - 原项目：[the-lino/LinoBrowser](https://github.com/the-lino/LinoBrowser)（macOS）
 
-<!-- 界面预览：待两张经确认的 Windows 浅色、深色实机原图加入仓库后，在此并排展示；不使用 macOS 参考图或未经验证的渲染图。 -->
+## 界面预览
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/lino-windows-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/lino-windows-light.png">
+    <img width="100%" src="docs/screenshots/lino-windows-light.png" alt="Lino Browser for Windows 实机界面预览">
+  </picture>
+</p>
+<p align="center">
+  <a href="docs/screenshots/lino-windows-light.png">浅色主题实拍</a>
+  ·
+  <a href="docs/screenshots/lino-windows-dark.png">深色主题实拍</a>
+</p>
 
 ## 下载与安装
 
