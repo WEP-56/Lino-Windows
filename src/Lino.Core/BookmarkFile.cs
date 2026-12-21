@@ -8,14 +8,18 @@ namespace Lino.Core;
 
 // A bookmark interchange reader, not a general-purpose HTML renderer.
 // Exports consist of <DT><A HREF=...>Title</A> under one or more folder lists.
-// Flatten folders into ordered entries. Never load icons, links or scripts.
-internal sealed record ImportedBookmark(string Url,string Title,bool IsFavorite=false);
+// Preserves folder hierarchy when present. Never load icons, links or scripts.
+internal sealed record ImportedBookmark(string Url,string Title)
+{
+    public string[]? FolderPath { get; init; }
+}
 internal static class BookmarkFile
 {
-    private const int MaxToolbarFavorites = 8;
     private const int MaxChars = 16 * 1024 * 1024;
     private const RegexOptions Options = RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.NonBacktracking;
-    private static readonly Regex Entry = new("""<dt\s*>\s*<a\s+(?<attrs>(?:"[^"]*"|'[^']*'|[^>"'])*)>(?<title>.*?)</a\s*>""", Options);
+    private static readonly Regex HtmlToken = new(
+        """<dt\s*>\s*<a\s+(?<attrs>(?:"[^"]*"|'[^']*'|[^>"'])*)>(?<title>.*?)</a\s*>|<h3(?:\s+(?:"[^"]*"|'[^']*'|[^>"'])*)?>(?<folder>.*?)</h3\s*>|<dl(?:\s+(?:"[^"]*"|'[^']*'|[^>"'])*)?>|</dl\s*>""",
+        Options);
     private static readonly Regex Attribute = new("""(?<name>[^\s=]+)\s*=\s*(?:"(?<v>[^"]*)"|'(?<v>[^']*)'|(?<v>[^\s>]+))""", Options);
 
     private const string FileFormats = "Choose a Netscape HTML export, Chromium Bookmarks JSON, or a copy of Firefox places.sqlite.";
@@ -23,6 +27,10 @@ internal static class BookmarkFile
     public static List<ImportedBookmark> Read(string selectedPath)
     {
         var path = Path.GetFullPath(selectedPath);
+        // A checkpointed copy is required: do not open/mutate any writer's journal or shared-memory files.
+        if (new FileInfo(path + "-wal") is { Exists: true, Length: > 0 })
+            throw new InvalidDataException("Close Firefox and choose a fresh copy of places.sqlite without an active write log.");
+
         using var file = File.OpenRead(path);
         Span<byte> header = stackalloc byte[16];
         if (file.ReadAtLeast(header, header.Length, false) == header.Length &&
@@ -35,10 +43,6 @@ internal static class BookmarkFile
 
     private static List<ImportedBookmark> ReadFirefoxPlaces(string path)
     {
-        // A checkpointed copy is required: do not open/mutate any writer's journal or shared-memory files.
-        if (new FileInfo(path + "-wal") is { Exists: true, Length: > 0 })
-            throw new InvalidDataException("Close Firefox and choose a fresh copy of places.sqlite without an active write log.");
-
         var connectionString = new SqliteConnectionStringBuilder
         {
             DataSource = new Uri(path, UriKind.Absolute).AbsoluteUri + "?immutable=1",
@@ -59,26 +63,16 @@ internal static class BookmarkFile
                 """;
             if (command.ExecuteScalar() is not 2L) throw new InvalidDataException(FileFormats);
 
-            // Real Firefox stores the bookmark toolbar by its stable GUID. Older
-            // fixture/backup layouts without that optional column remain readable.
             command.CommandText = """
-                SELECT count(*) FROM pragma_table_xinfo('moz_bookmarks','main')
-                WHERE name='guid' AND hidden=0
-                """;
-            bool hasGuid = command.ExecuteScalar() is 1L;
-            var projection=hasGuid?"coalesce(parent.guid,'')":"''";
-            var parentJoin=hasGuid?"LEFT JOIN main.moz_bookmarks AS parent ON parent.id=b.parent":"";
-            command.CommandText = $"""
-                SELECT p.url, coalesce(nullif(trim(b.title),''),nullif(trim(p.title),''),''), {projection}
+                SELECT p.url, coalesce(nullif(trim(b.title),''),nullif(trim(p.title),''),'')
                 FROM main.moz_bookmarks AS b
                 JOIN main.moz_places AS p ON p.id=b.fk
-                {parentJoin}
                 WHERE b.type=1 AND typeof(p.url)='text'
                 ORDER BY b.parent,b.position,b.id
                 """;
             using var rows = command.ExecuteReader();
             List<ImportedBookmark> entries = [];
-            int chars=0, favorites=0;
+            int chars=0;
             while (rows.Read())
             {
                 if (AddressBar.WebUrl(rows.GetString(0)) is not { } url) continue;
@@ -86,9 +80,7 @@ internal static class BookmarkFile
                 if (title.Length == 0) title = url.Host;
                 chars = checked(chars + url.AbsoluteUri.Length + title.Length);
                 if (chars > MaxChars) throw TooLarge();
-                bool favorite=rows.GetString(2)=="toolbar_____" && favorites<MaxToolbarFavorites;
-                if(favorite)favorites++;
-                entries.Add(new(url.AbsoluteUri,title,favorite));
+                entries.Add(new(url.AbsoluteUri,title));
             }
             return entries;
         }
@@ -116,14 +108,42 @@ internal static class BookmarkFile
         if (!source.AsSpan(0, Math.Min(source.Length,2048)).Contains("<!DOCTYPE NETSCAPE-Bookmark-file-1>", StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException(FileFormats);
         List<ImportedBookmark> entries = [];
-        foreach (Match entry in Entry.Matches(source))
+        var folders = new Stack<string?>();
+        string? pendingFolder = null;
+        foreach (Match token in HtmlToken.Matches(source))
         {
-            var attrs = entry.Groups["attrs"].Value;
+            if (token.Groups["folder"].Success)
+            {
+                var name = WebUtility.HtmlDecode(token.Groups["folder"].Value).Trim();
+                pendingFolder = name.Length > 0 ? name : null;
+                continue;
+            }
+            if (token.Value.StartsWith("</dl", StringComparison.OrdinalIgnoreCase))
+            {
+                if (folders.Count > 0) folders.Pop();
+                pendingFolder = null;
+                continue;
+            }
+            if (token.Value.StartsWith("<dl", StringComparison.OrdinalIgnoreCase))
+            {
+                folders.Push(pendingFolder);
+                pendingFolder = null;
+                continue;
+            }
+            pendingFolder = null;
+            var attrs = token.Groups["attrs"].Value;
             foreach (Match attr in Attribute.Matches(attrs))
             {
                 if (!attr.Groups["name"].Value.Equals("href",StringComparison.OrdinalIgnoreCase)) continue;
                 var url = AddressBar.WebUrl(WebUtility.HtmlDecode(attr.Groups["v"].Value));
-                if (url != null) entries.Add(new(url.AbsoluteUri,WebUtility.HtmlDecode(entry.Groups["title"].Value).Trim(),entries.Count<MaxToolbarFavorites));
+                if (url != null)
+                {
+                    var path = folders.Count == 0 ? null : folders.Reverse().Where(f => !string.IsNullOrEmpty(f)).Cast<string>().ToArray();
+                    entries.Add(new(url.AbsoluteUri,WebUtility.HtmlDecode(token.Groups["title"].Value).Trim())
+                    {
+                        FolderPath = path is { Length: > 0 } ? path : null
+                    });
+                }
                 break;
             }
         }
@@ -138,24 +158,34 @@ internal static class BookmarkFile
             if (!json.RootElement.TryGetProperty("roots",out var roots) || roots.ValueKind!=JsonValueKind.Object)
                 throw new InvalidDataException("This file is not a Chromium bookmarks library.");
             var entries=new List<ImportedBookmark>();
-            int favorites=0;
+            var path=new List<string>();
             foreach(var section in new[]{"bookmark_bar","other","synced"})
-                if(roots.TryGetProperty(section,out var root))ReadNode(root,section=="bookmark_bar");
+                if(roots.TryGetProperty(section,out var root))ReadNode(root,isRoot:true);
             foreach(var root in roots.EnumerateObject())
-                if(root.Name is not ("bookmark_bar" or "other" or "synced"))ReadNode(root.Value,false);
+                if(root.Name is not ("bookmark_bar" or "other" or "synced"))ReadNode(root.Value,isRoot:true);
             return entries;
 
-            void ReadNode(JsonElement node,bool toolbar)
+            void ReadNode(JsonElement node,bool isRoot)
             {
                 if (node.ValueKind!=JsonValueKind.Object || !node.TryGetProperty("type",out var type) || type.ValueKind!=JsonValueKind.String) return;
                 if (type.ValueEquals("folder") && node.TryGetProperty("children",out var children) && children.ValueKind==JsonValueKind.Array)
-                    foreach(var child in children.EnumerateArray()) ReadNode(child,toolbar);
+                {
+                    bool pushed=false;
+                    if (!isRoot && node.TryGetProperty("name",out var folderName) && folderName.ValueKind==JsonValueKind.String)
+                    {
+                        var trimmed=folderName.GetString()!.Trim();
+                        if (trimmed.Length>0) { path.Add(trimmed); pushed=true; }
+                    }
+                    foreach(var child in children.EnumerateArray()) ReadNode(child,isRoot:false);
+                    if (pushed) path.RemoveAt(path.Count-1);
+                }
                 if (type.ValueEquals("url") && node.TryGetProperty("url",out var raw) && raw.ValueKind==JsonValueKind.String &&
                     AddressBar.WebUrl(raw.GetString()!) is { } url)
                 {
-                    bool favorite=toolbar && favorites<MaxToolbarFavorites;
-                    if(favorite)favorites++;
-                    entries.Add(new(url.AbsoluteUri,node.TryGetProperty("name",out var name) && name.ValueKind==JsonValueKind.String ? name.GetString()! : url.Host,favorite));
+                    entries.Add(new(url.AbsoluteUri,node.TryGetProperty("name",out var name) && name.ValueKind==JsonValueKind.String ? name.GetString()! : url.Host)
+                    {
+                        FolderPath = path.Count > 0 ? path.ToArray() : null
+                    });
                 }
             }
         }

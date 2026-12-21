@@ -75,8 +75,15 @@ try
     using(var active=Open(activePath))
     {
         Sql(active,"PRAGMA journal_mode=WAL; CREATE TABLE moz_places(id INTEGER PRIMARY KEY,url TEXT,title TEXT); CREATE TABLE moz_bookmarks(id INTEGER PRIMARY KEY,type INTEGER,fk INTEGER,parent INTEGER,position INTEGER,title TEXT); INSERT INTO moz_places VALUES(1,'https://active.test',NULL); INSERT INTO moz_bookmarks VALUES(1,1,1,1,0,'Incomplete copy');");
-        var wal=activePath+"-wal";var oldWal=File.ReadAllBytes(wal);
-        Check(oldWal.Length>0 && Rejected(()=>store.ImportBookmarks(first.Id,activePath)) && oldWal.SequenceEqual(File.ReadAllBytes(wal)),
+        static byte[] ReadWal(string path)
+        {
+            using var stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var copy = new MemoryStream();
+            stream.CopyTo(copy);
+            return copy.ToArray();
+        }
+        var wal=activePath+"-wal";var oldWal=ReadWal(wal);
+        Check(oldWal.Length>0 && Rejected(()=>store.ImportBookmarks(first.Id,activePath)) && oldWal.SequenceEqual(ReadWal(wal)),
             "uncheckpointed sources are rejected without writing to the WAL");
     }
     var html=Path.Combine(folder,"bookmarks.html");
@@ -88,10 +95,8 @@ try
 
     var favoritesSpace=new SpaceState{Name="Favorites import"};
     session.Spaces.Add(favoritesSpace);store.SaveSession(session);
-    Check(store.ImportPinnedTabs(session,favoritesSpace.Id,sourcePath,preserveFavorites:true)==3 &&
-          favoritesSpace.Tabs.Where(t=>t.Kind==TabKind.Favorite).Select(t=>t.Title).SequenceEqual(new[]{"我的书签","no-title.test"}) &&
-          favoritesSpace.Tabs.Single(t=>t.Kind==TabKind.Pinned).Title=="Firefox title",
-          "Firefox direct toolbar links become Favorites; nested folder links stay pinned");
+    Check(store.ImportBookmarks(favoritesSpace.Id,sourcePath)==3 && favoritesSpace.Tabs.Count==0,
+          "Firefox bookmarks create no tabs");
     Check(bytes.SequenceEqual(File.ReadAllBytes(sourcePath)) && File.GetLastWriteTimeUtc(sourcePath)==lastWrite,
           "preserving Firefox toolbar information still leaves source bytes unchanged");
 
@@ -99,29 +104,27 @@ try
     var tabBar=Enumerable.Range(1,10).Select(n=>new {type="url",name="Bar "+n,url=$"https://bar.test/{n}"}).ToArray();
     File.WriteAllText(chromeFile,System.Text.Json.JsonSerializer.Serialize(new {roots=new {
         other=new {type="folder",children=new[]{new {type="url",name="Other",url="https://other.test/"} }},
-        bookmark_bar=new {type="folder",children=new[]{new {type="folder",children=tabBar} }}
+        bookmark_bar=new {type="folder",children=new[]{new {type="folder",name="Work",children=tabBar} }}
     }}));
-    Check(store.ImportPinnedTabs(session,favoritesSpace.Id,chromeFile,preserveFavorites:true)==11 &&
-          favoritesSpace.Tabs.Count(t=>t.Kind==TabKind.Favorite&&t.Url.StartsWith("https://bar.test/",StringComparison.Ordinal))==8 &&
-          favoritesSpace.Tabs.Where(t=>t.Kind==TabKind.Pinned && (t.Title.StartsWith("Bar ")||t.Title=="Other")).Select(t=>t.Title).SequenceEqual(new[]{"Bar 9","Bar 10","Other"}),
-          "Chromium preserves eight nested bookmarks-bar Favorites and pins remaining links");
-    Check(store.ImportPinnedTabs(session,favoritesSpace.Id,chromeFile,preserveFavorites:true)==0 &&
-          store.ImportPinnedTabs(session,favoritesSpace.Id,chromeFile)==0,
-          "repeated sidebar imports never duplicate or change existing tab ranks");
+    Check(store.ImportBookmarks(favoritesSpace.Id,chromeFile)==11 &&
+          store.ImportBookmarks(favoritesSpace.Id,chromeFile)==0,
+          "Chromium imports all toolbar links without a favorites limit or duplicates");
+    var tree=store.GetBookmarkTree(favoritesSpace.Id);
+    var work=tree.Single(n=>n.Title=="Work");
+    Check(tree.Count(n=>n.ParentId==work.Id)==10, "Chromium nested bookmarks retain their parent folder");
 
     var htmlFavorites=Path.Combine(folder,"toolbar.html");
-    File.WriteAllText(htmlFavorites,"<!DOCTYPE NETSCAPE-Bookmark-file-1>"+
-        string.Concat(Enumerable.Range(1,9).Select(n=>$"<DT><A HREF=\"https://html-bar.test/{n}\">H{n}</A>")));
-    Check(store.ImportPinnedTabs(session,favoritesSpace.Id,htmlFavorites,preserveFavorites:true)==9 &&
-          favoritesSpace.Tabs.Count(t=>t.Url.StartsWith("https://html-bar.test/",StringComparison.Ordinal)&&t.Kind==TabKind.Favorite)==8 &&
-          favoritesSpace.Tabs.Single(t=>t.Title=="H9").Kind==TabKind.Pinned,
-          "HTML sidebar preserves the first eight eligible links as Favorites");
+    File.WriteAllText(htmlFavorites,"""<!DOCTYPE NETSCAPE-Bookmark-file-1><DL><DT><H3>Work</H3><DL><DT><H3>Docs</H3><DL><DT><A HREF="https://html-bar.test/">Guide</A></DL></DL></DL>""");
+    Check(store.ImportBookmarks(favoritesSpace.Id,htmlFavorites)==1, "HTML nested folder import");
+    tree=store.GetBookmarkTree(favoritesSpace.Id);
+    var docs=tree.Single(n=>n.Title=="Docs");
+    Check(docs.ParentId==work.Id && tree.Single(n=>n.Title=="Guide").ParentId==docs.Id,
+          "HTML import reuses the existing folder and preserves nested paths");
     var persisted=store.LoadSession().Spaces.Single(s=>s.Id==favoritesSpace.Id);
-    Check(persisted.SelectedTabId==null && persisted.Tabs.Count==23 &&
-          persisted.Tabs.Count(t=>t.Kind==TabKind.Favorite)==18 && persisted.Tabs.All(t=>t.Url==t.SavedUrl) &&
-          store.GetBookmarks(favoritesSpace.Id).Count==0 && store.GetHistory(favoritesSpace.Id).Count==0 &&
+    Check(persisted.SelectedTabId==null && persisted.Tabs.Count==0 &&
+          store.GetBookmarks(favoritesSpace.Id).Count==15 && store.GetHistory(favoritesSpace.Id).Count==0 &&
           second.Tabs.Count==3,
-          "favorite/pin destinations persist without selecting, browsing or touching other Space/library data");
+          "imports create no tabs or history and leave other Spaces' pinned tabs unchanged");
 
     static SqliteConnection Open(string path)
     {

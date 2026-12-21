@@ -39,19 +39,17 @@ public partial class MainWindow
     }
     private FrameworkElement DropHint(TabKind kind)
     {
-        bool fav=kind==TabKind.Favorite;
         // Use a quiet Settings-style empty row: label + hint, aligned to the
         // tab icons below. Only a valid drag paints the drop-target outline.
         var column=new StackPanel{VerticalAlignment=VerticalAlignment.Center};
-        var title=Label(fav?L("Favorites","收藏"):L("Pinned tabs","固定标签页"),13,"LinoTextPrimary");
+        var title=Label(L("Pinned tabs","固定标签页"),13,"LinoTextPrimary");
         title.FontWeight=FontWeights.SemiBold;
         column.Children.Add(title);
-        var hint=Label(fav?L("Drag a tab here to add it","拖入标签页以添加收藏")
-            :L("Drag a tab here to pin it","拖入标签页以固定"),12,"LinoTextSecondary");
+        var hint=Label(L("Drag a tab here to pin it","拖入标签页以固定"),12,"LinoTextSecondary");
         hint.Margin=new Thickness(0,2,0,0);
         column.Children.Add(hint);
         var row=new DockPanel{Margin=new Thickness(12,0,8,0),LastChildFill=true};
-        var icon=Glyph(fav?"Star":"Pin",16,"LinoTextSecondary");
+        var icon=Glyph("Pin",16,"LinoTextSecondary");
         icon.Margin=new Thickness(0,0,8,0);
         DockPanel.SetDock(icon,Dock.Left);
         row.Children.Add(icon);row.Children.Add(column);
@@ -76,27 +74,38 @@ public partial class MainWindow
 
 
     private readonly Dictionary<Guid,ImageSource> icons=new();
+    private readonly Dictionary<Guid,byte[]> iconBytes=new();
     private readonly Dictionary<Guid,(bool Playing,bool Muted)> audio=new();
+    internal byte[]? TryGetTabIconBytes(Guid tabId)=>iconBytes.GetValueOrDefault(tabId);
     private void ReceiveIcon(string id,byte[] png){
         if(!ready||!Guid.TryParse(id,out var key))return;
-        if(png.Length==0)icons.Remove(key);
+        if(png.Length==0){icons.Remove(key);iconBytes.Remove(key);}
         else try{
-            using var stream=new MemoryStream(png,false);var bmp=new BitmapImage();bmp.BeginInit();bmp.CacheOption=BitmapCacheOption.OnLoad;bmp.DecodePixelWidth=32;bmp.StreamSource=stream;bmp.EndInit();bmp.Freeze();icons[key]=bmp;
-        } catch(Exception ex) when(ex is IOException or FormatException or NotSupportedException or ArgumentException){icons.Remove(key);}
+            using var stream=new MemoryStream(png,false);var bmp=new BitmapImage();bmp.BeginInit();bmp.CacheOption=BitmapCacheOption.OnLoad;bmp.DecodePixelWidth=32;bmp.StreamSource=stream;bmp.EndInit();bmp.Freeze();
+            icons[key]=bmp;iconBytes[key]=png;
+            if(!privateMode&&rendererSpaces.TryGetValue(key,out var spaceId)&&session.Spaces.FirstOrDefault(s=>s.Id==spaceId) is {} owner&&
+                owner.Tabs.FirstOrDefault(t=>t.Id==key) is {} tab)
+            {
+                var tabUrl=LocalDetails(tab).Url;
+                if(IsWebUrl(tabUrl)&&AddressBar.WebUrl(tabUrl) is {} web)
+                {
+                    if(store.UpdateBookmarkFavicon(owner.Id,web.AbsoluteUri,png))
+                        NotifySpaceBookmarksChanged(owner.Id);
+                }
+            }
+        } catch(Exception ex) when(ex is IOException or FormatException or NotSupportedException or ArgumentException){icons.Remove(key);iconBytes.Remove(key);}
         UpdateMediaThumbnailFallback(id);
         if(Space.Tabs.Any(t=>t.Id==key))QueueRender();
     }
     private FrameworkElement SiteIcon(TabState t,double size,string key="Ink")=>icons.TryGetValue(t.Id,out var image)?new Image{Source=image,Width=size,Height=size,VerticalAlignment=VerticalAlignment.Center,HorizontalAlignment=HorizontalAlignment.Center}:Glyph("Globe",size,key);
-    private FrameworkElement TabRow(TabState t,bool tile)
+    private FrameworkElement TabRow(TabState t)
     {
         bool selected=Active==t;
         var info=LocalDetails(t);
-        var g=new Grid{Height=tile?48:36,Margin=tile?new Thickness(2):new Thickness(0,1,0,1)};
-        var item=new Button{HorizontalContentAlignment=tile?HorizontalAlignment.Center:HorizontalAlignment.Stretch,
-            Padding=new Thickness(10,0,tile?10:(audio.ContainsKey(t.Id)?48:28),0),ToolTip=info.Title+"\n"+info.Url};
+        var g=new Grid{Height=36,Margin=new Thickness(0,1,0,1)};
+        var item=new Button{HorizontalContentAlignment=HorizontalAlignment.Stretch,
+            Padding=new Thickness(10,0,(audio.ContainsKey(t.Id)?48:28),0),ToolTip=info.Title+"\n"+info.Url};
         item.SetResourceReference(StyleProperty,"ChromeButton");
-        if(tile)item.Content=SiteIcon(t,20);
-        else
         {
             var row=new Grid();row.ColumnDefinitions.Add(new ColumnDefinition{Width=GridLength.Auto});
             row.ColumnDefinitions.Add(new ColumnDefinition());
@@ -106,7 +115,7 @@ public partial class MainWindow
             Grid.SetColumn(label,1);row.Children.Add(label);item.Content=row;
         }
         AutomationProperties.SetName(item,info.Title);
-        if(selected||tile)item.SetResourceReference(BackgroundProperty,"LinoStateHover");
+        if(selected)item.SetResourceReference(BackgroundProperty,"LinoStateHover");
         item.Click+=(_,_)=>SelectTab(t);
         BindTabDrag(item,t);
         item.PreviewMouseDown+=(_,e)=>{if(e.ChangedButton==MouseButton.Middle){e.Handled=true;CloseTab(t);}};
@@ -125,7 +134,7 @@ public partial class MainWindow
                 scale.BeginAnimation(ScaleTransform.ScaleYProperty,LinoMotion.Tween(.4,1,167));
             }
         }
-        if(!tile){
+        {
             var close=IconButton("Close",L("Close tab","关闭标签页"),()=>CloseTab(t));
             close.Content=Glyph("Close",12,"LinoTextSecondary");close.Width=24;close.Height=24;close.MinHeight=0;
             close.HorizontalAlignment=HorizontalAlignment.Right;close.Margin=new Thickness(0,0,2,0);
@@ -147,7 +156,7 @@ public partial class MainWindow
         }
         if(audio.TryGetValue(t.Id,out var sound)){
             var mute=IconButton(sound.Muted?"Mute":"Sound",sound.Muted?L("Unmute tab","取消静音"):L("Mute tab","静音标签"),()=>Surface.SetMuted(t.Id.ToString(),!sound.Muted));
-            mute.Width=20;mute.Height=20;mute.MinHeight=0;mute.Padding=new Thickness(0);mute.HorizontalAlignment=HorizontalAlignment.Right;mute.VerticalAlignment=tile?VerticalAlignment.Bottom:VerticalAlignment.Center;mute.Margin=new Thickness(0,0,tile?1:25,0);g.Children.Add(mute);
+            mute.Width=20;mute.Height=20;mute.MinHeight=0;mute.Padding=new Thickness(0);mute.HorizontalAlignment=HorizontalAlignment.Right;mute.VerticalAlignment=VerticalAlignment.Center;mute.Margin=new Thickness(0,0,25,0);g.Children.Add(mute);
         }
         AttachTabHover(item,t);
         WireDrop(g,t.Kind,t.Id);return g;
@@ -162,12 +171,11 @@ public partial class MainWindow
         var m=new ContextMenu();
         if(audio.TryGetValue(t.Id,out var sound))AddMenu(m,sound.Muted?L("Unmute","取消静音"):L("Mute","静音"),()=>Surface.SetMuted(t.Id.ToString(),!sound.Muted));
         if(!privateMode)AddMenu(m,t.Kind==TabKind.Pinned?L("Unpin tab","取消固定"):L("Pin tab","固定标签页"),()=>{if(CanActOnShellTab(t))SetKind(t,t.Kind==TabKind.Pinned?TabKind.Normal:TabKind.Pinned);});
-        if(!privateMode)AddMenu(m,t.Kind==TabKind.Favorite?L("Remove from favorites","移出收藏"):L("Add to favorites","加入收藏"),()=>{if(CanActOnShellTab(t))SetKind(t,t.Kind==TabKind.Favorite?TabKind.Normal:TabKind.Favorite);});
         if(t.Kind!=TabKind.Normal&&t.SavedUrl is {} original&&original!=t.Url)AddMenu(m,L("Restore original address","恢复原始网址"),()=>{if(!CanActOnShellTab(t))return;SelectTab(t);Surface.Navigate(original);});
-        if(!privateMode)AddMenu(m,L("Bookmark page","添加书签"),()=>{
+        if(!privateMode)AddMenu(m,L("Add to favorites","加入收藏"),()=>{
             if(!CanActOnShellTab(t))return;
-            store.AddBookmark(Space.Id,t.Url,DisplayTitle(t));DrawShortcuts();
-        },IsWebUrl(t.Url));
+            AddTabToFavorites(t,null);
+        },IsWebUrl(LocalDetails(t).Url));
         AddMenu(m,L("Duplicate tab","复制标签页"),()=>{if(CanActOnShellTab(t))OpenUrl(t.Url);});
         if(!HasManagedPersistentLatch&&session.Spaces.Count>1){var move=new MenuItem{Header=L("Move to Space","移至空间")};foreach(var dest in session.Spaces.Where(x=>x.Id!=Space.Id)){var s=new MenuItem{Header=dest.Icon+"  "+dest.Name};s.Click+=(_,_)=>MoveTab(t,dest);move.Items.Add(s);}m.Items.Add(move);}
         m.Items.Add(new Separator());AddMenu(m,L("Close tab","关闭标签页"),()=>CloseTab(t));return m;

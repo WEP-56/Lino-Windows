@@ -10,7 +10,14 @@ namespace Lino.Windows;
 public partial class MainWindow
 {
     private (int Left,int Right,int Top,int Bottom,bool Solid)? lastMaterial;
-    private bool materialQueued,forceMaterialAfterLayout;
+    private bool materialQueued,forceMaterialAfterLayout,resetMaterialFrame;
+    private bool? lastFrameDark;
+
+    private void RefreshBrowserBackdrop()
+    {
+        resetMaterialFrame=true;
+        ApplyBrowserMaterial(force:true);
+    }
 
     // The v0.1.13 native material rendered on the user's actual desktop after
     // a sidebar resize. The startup pass was too early and its cached declared
@@ -65,6 +72,15 @@ public partial class MainWindow
         if(!force&&lastMaterial==entry)return;
         int mica=2; // DWMSBT_MAINWINDOW: the same standard Mica as Settings.
         var margins=new MaterialMargins{Left=entry.Left,Right=entry.Right,Top=entry.Top,Bottom=entry.Bottom};
+        // DWM can retain the inactive solid fill even when the backdrop
+        // attribute still reads MAINWINDOW. Repeating identical margins has
+        // no effect. Re-establish the glass region in the same dispatcher pass.
+        if(resetMaterialFrame)
+        {
+            resetMaterialFrame=false;
+            var zero=new MaterialMargins();
+            DwmExtendFrameIntoClientArea(frameHandle,ref zero);
+        }
         if(DwmSetWindowAttribute(frameHandle,38,ref mica,sizeof(int))>=0&&
             DwmExtendFrameIntoClientArea(frameHandle,ref margins)>=0)
         {

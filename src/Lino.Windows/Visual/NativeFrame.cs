@@ -52,8 +52,8 @@ public partial class MainWindow
         };
         StateChanged+=(_,_)=>{UpdateCaptionState();ApplyBrowserMaterial(force:true);};
         Loaded+=(_,_)=>ApplyBrowserMaterial(force:true);
-        ContentRendered+=(_,_)=>ApplyBrowserMaterial(force:true);
-        Activated+=(_,_)=>ApplyBrowserMaterial(force:true);
+        ContentRendered+=(_,_)=>RefreshBrowserBackdrop();
+        Activated+=(_,_)=>RefreshBrowserBackdrop();
         SizeChanged+=(_,_)=>ApplyBrowserMaterial(force:true);
         RailPane.SizeChanged+=(_,_)=>ApplyBrowserMaterial(force:true);
         Card.SizeChanged+=(_,_)=>ApplyBrowserMaterial(force:true);
@@ -226,6 +226,11 @@ public partial class MainWindow
     {
         if(frameHandle==IntPtr.Zero)return;
         int value=dark&&!SystemParameters.HighContrast?1:0;
+        if(lastFrameDark!=dark)
+        {
+            lastFrameDark=dark;
+            resetMaterialFrame=true;
+        }
         DwmSetWindowAttribute(frameHandle,20,ref value,4); // DWMWA_USE_IMMERSIVE_DARK_MODE
         int corner=fullscreen?1:2;
         DwmSetWindowAttribute(frameHandle,33,ref corner,4); // DWMWA_WINDOW_CORNER_PREFERENCE

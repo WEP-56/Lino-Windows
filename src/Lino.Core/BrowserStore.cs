@@ -68,10 +68,6 @@ public sealed partial class BrowserStore : IDisposable
                 url TEXT NOT NULL, title TEXT NOT NULL, visits INTEGER NOT NULL, updated INTEGER NOT NULL,
                 PRIMARY KEY(space,url));
             CREATE INDEX history_recent ON history(space,updated DESC,url);
-            CREATE TABLE bookmarks (
-                space TEXT NOT NULL REFERENCES spaces(key) ON DELETE CASCADE,
-                url TEXT NOT NULL, title TEXT NOT NULL, updated INTEGER NOT NULL, PRIMARY KEY(space,url));
-            CREATE INDEX bookmarks_recent ON bookmarks(space,updated DESC,url);
             CREATE TABLE downloads (
                 id TEXT PRIMARY KEY, space TEXT NOT NULL REFERENCES spaces(key) ON DELETE CASCADE,
                 path TEXT NOT NULL,url TEXT NOT NULL,state TEXT NOT NULL,received INTEGER NOT NULL,
@@ -81,6 +77,7 @@ public sealed partial class BrowserStore : IDisposable
         var first = new SpaceState();
         Exec("INSERT INTO spaces VALUES ($id,0,$value)", tx, ("$id", Key(first.Id)), ("$value", JsonSerializer.Serialize(first)));
         Put("selectedSpace", Key(first.Id), tx);
+        EnsureBookmarkNodes(tx);
     }
 
     public BrowserSession LoadSession()
@@ -454,41 +451,15 @@ public sealed partial class BrowserStore : IDisposable
             ("$space", Key(spaceId)), ("$url", web.AbsoluteUri));
     }
 
-    /// <summary>Import an explicitly selected Netscape export, Chromium Bookmarks file, or Firefox places.sqlite copy.
-    /// Does not visit pages or read any Firefox history entries. Existing bookmarks are preserved on duplicates.</summary>
-    public int ImportBookmarks(Guid spaceId, string selectedFile) => ImportBookmarks(spaceId, BookmarkFile.Read(selectedFile));
-
-    public int ImportBookmarks(Guid spaceId, Stream html) => ImportBookmarks(spaceId, BookmarkFile.Read(html));
-
-    private int ImportBookmarks(Guid spaceId, List<ImportedBookmark> entries)
-    {
-        lock (gate)
-        {
-            using var tx = db.BeginTransaction();
-            using var cmd = Command("INSERT INTO bookmarks VALUES($space,$url,$title,$now) ON CONFLICT(space,url) DO NOTHING",
-                tx, [("$space",Key(spaceId)),("$url",""),("$title",""),("$now",Now())]);
-            cmd.Prepare();
-            int added = 0;
-            foreach (var (url,title,_) in entries)
-            {
-                cmd.Parameters["$url"].Value = url;
-                cmd.Parameters["$title"].Value = title;
-                added += cmd.ExecuteNonQuery();
-            }
-            tx.Commit();
-            return added;
-        }
-    }
-
     /// <summary>Append selected bookmark-file links as sidebar tabs in one Space, without opening any page.
     /// Call from the profile dispatcher. Existing tabs and their stored pin destinations are preserved.</summary>
-    public int ImportPinnedTabs(BrowserSession session, Guid spaceId, string selectedFile,bool preserveFavorites=false) =>
-        ImportPinnedTabs(session, spaceId, BookmarkFile.Read(selectedFile),preserveFavorites);
+    public int ImportPinnedTabs(BrowserSession session, Guid spaceId, string selectedFile) =>
+        ImportPinnedTabs(session, spaceId, BookmarkFile.Read(selectedFile));
 
-    public int ImportPinnedTabs(BrowserSession session, Guid spaceId, Stream bookmarkFile,bool preserveFavorites=false) =>
-        ImportPinnedTabs(session, spaceId, BookmarkFile.Read(bookmarkFile),preserveFavorites);
+    public int ImportPinnedTabs(BrowserSession session, Guid spaceId, Stream bookmarkFile) =>
+        ImportPinnedTabs(session, spaceId, BookmarkFile.Read(bookmarkFile));
 
-    private int ImportPinnedTabs(BrowserSession session, Guid spaceId, List<ImportedBookmark> entries,bool preserveFavorites)
+    private int ImportPinnedTabs(BrowserSession session, Guid spaceId, List<ImportedBookmark> entries)
     {
         var index = session.Spaces.FindIndex(s=>s.Id==spaceId);
         if (index < 0) throw new ArgumentException("The destination Space no longer exists.", nameof(spaceId));
@@ -501,10 +472,10 @@ public sealed partial class BrowserStore : IDisposable
         }
 
         List<TabState> added = [];
-        foreach (var (url,title,favorite) in entries)
+        foreach (var (url,title) in entries)
             if (seen.Add(url))
                 added.Add(new TabState { Title = string.IsNullOrWhiteSpace(title) ? new Uri(url).Host : title,
-                    Url = url, SavedUrl = url, Kind = preserveFavorites&&favorite?TabKind.Favorite:TabKind.Pinned });
+                    Url = url, SavedUrl = url, Kind = TabKind.Pinned });
         if (added.Count == 0) return 0;
 
         // Stage off the live model: a busy database, write error or stale revision must not leak tabs into any window.
@@ -515,29 +486,6 @@ public sealed partial class BrowserStore : IDisposable
         target.Tabs.AddRange(added);
         session.Revision = staged.Revision;
         return added.Count;
-    }
-
-    public void AddBookmark(Guid spaceId, string url, string title)
-    {
-        var web = AddressBar.WebUrl(url) ?? throw new ArgumentException("Bookmark must have an HTTP(S) URL.", nameof(url));
-        lock (gate) Exec("""
-            INSERT INTO bookmarks VALUES($space,$url,$title,$now)
-            ON CONFLICT(space,url) DO UPDATE SET title=excluded.title
-            """, null, ("$space", Key(spaceId)), ("$url", web.AbsoluteUri), ("$title", title), ("$now", Now()));
-    }
-
-    public void RemoveBookmark(Guid spaceId, string url)
-    {
-        if (AddressBar.WebUrl(url) is not { } web) return;
-        lock (gate) Exec("DELETE FROM bookmarks WHERE space=$space AND url=$url", null,
-            ("$space", Key(spaceId)), ("$url", web.AbsoluteUri));
-    }
-
-    public List<BookmarkEntry> GetBookmarks(Guid spaceId, string query = "", int limit = 100, int offset = 0)
-    {
-        lock (gate) return Rows("SELECT url,title,updated FROM bookmarks " + FilterAndPage,
-            r => new BookmarkEntry(r.GetString(0), r.GetString(1), Date(r.GetInt64(2))),
-            null, QueryArgs(spaceId, query, limit, offset));
     }
 
     public void SaveDownload(Guid id, Guid spaceId, string path, string url, string state, long bytesReceived, long? totalBytes)

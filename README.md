@@ -10,7 +10,7 @@
 </div>
 
 <p align="center">
-  <a href="https://github.com/WEP-56/Lino-Windows/releases/tag/v0.1.14"><img src="https://badgen.net/badge/Release/v0.1.14/brightgreen" alt="Release v0.1.14"></a>
+  <a href="https://github.com/WEP-56/Lino-Windows/releases/tag/v0.1.15"><img src="https://badgen.net/badge/Release/v0.1.15/brightgreen" alt="Release v0.1.15"></a>
   <a href="https://www.microsoft.com/windows/windows-11"><img src="https://badgen.net/badge/Windows/11%20x64/blue" alt="Windows 11 x64"></a>
   <a href="https://dotnet.microsoft.com/"><img src="https://badgen.net/badge/.NET/10/purple" alt=".NET 10"></a>
   <a href="https://developer.microsoft.com/microsoft-edge/webview2/"><img src="https://badgen.net/badge/Engine/WebView2/blue" alt="WebView2"></a>
@@ -22,7 +22,8 @@
 Lino Browser for Windows 是 [Lino Browser](https://github.com/the-lino/LinoBrowser) 的非官方 Windows 移植版，采用 C#、WPF 与 Chromium WebView2 构建。保留 Lino 简洁的侧边栏、浏览空间和隐私体验，以 Windows 11 原生设计实现低干扰、轻量的日常浏览。
 
 - 下载：[最新正式版](https://github.com/WEP-56/Lino-Windows/releases/latest)
-- 当前版本：`0.1.14`
+- 当前版本：`0.1.15`
+- 升级提示：此版本不自动迁移旧版收藏和书签，请在升级前另存需要的网址。
 - 平台：Windows 11 x64
 - 原项目：[the-lino/LinoBrowser](https://github.com/the-lino/LinoBrowser)（macOS）
 
@@ -45,9 +46,9 @@ Lino Browser for Windows 是 [Lino Browser](https://github.com/the-lino/LinoBrow
 
 | 版本 | 下载 | 说明 |
 | --- | --- | --- |
-| 安装版 | [Setup.exe](https://github.com/WEP-56/Lino-Windows/releases/download/v0.1.14/Lino-Windows-x64-Setup.exe) | 首次安装时选择目录，保留已安装版本的原路径 |
-| 便携版 | [Portable.zip](https://github.com/WEP-56/Lino-Windows/releases/download/v0.1.14/Lino-Windows-x64-Portable.zip) | 解压后运行 `LinoBrowser.exe` |
-| 其他文件 | [SHA-256 校验](https://github.com/WEP-56/Lino-Windows/releases/download/v0.1.14/SHA256SUMS.txt) · [对应源码](https://github.com/WEP-56/Lino-Windows/archive/refs/tags/v0.1.14.zip) | 验证下载文件，查看该版本的源代码 |
+| 安装版 | [Setup.exe](https://github.com/WEP-56/Lino-Windows/releases/download/v0.1.15/Lino-Windows-x64-Setup.exe) | 首次安装时选择目录，保留已安装版本的原路径 |
+| 便携版 | [Portable.zip](https://github.com/WEP-56/Lino-Windows/releases/download/v0.1.15/Lino-Windows-x64-Portable.zip) | 解压后运行 `LinoBrowser.exe` |
+| 其他文件 | [SHA-256 校验](https://github.com/WEP-56/Lino-Windows/releases/download/v0.1.15/SHA256SUMS.txt) · [对应源码](https://github.com/WEP-56/Lino-Windows/archive/refs/tags/v0.1.15.zip) | 验证下载文件，查看该版本的源代码 |
 
 - 系统要求：Windows 11 x64、[Microsoft Edge WebView2 Evergreen Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)；发布包包含 .NET 运行时，无需另外安装 .NET SDK。
 - 本项目是未签名的非官方移植版，首次运行可能触发 Windows SmartScreen 提示。请从本仓库 Releases 下载并核对校验值。

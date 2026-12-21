@@ -66,6 +66,9 @@ jobs:
           - label: Settings menu access
             project: Lino.Chrome.WindowsSmoke
             option: --settings-menu
+          - label: Favorites tree and tab lifecycle
+            project: Lino.Chrome.WindowsSmoke
+            option: --favorites-tree
           - label: Native square WebView workspace
             project: Lino.Chrome.WindowsSmoke
             option: --workspace-corners

@@ -23,6 +23,7 @@ internal sealed partial class BrowserProfile : IDisposable
     internal WindowSessions Windows { get; }
     internal MainWindow? LastFocused { get; set; }
     internal event Action<MainWindow,bool>? Changed;
+    internal event Action<Guid>? BookmarksChanged;
 
     internal ManagedWebViewProfileTarget? ManagedStartupFixture { get; }
 
@@ -174,6 +175,11 @@ internal sealed partial class BrowserProfile : IDisposable
         if(structure)Windows.Reconcile();
         Persist();
         Changed?.Invoke(origin,structure);
+    }
+    internal void NotifyBookmarksChanged(Guid spaceId)
+    {
+        if(disposed||stale)return;
+        BookmarksChanged?.Invoke(spaceId);
     }
     public void Dispose()
     {

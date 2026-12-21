@@ -149,6 +149,7 @@ public partial class MainWindow : Window
         Loaded += (_,_) => { if (!managedTemporaryWindow) CompleteWindowStartup(); };
         Activated+=(_,_)=>{if(ready)FocusProfile();};
         profile.Changed+=OnProfileChanged;
+        profile.BookmarksChanged+=OnBookmarksChanged;
         SizeChanged += (_,_)=>{ if(ready) { ClampRail(); UpdatePopupPosition(); } };
         LocationChanged += (_,_)=> { if(ready){CloseModalLauncher();CloseFloatingRail();CloseFloatingAddress();} };
         Splitter.DragCompleted += (_,_)=> { if(!HasManagedPersistentLatch){settings.SidebarWidth=RailColumn.Width.Value; SaveSettings();} };
@@ -164,6 +165,7 @@ public partial class MainWindow : Window
                     finally { managedLifetime?.Cancel(); }
                 }
                 profile.Changed-=OnProfileChanged;
+                profile.BookmarksChanged-=OnBookmarksChanged;
                 if(profile.LastFocused==this)profile.LastFocused=null;
                 bool hadTransferredTabs=profile.Windows.HasAssignedTabs(cursor);
                 profile.Windows.Close(cursor);
@@ -241,7 +243,7 @@ public partial class MainWindow : Window
         if(shownTab!=Active?.Id)_=ShowActive();
     }
     private void ReleaseRenderer(Guid tab){
-        Surface.CloseTab(tab.ToString());rendererSpaces.Remove(tab);pages.Remove(tab.ToString());icons.Remove(tab);scale.Remove(tab);audio.Remove(tab);
+        Surface.CloseTab(tab.ToString());rendererSpaces.Remove(tab);pages.Remove(tab.ToString());icons.Remove(tab);iconBytes.Remove(tab);scale.Remove(tab);audio.Remove(tab);
     }
     private (string Url,string Title) LocalDetails(TabState tab){
         var state=pages.GetValueOrDefault(tab.Id.ToString());
@@ -326,7 +328,7 @@ public partial class MainWindow : Window
             {
                 var (address,pageTitle)=LocalDetails(tab);
                 if(!privateMode&&IsWebUrl(address))
-                    Item("Star",L("Bookmark this page","将此页加入书签"),()=>{if(HasManagedPersistentLatch)return;store.AddBookmark(Space.Id,address,pageTitle);DrawShortcuts();});
+                    Item("Star",L("Add page to favorites","将此页加入收藏"),()=>AddTabToFavorites(tab,null));
                 Item("Search",L("Find in page","在页面中查找"),OpenFind,"Ctrl+F");
                 Item("Link",L("Copy URL","复制网址"),CopyActiveAddress,"Ctrl+Shift+C");
             }
@@ -477,33 +479,15 @@ public partial class MainWindow : Window
         }
         animateTabIndicator=active!=null && active.Id!=lastActiveIndicator;
         lastActiveIndicator=active?.Id;
-        Favorites.Children.Clear();Pinned.Children.Clear();TabList.Children.Clear();
-        var favs=VisibleTabs(Space).Where(t=>t.Kind==TabKind.Favorite).ToList();
-        if(privateMode)
-        {
-            var note = new StackPanel { Margin = new Thickness(12,8,12,8) };
-            var title = Label(Space.Name,16);
-            title.FontWeight = FontWeights.SemiBold;
-            note.Children.Add(title);
-            var hint = Label(temporarySpaceWindow
-                ? L("Closing this window discards the Space, its tabs and site data. Downloaded files remain.",
-                    "关闭窗口后将丢弃此空间、标签页和站点数据。已下载的文件会保留。")
-                : L("Your activity is not being saved","你的浏览活动不会被保存"),12,"Secondary");
-            hint.TextWrapping = TextWrapping.Wrap;
-            hint.TextTrimming = TextTrimming.None;
-            note.Children.Add(hint);
-            Favorites.Children.Add(Rounded(note,"Hover",12));
-        }
-        else if(favs.Count==0) Favorites.Children.Add(DropHint(TabKind.Favorite));else{
-            var tiles=new UniformGrid{Columns=Math.Min(3,favs.Count)}; foreach(var t in favs)tiles.Children.Add(TabRow(t,true));Favorites.Children.Add(tiles);
-        }
+        Pinned.Children.Clear();TabList.Children.Clear();
+        if (privateMode || renderedFavorites != (Space.Id, Active?.Id, settings.Language)) RenderFavorites();
         Pinned.Visibility=privateMode?Visibility.Collapsed:Visibility.Visible;
         SpaceDock.Visibility=privateMode||HasManagedPersistentLatch?Visibility.Collapsed:Visibility.Visible;
         var pins=VisibleTabs(Space).Where(t=>t.Kind==TabKind.Pinned).ToList();
-        if(pins.Count==0)Pinned.Children.Add(DropHint(TabKind.Pinned));else foreach(var t in pins)Pinned.Children.Add(TabRow(t,false));
+        if(pins.Count==0)Pinned.Children.Add(DropHint(TabKind.Pinned));else foreach(var t in pins)Pinned.Children.Add(TabRow(t));
         var newTab=new Button{Content=Inline("Add",L("New Tab","新建标签页"),13,"LinoTextPrimary"),HorizontalContentAlignment=HorizontalAlignment.Left,Height=36};newTab.SetResourceReference(StyleProperty,"ChromeButton");newTab.Click+=(_,_)=>OpenLauncher();TabList.Children.Add(newTab);
-        foreach(var t in VisibleTabs(Space).Where(t=>t.Kind==TabKind.Normal)) TabList.Children.Add(TabRow(t,false));
-        if(!privateMode){WireDrop(Favorites,TabKind.Favorite);WireDrop(Pinned,TabKind.Pinned);}WireDrop(TabList,TabKind.Normal);WireDrop(RailScroll,TabKind.Normal);
+        foreach(var t in VisibleTabs(Space).Where(t=>t.Kind==TabKind.Normal)) TabList.Children.Add(TabRow(t));
+        if(!privateMode)WireDrop(Pinned,TabKind.Pinned);WireDrop(TabList,TabKind.Normal);WireDrop(RailScroll,TabKind.Normal);
         SpaceButtons.Children.Clear();
         foreach(var s in session.Spaces.Where(_=>!HasManagedPersistentLatch)){
             var emoji=SpaceEmoji.Create(s.Icon,20);
@@ -670,6 +654,6 @@ public partial class MainWindow : Window
         if(!OpenFloatingAddress(edit:true))OpenLauncher(edit:true);
     }
     private void EndAddressEdit(){addressEditingTarget=null;CloseAddressSuggestions();AddressEdit.Visibility=Visibility.Collapsed;AddressDisplay.Visibility=Visibility.Visible;AddressCopy.Visibility=Active==null?Visibility.Collapsed:Visibility.Visible;}
-    private void OpenLibrary(string section){if(ExcludesPublicIntegrations)return;if(section=="Downloads"){OpenDownloadsRail();return;}LibraryWindows.Show(this,store,Space.Id,section,url=>OpenUrl(url));DrawShortcuts();}
+    private void OpenLibrary(string section){if(ExcludesPublicIntegrations)return;if(section=="Downloads"){OpenDownloadsRail();return;}LibraryWindows.Show(this,store,Space.Id,section,url=>OpenUrl(url),()=>NotifySpaceBookmarksChanged(Space.Id));DrawShortcuts();}
     private void OpenSettings(){if(ExcludesPublicIntegrations)return;LibraryWindows.Settings(this,store,settings,Space,ProfileChanged);}
 }

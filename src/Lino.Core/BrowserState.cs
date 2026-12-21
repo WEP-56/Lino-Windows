@@ -84,6 +84,20 @@ public sealed class BrowserSettings
     public bool TabHoverPreviewEnabled { get; set; } = true;
 }
 
-public sealed record BookmarkEntry(string Url, string Title, DateTimeOffset AddedAt);
+public enum BookmarkNodeKind { Url = 0, Folder = 1 }
+
+public sealed record BookmarkNode(
+    Guid Id,
+    Guid SpaceId,
+    Guid? ParentId,
+    BookmarkNodeKind Kind,
+    string Title,
+    string? Url,
+    int Position,
+    bool Expanded,
+    DateTimeOffset UpdatedAt,
+    byte[]? FaviconPng = null);
+
+public sealed record BookmarkEntry(string Url, string Title, DateTimeOffset AddedAt, Guid Id);
 public sealed record HistoryEntry(string Url, string Title, int VisitCount, DateTimeOffset LastVisited);
 public sealed record DownloadEntry(Guid Id, Guid SpaceId, string Path, string Url, string State, long BytesReceived, long? TotalBytes, DateTimeOffset UpdatedAt);

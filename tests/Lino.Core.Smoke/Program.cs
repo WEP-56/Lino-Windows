@@ -319,6 +319,59 @@ try
           !AddressBar.TryValidateCustomEngine("Name","file:///tmp/{query}",out _) &&
           !AddressBar.TryValidateCustomEngine("Name","https://user:password@example.com?q={query}",out _) &&
           !AddressBar.TryValidateCustomEngine("Google","https://search.test/?q={query}",out _), "invalid or built-in shadowing search definitions rejected");
+    var treeFile=Path.Combine(dir,"BookmarksTree.db");
+    using (var treeStore=new BrowserStore(treeFile))
+    {
+        var treeSession=treeStore.LoadSession();
+        var spaceA=treeSession.Spaces[0];
+        var spaceB=new SpaceState{Name="Other Space"};
+        treeSession.Spaces.Add(spaceB);
+        treeStore.SaveSession(treeSession);
+
+        var workFolder=treeStore.CreateBookmarkFolder(spaceA.Id,"Work");
+        var docsFolder=treeStore.CreateBookmarkFolder(spaceA.Id,"Docs",workFolder.Id);
+        var b1=treeStore.AddBookmarkNode(spaceA.Id,"https://alpha.test/","Alpha",docsFolder.Id,[1,2,3,4]);
+        var b2=treeStore.AddBookmarkNode(spaceA.Id,"https://beta.test/","Beta");
+        var b3=treeStore.AddBookmarkNode(spaceA.Id,"https://gamma.test/","Gamma");
+        treeStore.AddBookmarkNode(spaceB.Id,"https://space-b.test/","Space B Only");
+
+        Check(treeStore.GetBookmarkTree(spaceA.Id).Count==5 && treeStore.GetBookmarkTree(spaceB.Id).Count==1 &&
+            treeStore.GetBookmarks(spaceA.Id).Count==3 && treeStore.GetBookmarks(spaceB.Id).Count==1,
+            "hierarchical bookmark tree is shared with bookmark search and isolated per Space");
+        Check(treeStore.GetBookmarkTree(spaceA.Id).Single(n=>n.Id==b1.Id).FaviconPng?.SequenceEqual(new byte[]{1,2,3,4})==true,
+            "bookmark favicon bytes persist without network fetches");
+
+        treeStore.SetBookmarkFolderExpanded(spaceA.Id,workFolder.Id,false);
+        Check(!treeStore.GetBookmarkTree(spaceA.Id).Single(n=>n.Id==workFolder.Id).Expanded,
+            "bookmark folder collapsed state persists");
+
+        Check(treeStore.RenameBookmarkNode(spaceA.Id,docsFolder.Id,"Guides") &&
+            treeStore.RenameBookmarkNode(spaceA.Id,b2.Id,"Beta Renamed","https://beta.test/v2") &&
+            treeStore.GetBookmarkTree(spaceA.Id).Single(n=>n.Id==docsFolder.Id).Title=="Guides" &&
+            treeStore.GetBookmarkTree(spaceA.Id).Single(n=>n.Id==b2.Id) is { Title:"Beta Renamed", Url:"https://beta.test/v2" },
+            "bookmark folder rename and bookmark title/URL edit persist");
+
+        Check(!treeStore.MoveBookmarkNode(spaceA.Id,workFolder.Id,docsFolder.Id,0) &&
+            !treeStore.MoveBookmarkNode(spaceA.Id,workFolder.Id,workFolder.Id,0),
+            "moving a folder into itself or a descendant is rejected");
+
+        Check(treeStore.MoveBookmarkNodeRelative(spaceA.Id,b3.Id,null,workFolder.Id,insertAfter:false) &&
+            treeStore.GetBookmarkTree(spaceA.Id).Where(n=>n.ParentId is null).Select(n=>n.Id).SequenceEqual(new[]{b3.Id,workFolder.Id,b2.Id}),
+            "drag reordering updates sibling positions deterministically");
+
+        Check(treeStore.MoveBookmarkNode(spaceA.Id,b2.Id,docsFolder.Id,0) &&
+            treeStore.GetBookmarkTree(spaceA.Id).Where(n=>n.ParentId==docsFolder.Id).Select(n=>n.Id).SequenceEqual(new[]{b2.Id,b1.Id}),
+            "moving a bookmark into a nested folder updates parent and order");
+
+        Check(treeStore.RemoveBookmarkNode(spaceA.Id,workFolder.Id) &&
+            treeStore.GetBookmarkTree(spaceA.Id).Select(n=>n.Id).SequenceEqual(new[]{b3.Id}),
+            "deleting a folder cascades recursively to nested subfolders and bookmarks");
+
+        treeSession.Spaces.Remove(spaceB);
+        treeStore.SaveSession(treeSession);
+        Check(treeStore.GetBookmarkTree(spaceB.Id).Count==0 && treeStore.GetBookmarkTree(spaceA.Id).Count==1,
+            "deleting a Space cascades only its own bookmark tree");
+    }
     Console.WriteLine($"{checks} checks passed");
 }
 finally {Directory.Delete(dir,true);}

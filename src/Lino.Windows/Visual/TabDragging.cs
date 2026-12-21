@@ -53,7 +53,7 @@ public partial class MainWindow
             bool completed=false;
             try
             {
-                result=DragDrop.DoDragDrop(row,new DataObject(DragFormat,drag.Token),DragDropEffects.Move);
+                result=DragDrop.DoDragDrop(row,new DataObject(DragFormat,drag.Token),DragDropEffects.Move|DragDropEffects.Copy);
                 completed=true;
             }
             catch(ExternalException) { /* OLE interrupted the gesture; do not detach. */ }

@@ -16,7 +16,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  RELEASE_VERSION: '0.1.14'
+  RELEASE_VERSION: '0.1.15'
   VELOPACK_VERSION: '1.2.161'
 
 jobs:
@@ -210,21 +210,13 @@ jobs:
           - Requires **Windows 11 x64** and the **Microsoft Edge WebView2 Evergreen Runtime**. .NET is included.
           - Run **Setup.exe**, choose or edit an installation folder, then select Install. Existing installations keep their registered location; uninstall and reinstall to move the application. Portable is unchanged: extract **Portable.zip** and run **LinoBrowser.exe**; it still uses the normal per-user browser data folder.
           - This release does **not** check for or apply automatic updates.
-          ### New in 0.1.14
-          - Restores the softer standard Windows Mica with the established custom caption. Material is reapplied after actual layout and sidebar/window changes; the duplicate native caption and strong Mica Alt tint are removed. Snap and solid fullscreen fallback remain available.
-          - Retains the original native WebView2 renderer with square webpage corners and the independent workspace shadow, avoiding aliased GDI clip artifacts and capture-renderer DRM/performance regressions.
-          - Tab close buttons stay visible and clickable during row hover and keyboard focus, including real browser-title refreshes; they hide and cease hit-testing when focus and pointer leave.
-          - Retires the experimental Acrylic companion-window menu implementation after native compositor probes could not demonstrate real background transmission. App-owned menus retain their opaque Fluent design and native keyboard/accessibility; OS/WebView2 menus are unchanged. Removes the redundant main-chrome settings gear while retaining the browser menu and keyboard shortcut.
+          ### New in 0.1.15
+          - Sidebar favorites and the bookmark manager now share a per-Space folder tree. Opening a favorite creates a normal tab. Closing that tab keeps the bookmark.
+          - Organize bookmarks with nested folders and drag and drop. HTML and Chromium imports preserve folder paths.
+          - Refresh Windows Mica after startup, theme changes and window reactivation.
 
-          ### Included from 0.1.13
-          - Five basic advanced proxy protocols: VLESS, VMess, Shadowsocks AEAD, Trojan and Hysteria2; protected saved nodes; manual local/HTTPS subscription import and refresh, session HTTPS/SOCKS5 authentication, persistent protected Space routing and named HTTP-to-VLESS TCP chains.
-          - Managed routing supports explicit selection or acquisition of the pinned official [sing-box 1.14.7 Windows x64 ZIP](https://github.com/SagerNet/sing-box/releases/tag/v1.14.7). Runtime is verified and cached, not bundled. No unrestricted transports, arbitrary config, all possible chain combinations, or background subscription refresh.
-          - Per-Space WebRTC protection, local-font permission restriction, opt-in fixed proxy exit-zone lookup, narrow responsive layout, and independent protected password vault with explicitly approved HTTPS form filling. This is not full device fingerprint emulation or an independent passkey provider.
-          - Local Agent now supports explicitly approved visible-page read, click, fill, scroll, standard select/check, and bounded GET navigation. No arbitrary evaluation, credential access, or unattended browsing.
-          - Native tab/link drag and cross-window transfer, background tab sleep and hover previews, verified media-card PiP and settled-probe recovery, expanded audited ad filtering, Windows Mica and native menu/toolbar refinement. Tab transfers recreate the renderer; preview memory reports associated/shared process working set, not exclusive bytes.
-          - Development code checkpoint dab792b passed [20/20 Windows main jobs](https://github.com/WEP-56/Lino-Windows/actions/runs/50722259397) and four canonical managed proxy workflows, including [HTTP-to-VLESS native data and confirmation](https://github.com/WEP-56/Lino-Windows/actions/runs/50722259418). See [feature scope and remaining gaps](https://github.com/WEP-56/Lino-Windows/blob/main/docs/reference/WINDOWS-PARITY-STATUS.md).
-          - Native Windows desktop appearance and interaction still need hands-on feedback. Virtual WebAuthn interoperability was verified; native Windows Hello and physical security keys were not.
-          - On disposable Windows CI, Setup installed into a test directory and the Portable package extracted. Both shipped payloads were checked against the build, and both packaged Agent helpers replied to `help`. This is not a real desktop visual test, an upgrade/rollback test, or a claim of complete macOS feature parity. See the repository testing and porting notes for scope and open gaps.
+          **Before upgrading:** Legacy favorites and bookmarks are not migrated. Save any URLs you need before upgrading.
+
           - Use the matching **Source code** archive linked on this tag for the GPL-3.0 corresponding source. `SHA256SUMS.txt` records the two downloads' checksums; it is not a publisher signature.
           NOTES
           printf '\n[Download the exact tagged corresponding source (%s)](%s/%s/archive/refs/tags/%s.zip).\n' \
