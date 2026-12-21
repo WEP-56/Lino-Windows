@@ -114,7 +114,7 @@ static partial class Program
             {
                 UseShellExecute=false, RedirectStandardInput=true,RedirectStandardOutput=true,CreateNoWindow=true
             }) ?? throw new InvalidOperationException("Could not start the shipping Agent helper.");
-            using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(110));
+            using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(145));
             var token=timeout.Token;
             int rpcId=0;
             try
@@ -122,7 +122,7 @@ static partial class Program
                 var init=await Exchange("initialize",new JsonObject { ["protocolVersion"]="2025-06-18" });
                 Check(init["result"]?["protocolVersion"] is not null,"real shipping MCP initialized over stdio");
                 var advertised=(await Exchange("tools/list",new JsonObject()))["result"]?["tools"] as JsonArray;
-                Check(advertised is not null && new[]{"lino_request_page_read","lino_request_page_click","lino_request_page_fill","lino_request_page_scroll","lino_request_page_select","lino_request_page_check","lino_page_result"}.All(
+                Check(advertised is not null && new[]{"lino_request_page_read","lino_request_page_click","lino_request_page_fill","lino_request_page_scroll","lino_request_page_select","lino_request_page_check","lino_request_page_goto","lino_page_result"}.All(
                     name=>advertised.Any(tool=>(string?)tool?["name"]==name)),"shipping MCP advertises page tools");
                 await ExpectTool("lino_request_page_read",Args(),true,"[SESSION_REQUIRED]");
                 await ExpectTool("lino_connect",new JsonObject(),false,"Nothing was granted yet.");
@@ -220,12 +220,48 @@ static partial class Program
                     await view.CoreWebView2.ExecuteScriptAsync("document.getElementById('format').options[0].value='changed'");
                 });
                 Check(state.Title=="Agent checked false","stale changed option did not dispatch");
+                var dest=server.Origin+"/agent-goto-destination";
+                string publicDestination="https://example.com/approved-goto";
+                // A public syntactically valid URL is confirmed verbatim, but must
+                // never be contacted in this fixture: the person declines it.
+                await McpProposal("lino_request_page_goto",GotoArgs(publicDestination),false,true,"[PAGE_DECLINED]",()=>{
+                    Check(PromptContainsExact(publicDestination),"public exact URL is present in the owned confirmation");
+                    return Task.CompletedTask;
+                });
+                Check(state.Title=="Agent checked false","public navigation declined without changing the tab");
+                cooldown.SetValue(null,null);
+                var badPort=new UriBuilder(server.Origin){Port=new Uri(server.Origin).Port==65535?65534:65535};
+                await ExpectTool("lino_request_page_goto",GotoArgs(badPort.Uri.AbsoluteUri),true,"[PAGE_UNAVAILABLE]");
+                Check(OwnPrompt(owner)==0,"different local port denied before prompting");
+                int requestsBefore=server.RequestsFor("/agent-goto-destination");
+                await McpProposal("lino_request_page_goto",GotoArgs(dest),false,true,"[PAGE_DECLINED]",()=>{
+                    Check(PromptContainsExact(dest)&&server.RequestsFor("/agent-goto-destination")==requestsBefore,
+                        "exact owned URL shown and no request before approval");
+                    return Task.CompletedTask;
+                });
+                Check(server.RequestsFor("/agent-goto-destination")==requestsBefore&&state.Title=="Agent checked false","declined goto no native request");
+                await McpProposal("lino_request_page_goto",GotoArgs(dest),true,true,"[PAGE_UNAVAILABLE]",async()=>{
+                    Check(PromptContainsExact(dest),"stale proposal still displays original exact URL");
+                    surface.Navigate(server.Origin+"/agent-goto-stale");
+                    await Until(()=>state is {IsLoading:false,Error:null,Title:"Agent goto stale document"},"owned tab document changed while consent pending");
+                });
+                Check(server.RequestsFor("/agent-goto-destination")==requestsBefore&&state.Title=="Agent goto stale document","approved stale goto did not navigate");
+                string navigationReceipt=await McpProposal("lino_request_page_goto",GotoArgs(dest),true,false,"approved navigation was dispatched",()=>{
+                    Check(PromptContainsExact(dest)&&server.RequestsFor("/agent-goto-destination")==requestsBefore,
+                        "no destination request until explicit consent");
+                    return Task.CompletedTask;
+                });
+                await Until(()=>state is {IsLoading:false,Error:null,Title:"Agent goto destination"}&&state.TabId==tab && state.Url==dest,
+                    "approved native GET navigation reached exact owned URL");
+                Check(server.RequestsFor("/agent-goto-destination")==requestsBefore+1&&server.MethodFor("/agent-goto-destination")=="GET"&&
+                    !navigationReceipt.Contains("AGENT-GOTO-CONTENT-NOT-IN-RECEIPT"),"one real destination request, no automatic content read");
+                await McpProposal("lino_request_page_read",Args(),true,false,"AGENT-GOTO-CONTENT-NOT-IN-RECEIPT");
                 await ExpectTool("lino_disconnect",new JsonObject(),false,"Local connection revoked.");
                 await ExpectTool("lino_request_page_read",Args(),true,"[SESSION_REQUIRED]");
                 client.StandardInput.Close();
                 await client.WaitForExitAsync(token);
                 Check(client.ExitCode==0,"shipping MCP shutdown completes");
-                Console.WriteLine("PASS shipping lino-agent stdio: real native connection, page read/click/fill, one-time result receipts, scoped same-origin navigation, exact viewport scroll, single-select/checkbox, stale choice rejection, fresh refs and revoke.");
+                Console.WriteLine("PASS shipping lino-agent stdio: real native connection, page read/click/fill, one-time result receipts, scoped same-origin navigation, exact viewport scroll, single-select/checkbox, stale choice rejection, consented direct goto and stale denial, fresh refs and revoke.");
             }
             finally
             {
@@ -238,6 +274,23 @@ static partial class Program
                 var args=Args(Guid.Parse((string)control["target"]!));
                 args["choice"]=control["choices"]!.AsArray().Single(c=>(string?)c?["label"]==label)!["choice"]!.DeepClone();
                 return args;
+            }
+            JsonObject GotoArgs(string destination)
+            {
+                var args=Args();args["url"]=destination;return args;
+            }
+            bool PromptContainsExact(string address)
+            {
+                nint dialog=OwnPrompt(owner);
+                if(dialog==0)return false;
+                for(nint child=FixtureGetWindow(dialog,5);child!=0;child=FixtureGetWindow(child,2))
+                {
+                    var text=new System.Text.StringBuilder(2048);
+                    FixtureGetWindowText(child,text,text.Capacity);
+                    if(text.ToString().Split(new[]{'\n','\r'},StringSplitOptions.RemoveEmptyEntries).Contains(address,StringComparer.Ordinal))
+                        return true;
+                }
+                return false;
             }
             JsonObject ScrollArgs(string direction)
             {

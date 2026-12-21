@@ -80,7 +80,7 @@ int calls = 0;
 Task<JsonObject> Call(JsonObject req) { calls++; return Task.FromResult(AgentContract.Query(req, spaces)); }
 Task<JsonObject?> Rpc(string json) => Mcp.Handle(JsonNode.Parse(json), Call);
 Check(await Rpc("""{"jsonrpc":"2.0","method":"notifications/initialized"}""") == null, "notification");
-Check((await Rpc("""{"jsonrpc":"2.0","id":"abc","method":"tools/list"}"""))!["result"]!["tools"]!.AsArray().Count == 16, "advertised tools including explicit connect and disconnect");
+Check((await Rpc("""{"jsonrpc":"2.0","id":"abc","method":"tools/list"}"""))!["result"]!["tools"]!.AsArray().Count == 17, "advertised tools including explicit connect and disconnect");
 Check((await Rpc("""{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"lino_tab","arguments":{"action":"list","space":"s1"}}}"""))!["result"]!["content"]![0]!["text"]?.ToString().Contains("sub.example") == true, "MCP reads actual scope");
 Check((await Rpc("""{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"lino_tab","arguments":{"action":"open"}}}"""))!["error"] != null && calls == 1,"read-only method boundary");
 var focusArgs = new JsonObject {
@@ -227,6 +227,25 @@ choiceArgs["checked"]="true";forwarded=null;
 Check((await FocusRpc(choiceArgs,"lino_request_page_check"))!["error"]!=null&&forwarded is null,"string state rejected");
 choiceArgs["checked"]=false;choiceArgs["selector"]="#private";forwarded=null;
 Check((await FocusRpc(choiceArgs,"lino_request_page_check"))!["error"]!=null&&forwarded is null,"arbitrary checkbox selector rejected");
+var gotoArgs=new JsonObject { ["space"]=focusArgs["space"]!.DeepClone(),["tab"]=focusArgs["tab"]!.DeepClone(),["url"]="https://example.com/docs/start" };
+await FocusRpc(gotoArgs,"lino_request_page_goto");
+Check((string?)forwarded?["method"]=="page.request_goto"&&AgentContract.ReadPageRequest(forwarded!,out var go)&&
+    go is {Address:"https://example.com/docs/start",Target:null,Value:null},"strict navigation proposal");
+foreach(string forbidden in new[]{"file:///C:/tmp.txt","data:text/plain,a","javascript:alert(1)","http://192.168.1.1/",
+    "https://alice:pass@example.com/","https://example.com/?token=hidden","https://example.com/#secret",
+    "https://example.com/%2e%2e/","https://example.com/private-key/","https://EXAMPLE.COM/","https://example.com:443/",
+    "https://localhost/","http://printer.local/","http://example.com:8080/","https://[::1]/"})
+{
+    gotoArgs["url"]=forbidden;forwarded=null;
+    Check((await FocusRpc(gotoArgs,"lino_request_page_goto"))!["error"]!=null&&forwarded is null,"unsafe or ambiguous navigation URL rejected");
+}
+Check(AgentContract.ReadPageAddress(JsonValue.Create("http://example.com/public"),out _) &&
+    AgentContract.PageAddressAllowedFrom("http://127.0.0.1:54321/current","http://127.0.0.1:54321/next") &&
+    !AgentContract.PageAddressAllowedFrom("https://example.com/","http://127.0.0.1:54321/next") &&
+    !AgentContract.PageAddressAllowedFrom("http://127.0.0.1:54321/current","http://127.0.0.1:54322/next"),
+    "only existing exact loopback origin admitted; no local port pivot");
+gotoArgs["url"]="https://example.com/docs/start";gotoArgs["observe"]="read";forwarded=null;
+Check((await FocusRpc(gotoArgs,"lino_request_page_goto"))!["error"]!=null&&forwarded is null,"goto cannot request automatic read");
 using var ms = new MemoryStream();
 await AgentContract.WriteAsync(ms,list,AgentContract.ReplyLimit,default); ms.Position=0;
 Check(JsonNode.DeepEquals(list,await AgentContract.ReadAsync(ms,AgentContract.ReplyLimit,default)),"frame round trip");

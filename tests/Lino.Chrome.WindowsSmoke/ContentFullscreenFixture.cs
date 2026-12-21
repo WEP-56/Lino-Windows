@@ -10,6 +10,10 @@ sealed class ContentFullscreenFixture : IDisposable
     readonly TcpListener listener = new(IPAddress.Loopback,0);
     readonly CancellationTokenSource stop = new();
     int documentRequests;
+    readonly System.Collections.Concurrent.ConcurrentDictionary<string,int> pathRequests=new();
+    public int RequestsFor(string path)=>pathRequests.GetValueOrDefault(path);
+    readonly System.Collections.Concurrent.ConcurrentDictionary<string,string> pathMethods=new();
+    public string? MethodFor(string path)=>pathMethods.GetValueOrDefault(path);
     public string Origin { get; }
     public int DocumentRequests => Volatile.Read(ref documentRequests);
 
@@ -44,6 +48,11 @@ sealed class ContentFullscreenFixture : IDisposable
                 while ((await reader.ReadLineAsync(token)) is { Length: >0 }) { }
                 var destination = start.Split(' ',3).ElementAtOrDefault(1);
                 if(destination!="/favicon.ico") Interlocked.Increment(ref documentRequests);
+                if(destination is not null)
+                {
+                    pathMethods[destination]=start.Split(' ',3)[0];
+                    pathRequests.AddOrUpdate(destination,1,(_,count)=>count+1);
+                }
                 string contents = destination == "/fullscreen" ? """
                     <!doctype html><meta charset=utf-8><title>Fullscreen fixture ready</title>
                     <style>body{font:18px sans-serif;margin:40px}main{background:#eef3fa;padding:30px}
@@ -87,6 +96,10 @@ sealed class ContentFullscreenFixture : IDisposable
                     <a href="https://example.invalid/">Foreign link</a>
                     """ : destination=="/agent-navigation-destination" ?
                     "<!doctype html><title>Agent navigation destination</title><p>AGENT-NAVIGATION-DESTINATION</p>"
+                    : destination=="/agent-goto-destination" ?
+                    "<!doctype html><title>Agent goto destination</title><p>AGENT-GOTO-CONTENT-NOT-IN-RECEIPT</p>"
+                    : destination=="/agent-goto-stale" ?
+                    "<!doctype html><title>Agent goto stale document</title><p>Owned stale document</p>"
                     : destination=="/agent-choice" ? """
                     <!doctype html><meta charset=utf-8><title>Agent choice ready</title>
                     <p>AGENT-CHOICE-READY</p>

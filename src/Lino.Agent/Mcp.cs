@@ -66,10 +66,10 @@ internal static class Mcp
             case "tools/list": return Result(new { tools = new object[] {
                 Tool("lino_space","List Spaces in the opted-in local browser.",false),
                 Tool("lino_tab","List tab titles and site origins in a Space; defaults to the selected Space.",true), FocusTool(false), FocusTool(true), FocusTool(false,close:true),
-                ConnectionTool(false),ConnectionTool(true),BlankTabTool(),AddressDraftTool(), PageTool("read"), PageTool("click"), PageTool("fill"), PageTool("scroll"), PageTool("select"), PageTool("check"), PageResultTool() } });
+                ConnectionTool(false),ConnectionTool(true),BlankTabTool(),AddressDraftTool(), PageTool("read"), PageTool("click"), PageTool("fill"), PageTool("scroll"), PageTool("select"), PageTool("check"), PageTool("goto"), PageResultTool() } });
             case "tools/call":
                 if (req["params"] is not JsonObject p || Str(p["name"]) is not string tool ||
-                    tool is not ("lino_space" or "lino_tab" or "lino_request_tab_focus" or "lino_request_find_in_page" or "lino_request_tab_close" or "lino_connect" or "lino_disconnect" or "lino_request_blank_tab" or "lino_request_address_draft" or "lino_request_page_read" or "lino_request_page_click" or "lino_request_page_fill" or "lino_request_page_scroll" or "lino_request_page_select" or "lino_request_page_check" or "lino_page_result")) return Error(id, -32602, "Unknown tool.");
+                    tool is not ("lino_space" or "lino_tab" or "lino_request_tab_focus" or "lino_request_find_in_page" or "lino_request_tab_close" or "lino_connect" or "lino_disconnect" or "lino_request_blank_tab" or "lino_request_address_draft" or "lino_request_page_read" or "lino_request_page_click" or "lino_request_page_fill" or "lino_request_page_scroll" or "lino_request_page_select" or "lino_request_page_check" or "lino_request_page_goto" or "lino_page_result")) return Error(id, -32602, "Unknown tool.");
                 if (p.ContainsKey("arguments") && p["arguments"] is not JsonObject) return Error(id, -32602, "Invalid arguments.");
                 var args = p["arguments"] as JsonObject ?? new();
                 if (tool is "lino_connect" or "lino_disconnect")
@@ -85,13 +85,13 @@ internal static class Mcp
                         return Error(id,-32602,"Provide the full page-action receipt ID.");
                     return ToolResult(await call(new JsonObject { ["method"]="page.result",["receipt"]=args["receipt"]!.DeepClone() }));
                 }
-                if(tool is "lino_request_page_read" or "lino_request_page_click" or "lino_request_page_fill" or "lino_request_page_scroll" or "lino_request_page_select" or "lino_request_page_check")
+                if(tool is "lino_request_page_read" or "lino_request_page_click" or "lino_request_page_fill" or "lino_request_page_scroll" or "lino_request_page_select" or "lino_request_page_check" or "lino_request_page_goto")
                 {
                     var proposal=(JsonObject)args.DeepClone();
                     if(proposal.ContainsKey("method"))return Error(id,-32602,"Unexpected method argument.");
                     proposal["method"]=tool=="lino_request_page_read"?"page.request_read":
-                        tool=="lino_request_page_click"?"page.request_click":tool=="lino_request_page_fill"?"page.request_fill":tool=="lino_request_page_select"?"page.request_select":tool=="lino_request_page_check"?"page.request_check":"page.request_scroll";
-                    if(!AgentContract.ReadPageRequest(proposal,out _))return Error(id,-32602,"Provide the exact Space, tab and applicable control ID/value or scroll direction.");
+                        tool=="lino_request_page_click"?"page.request_click":tool=="lino_request_page_fill"?"page.request_fill":tool=="lino_request_page_select"?"page.request_select":tool=="lino_request_page_check"?"page.request_check":tool=="lino_request_page_goto"?"page.request_goto":"page.request_scroll";
+                    if(!AgentContract.ReadPageRequest(proposal,out _))return Error(id,-32602,"Provide the exact Space, tab and applicable control ID/value, scroll direction or canonical URL.");
                     return ToolResult(await call(proposal));
                 }
                 if(tool=="lino_request_address_draft")
@@ -150,6 +150,7 @@ internal static class Mcp
         if(operation is "click" or "fill" or "select" or "check")props["target"]=id;
         if(operation=="select")props["choice"]=id;
         if(operation=="check")props["checked"]=new { type="boolean" };
+        if(operation=="goto")props["url"]=new { type="string",maxLength=AgentContract.MaxAddressDraft };
         if(operation=="scroll")props["direction"]=new { type="string",@enum=new[]{"up","down"} };
         if(operation=="fill")props["value"]=new { type="string",maxLength=AgentContract.MaxPageValue };
         return new {
@@ -162,6 +163,8 @@ internal static class Mcp
                 "Request one explicit confirmation to scroll the active ordinary top-level viewport up or down by 400 CSS pixels. No selectors or arbitrary deltas. Read again for new controls; poll the receipt and never retry automatically.":
                 operation=="select"?
                 "Request one explicit confirmation to choose one option by exact choice ID from a visible, ordinary single-select control in the latest approved read. No option values or selectors. The website may react. Poll the receipt; never retry automatically.":
+                operation=="goto"?
+                "Request one explicit confirmation to navigate the active ordinary tab to the exact canonical HTTP(S) URL shown to the person. No URI credentials, queries, fragments, encoded paths, or local destinations (except the exact existing loopback origin). Website redirects are possible; no automatic page read, follow-up, history or replay. Poll the receipt; never retry automatically.":
                 operation=="check"?
                 "Request one explicit confirmation to set a visible ordinary checkbox to the exact desired boolean state, from the latest approved read. The website may react. Poll the receipt; never retry automatically.":
                 "Request one explicit confirmation to fill one visible ordinary text/search field from the latest approved read. No passwords, secrets or submission. The website may react to input. Poll the receipt; never retry automatically.",

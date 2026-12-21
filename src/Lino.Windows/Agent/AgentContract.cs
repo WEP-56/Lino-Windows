@@ -48,17 +48,17 @@ internal static class AgentContract
 
 
     internal const int MaxPageValue=240, PageScrollPixels=400;
-    internal sealed record PageRequest(string Method,Guid Space,Guid Tab,Guid? Target,string? Value,string? Direction=null,Guid? Choice=null,bool? Checked=null);
-    internal static bool IsPageRequest(string method) => method is "page.request_read" or "page.request_click" or "page.request_fill" or "page.request_scroll" or "page.request_select" or "page.request_check" or "page.result";
+    internal sealed record PageRequest(string Method,Guid Space,Guid Tab,Guid? Target,string? Value,string? Direction=null,Guid? Choice=null,bool? Checked=null,string? Address=null);
+    internal static bool IsPageRequest(string method) => method is "page.request_read" or "page.request_click" or "page.request_fill" or "page.request_scroll" or "page.request_select" or "page.request_check" or "page.request_goto" or "page.result";
     internal static bool ReadPageRequest(JsonObject req,out PageRequest? proposal)
     {
         proposal=null;
         if (req["method"] is not JsonValue m || !m.TryGetValue<string>(out var method) ||
             !IsPageRequest(method) || method=="page.result") return false;
-        bool read=method=="page.request_read",fill=method=="page.request_fill",scroll=method=="page.request_scroll",select=method=="page.request_select",check=method=="page.request_check";
+        bool read=method=="page.request_read",fill=method=="page.request_fill",scroll=method=="page.request_scroll",select=method=="page.request_select",check=method=="page.request_check",go=method=="page.request_goto";
         if (req.Count!=(read?3:fill||select||check?5:4) || !ReadId(req["space"],out var space) || !ReadId(req["tab"],out var tab))return false;
         Guid? target=null;
-        if(!read&&!scroll)
+        if(!read&&!scroll&&!go)
         {
             if(!ReadId(req["target"],out var id))return false;
             target=id;
@@ -95,7 +95,13 @@ internal static class AgentContract
             if(req["checked"] is not JsonValue checkedValue || !checkedValue.TryGetValue<bool>(out bool state))return false;
             desired=state;
         }
-        proposal=new(method,space,tab,target,value,direction,choice,desired);
+        string? address=null;
+        if(go)
+        {
+            if(!ReadPageAddress(req["url"],out var destination))return false;
+            address=destination;
+        }
+        proposal=new(method,space,tab,target,value,direction,choice,desired,address);
         return true;
     }
 
@@ -141,6 +147,44 @@ internal static class AgentContract
         if (!visible) return false;
         query = text;
         return true;
+    }
+
+    // A narrowly scoped direct GET navigation target, not an arbitrary URI.
+    // Queries/fragments and encoded paths are refused because those can contain
+    // credentials, OAuth responses or ambiguous hidden content. Canonical ASCII
+    // is shown verbatim in the consent UI; no URL from a read is substituted.
+    internal static bool ReadPageAddress(JsonNode? node,out string address)
+    {
+        address="";
+        if(node is not JsonValue v || !v.TryGetValue<string>(out var text) || text is null ||
+            text.Length>MaxAddressDraft || !Uri.TryCreate(text,UriKind.Absolute,out var uri) ||
+            uri.AbsoluteUri!=text || uri.Scheme is not ("http" or "https") || uri.UserInfo.Length!=0 ||
+            text.Any(c=>c is < '!' or > '~' or '\\' or '%' or '?' or '#') ||
+            uri.AbsolutePath.Contains("//",StringComparison.Ordinal) ||
+            uri.AbsolutePath.Any(c=>!char.IsAsciiLetterOrDigit(c) && c is not ('/' or '-' or '_' or '.' or '~')))
+            return false;
+        var parts=uri.AbsolutePath.Split('/',StringSplitOptions.RemoveEmptyEntries);
+        if(parts.Any(part=>part.Length>96 || System.Text.RegularExpressions.Regex.IsMatch(part,
+            @"passw|secret|token|credential|one.time|oauth|session|reset.password|api.key|private.key",System.Text.RegularExpressions.RegexOptions.IgnoreCase|System.Text.RegularExpressions.RegexOptions.CultureInvariant)))
+            return false;
+        // Same-origin loopback is additionally checked against the current
+        // document by the browser, so a client cannot probe another local port.
+        if(uri.Scheme=="http" && uri.Host=="127.0.0.1" && uri.IsLoopback)
+        {address=text;return true;}
+        if(!uri.IsDefaultPort || uri.HostNameType!=UriHostNameType.Dns)return false;
+        // Reuse the strict public-DNS-shaped address grammar. This is a
+        // syntactic restriction, not a guarantee about DNS or HTTP redirects.
+        string https=uri.Scheme=="https"?text:"https://"+text["http://".Length..];
+        if(!ReadAddressDraft(JsonValue.Create(https),out _))return false;
+        address=text;return true;
+    }
+
+    internal static bool PageAddressAllowedFrom(string source,string destination)
+    {
+        if(!ReadPageAddress(JsonValue.Create(destination),out _) ||
+           !Uri.TryCreate(source,UriKind.Absolute,out var from) ||
+           !Uri.TryCreate(destination,UriKind.Absolute,out var to))return false;
+        return !to.IsLoopback || (from.Scheme==to.Scheme && from.Host==to.Host && from.Port==to.Port);
     }
 
     internal const int MaxAddressDraft = 384;

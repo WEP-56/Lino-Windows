@@ -64,7 +64,7 @@ public partial class MainWindow
             return (reply,null);
         }
         if (!AgentContract.ReadPageRequest(request,out var proposal) || proposal is null)
-            return (AgentContract.Error("INVALID_PARAMS","Provide only the exact Space, tab and applicable control ID/value or scroll direction."),null);
+            return (AgentContract.Error("INVALID_PARAMS","Provide only the exact Space, tab and applicable control ID/value, scroll direction or canonical URL."),null);
         if (proposal.Space!=grantedSpace || agentHost is not { } host || agentFocusPending ||
             agentPageFinishedAt is { } last && agentPageNow()-last<2000)
             return (unavailable,null);
@@ -90,8 +90,9 @@ public partial class MainWindow
         TabSurface.AgentPageControl? control=null;
         TabSurface.AgentPageChoice? option=null;
         long? targetUntil=null;
-        bool read=proposal.Method=="page.request_read",scroll=proposal.Method=="page.request_scroll";
-        if(!read&&!scroll)
+        bool read=proposal.Method=="page.request_read",scroll=proposal.Method=="page.request_scroll",go=proposal.Method=="page.request_goto";
+        if(go && !AgentContract.PageAddressAllowedFrom(document.Url,proposal.Address!))return (unavailable,null);
+        if(!read&&!scroll&&!go)
         {
             if(agentPageSelection is not { } selection || selection.Claim!=claim ||
                 agentPageNow()>=selection.Until || !selection.Current() ||
@@ -132,6 +133,9 @@ public partial class MainWindow
                     : scroll
                         ? L($"Scroll {proposal.Direction} by {AgentContract.PageScrollPixels} CSS pixels in this top-level page?\n\n{title}\n{site}\n\nThe site may react to scrolling.",
                             $"在当前网页中{(proposal.Direction=="up"?"向上":"向下")}滚动 {AgentContract.PageScrollPixels} CSS 像素？\n\n{title}\n{site}\n\n网站可能响应滚动操作。")
+                    : go
+                        ? L($"Navigate the current tab to this exact address?\n\n{proposal.Address}\n\nCurrent page: {title}\n{site}\n\nThe destination can load content and redirect. No page contents will be shared by this action.",
+                            $"将当前标签页导航到此确切网址？\n\n{proposal.Address}\n\n当前网页：{title}\n{site}\n\n目标网站可能加载内容并重定向。本次操作不会共享网页内容。")
                     : option is not null
                         ? L($"Choose this option in the visible dropdown?\n\nControl: {control!.Label}\nOption: {option.Label}\n{title}\n{site}\n\nThe website may respond to the selection.",
                             $"在可见下拉框中选择此选项？\n\n控件：{control!.Label}\n选项：{option.Label}\n{title}\n{site}\n\n网站可能响应此选择。")
@@ -172,6 +176,14 @@ public partial class MainWindow
                     // WaitAsync cannot cancel queued native CDP calls. Carry a
                     // deadline into isolated JS so a late call cannot click or fill.
                     long deadline=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()+budget;
+                    if(go)
+                    {
+                        bool dispatched=w.Surface.NavigateAgentPage(document,proposal.Address!,Approved);
+                        work.Reply=dispatched ? new JsonObject { ["ok"]=true,["status"]="completed",
+                            ["text"]="The approved navigation was dispatched. Destination loading or redirects were not verified. No page content was read; a new read requires separate approval." }
+                            : AgentContract.Error("PAGE_STALE","The page changed, or navigation could not be dispatched. Do not retry automatically.");
+                        return;
+                    }
                     if(scroll)
                     {
                         int? moved=await w.Surface.ScrollAgentPageAsync(document,proposal.Direction!,deadline,Approved);
