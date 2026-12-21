@@ -16,7 +16,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  RELEASE_VERSION: '0.1.12'
+  RELEASE_VERSION: '0.1.13'
   VELOPACK_VERSION: '1.2.161'
 
 jobs:
@@ -210,8 +210,14 @@ jobs:
           - Requires **Windows 11 x64** and the **Microsoft Edge WebView2 Evergreen Runtime**. .NET is included.
           - Run **Setup.exe** to install, or extract **Portable.zip** and run **LinoBrowser.exe**. Portable does not require installation but still uses the normal per-user Lino browser data folder.
           - This release does **not** check for or apply automatic updates.
-          - Experimental managed proxy modes require manually selecting the official [sing-box 1.14.7 Windows x64 ZIP](https://github.com/SagerNet/sing-box/releases/tag/v1.14.7); sing-box is not bundled or downloaded by Lino. Remote subscription refresh, the full macOS proxy protocol catalog, and managed HTTPS upstream credential entry are not available.
-          - Local Agent access requires explicit approval in Lino and does not offer unattended browsing or direct page-content control. Native Windows desktop appearance and interaction still need hands-on feedback.
+          ### New in 0.1.13
+          - Five basic advanced proxy protocols: VLESS, VMess, Shadowsocks AEAD, Trojan and Hysteria2; protected saved nodes; manual local/HTTPS subscription import and refresh, session HTTPS/SOCKS5 authentication, persistent protected Space routing and named HTTP-to-VLESS TCP chains.
+          - Managed routing supports explicit selection or acquisition of the pinned official [sing-box 1.14.7 Windows x64 ZIP](https://github.com/SagerNet/sing-box/releases/tag/v1.14.7). Runtime is verified and cached, not bundled. No unrestricted transports, arbitrary config, all possible chain combinations, or background subscription refresh.
+          - Per-Space WebRTC protection, local-font permission restriction, opt-in fixed proxy exit-zone lookup, narrow responsive layout, and independent protected password vault with explicitly approved HTTPS form filling. This is not full device fingerprint emulation or an independent passkey provider.
+          - Local Agent now supports explicitly approved visible-page read, click, fill, scroll, standard select/check, and bounded GET navigation. No arbitrary evaluation, credential access, or unattended browsing.
+          - Native tab/link drag and cross-window transfer, background tab sleep and hover previews, verified media-card PiP and settled-probe recovery, expanded audited ad filtering, Windows Mica and native menu/toolbar refinement. Tab transfers recreate the renderer; preview memory reports associated/shared process working set, not exclusive bytes.
+          - Development code checkpoint dab792b passed [20/20 Windows main jobs](https://github.com/WEP-56/Lino-Windows/actions/runs/50722259397) and four canonical managed proxy workflows, including [HTTP-to-VLESS native data and confirmation](https://github.com/WEP-56/Lino-Windows/actions/runs/50722259418). See [feature scope and remaining gaps](https://github.com/WEP-56/Lino-Windows/blob/main/docs/reference/WINDOWS-PARITY-STATUS.md).
+          - Native Windows desktop appearance and interaction still need hands-on feedback. Virtual WebAuthn interoperability was verified; native Windows Hello and physical security keys were not.
           - On disposable Windows CI, Setup installed into a test directory and the Portable package extracted. Both shipped payloads were checked against the build, and both packaged Agent helpers replied to `help`. This is not a real desktop visual test, an upgrade/rollback test, or a claim of complete macOS feature parity. See the repository testing and porting notes for scope and open gaps.
           - Use the matching **Source code** archive linked on this tag for the GPL-3.0 corresponding source. `SHA256SUMS.txt` records the two downloads' checksums; it is not a publisher signature.
           NOTES
