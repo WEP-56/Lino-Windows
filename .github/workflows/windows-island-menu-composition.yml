@@ -27,6 +27,42 @@ jobs:
           $new = Join-Path $env:RUNNER_TEMP 'lino-menu-island-publish'
           dotnet publish tests/Lino.MenuIsland.WindowsSmoke -c Release -r win-x64 --self-contained true -o $new
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Official MRT Core unpackaged resource-index procedure. A code-only
+          # WPF host may not invoke the WinUI PRI merge automatically.
+          $publishedPri = @(Get-ChildItem -LiteralPath $new -File -Recurse -Filter '*.pri')
+          'Published PRI files:'
+          $publishedPri | ForEach-Object { "$([IO.Path]::GetRelativePath($new,$_.FullName)) ($($_.Length) bytes)" }
+          $nugetRoot = (dotnet nuget locals global-packages --list | Select-Object -Last 1) -replace '^global-packages:\s*',''
+          $sdkRoot = Join-Path $nugetRoot 'microsoft.windowsappsdk.winui/1.8.260803003'
+          $sdkPri = @(Get-ChildItem -LiteralPath $sdkRoot -File -Recurse -Filter '*.pri' -ErrorAction SilentlyContinue)
+          'Pinned SDK PRI files:'
+          $sdkPri | ForEach-Object { "$([IO.Path]::GetRelativePath($sdkRoot,$_.FullName)) ($($_.Length) bytes)" }
+          $rootPri = Join-Path $new 'resources.pri'
+          if (-not (Test-Path -LiteralPath $rootPri -PathType Leaf)) {
+            if ($publishedPri.Count -eq 0) {
+              $candidate = @($sdkPri | Where-Object { $_.Name -in @('Microsoft.UI.Xaml.pri','Microsoft.UI.Xaml.Controls.pri','resources.pri') -and $_.FullName -notmatch '(?i)[/\\](?:win(?:10)?-)?(?:x86|arm64)[/\\]' })
+              if ($candidate.Count -ne 1) { throw 'No unique architecture-compatible PRI source in pinned SDK; not guessing.' }
+              $candidate | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $new $_.Name) }
+            }
+            if (-not (Test-Path -LiteralPath $rootPri -PathType Leaf)) {
+              $makepri = Get-ChildItem -Path "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\makepri.exe" -File | Sort-Object FullName -Descending | Select-Object -First 1
+              if (-not $makepri) { throw 'Windows SDK MakePri not found.' }
+              $config = Join-Path $env:RUNNER_TEMP 'lino-island-priconfig.xml'
+              $merged = Join-Path $env:RUNNER_TEMP 'lino-island-merged.pri'
+              & $makepri.FullName createconfig /cf $config /dq en-US
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              [xml]$xml = Get-Content -Raw $config
+              $packaging = $xml.SelectSingleNode('/*[local-name()="resources"]/*[local-name()="packaging"]')
+              if ($packaging) { [void]$packaging.ParentNode.RemoveChild($packaging) }
+              $xml.Save($config)
+              & $makepri.FullName new /pr $new /cf $config /of $merged
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              Copy-Item -LiteralPath $merged -Destination $rootPri
+              "Generated unpackaged root PRI from published SDK resources: $((Get-Item -LiteralPath $rootPri).Length) bytes"
+            }
+          } else {
+            "Existing root PRI retained: $((Get-Item -LiteralPath $rootPri).Length) bytes"
+          }
           $a = (Get-ChildItem -LiteralPath $new -Recurse -File | Measure-Object Length -Sum).Sum
           "WinUI island self-contained publish: $a bytes" | Tee-Object -FilePath (Join-Path $env:RUNNER_TEMP 'lino-menu-island-size.txt')
       - name: Probe actual native WinUI root and submenu pixels and input

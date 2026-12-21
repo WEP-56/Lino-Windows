@@ -236,7 +236,42 @@ internal static class Program
         await UntilAsync(async()=>await core.ExecuteScriptAsync("document.querySelector('video').readyState>=2 && document.querySelector('video').currentTime>0").WaitAsync(token)=="true",token);
         var decoded=await core.ExecuteScriptAsync("document.querySelector('video').getVideoPlaybackQuality().totalVideoFrames").WaitAsync(token);
         Require(int.TryParse(decoded,out var count)&&count>0,"owned unprotected WebM decoded");
-        Console.WriteLine($"PASS WPF capture visual AA, two contrast pairs, resize, native click, ordinary decoded video frames={count}. This does not prove frame-rate or protected-media playback.");
+        // Verify actual image pixels, not merely a decoder counter. Pause one
+        // owned non-DRM frame and compare distinct color samples from its
+        // same-origin canvas with the physically composited WPF image.
+        using(var samples=System.Text.Json.JsonDocument.Parse(await core.ExecuteScriptAsync("""
+            (()=>{const v=document.querySelector('video');v.pause();
+            const c=document.createElement('canvas');c.width=v.videoWidth;c.height=v.videoHeight;
+            const ctx=c.getContext('2d');ctx.drawImage(v,0,0);const b=v.getBoundingClientRect();
+            const out=[];for(const y of [.25,.5,.75])for(const x of [.25,.5,.75]){
+              const d=ctx.getImageData(Math.floor(x*c.width),Math.floor(y*c.height),1,1).data;
+              out.push({x:b.left+x*b.width,y:b.top+y*b.height,r:d[0],g:d[1],b:d[2]});
+            }return out})()
+            """).WaitAsync(token)))
+        {
+            await Task.Delay(350,token);DwmFlush();
+            nint dc=GetDC(0);Require(dc!=0,"visible video sample DC");int matched=0;
+            try
+            {
+                foreach(var sample in samples.RootElement.EnumerateArray())
+                {
+                    int r=sample.GetProperty("r").GetInt32(),g=sample.GetProperty("g").GetInt32(),b=sample.GetProperty("b").GetInt32();
+                    // Use colorful/non-extreme values to distinguish a black
+                    // captured placeholder or the plain white background.
+                    if(Math.Max(r,Math.Max(g,b))-Math.Min(r,Math.Min(g,b))<35)continue;
+                    var screen=frame.PointToScreen(new Point(sample.GetProperty("x").GetDouble(),sample.GetProperty("y").GetDouble()));
+                    var at=new Pt{X=(int)Math.Round(screen.X),Y=(int)Math.Round(screen.Y)};
+                    Require(GetForegroundWindow()==owner&&GetAncestor(WindowFromPoint(at),2)==owner,"only exact owned visible video pixel sampled");
+                    uint observed=GetPixel(dc,at.X,at.Y);Require(observed!=uint.MaxValue,"visible video pixel available");
+                    if(Math.Abs((byte)observed-r)<65&&Math.Abs((byte)(observed>>8)-g)<65&&Math.Abs((byte)(observed>>16)-b)<65)matched++;
+                }
+            }
+            finally{ReleaseDC(0,dc);}
+            Require(matched>=2,"the real captured non-DRM video image contains expected decoded colors, not a blank placeholder");
+            Console.WriteLine($"PASS captured video compositor color samples matching paused non-DRM frame={matched}.");
+        }
+        await core.ExecuteScriptAsync("document.querySelector('video').play()").WaitAsync(token);
+        Console.WriteLine($"PASS WPF capture visual AA, two contrast pairs, resize, native click, ordinary decoded video frames={count}. This does not prove presented frame-rate or protected-media playback.");
         Click(owner,frame.PointToScreen(new Point(70,120)));
         await UntilAsync(async()=>await core.ExecuteScriptAsync("document.pictureInPictureElement===document.querySelector('video')").WaitAsync(token)=="true",token);
         await core.ExecuteScriptAsync("document.exitPictureInPicture()").WaitAsync(token);
