@@ -36,6 +36,20 @@ internal static partial class CanonicalManagedProfileSmoke
         }
         catch(Exception error){Console.Error.WriteLine(error);return 1;}
     }
+    internal const string MixedReserveSwitch="--canonical-managed-mixed-reserve";
+    internal static int RunMixedReserve()
+    {
+        if(!OperatingSystem.IsWindows() || !Environment.UserInteractive || RuntimeInformation.ProcessArchitecture!=Architecture.X64 ||
+            Environment.GetEnvironmentVariable("GITHUB_ACTIONS")!="true" || Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT")!="github-hosted" ||
+            Environment.GetEnvironmentVariable("GITHUB_REF")!="refs/heads/main" || Environment.GetEnvironmentVariable("LINO_CANONICAL_MIXED_RUNNER")!="github-hosted" ||
+            Environment.GetEnvironmentVariable("GITHUB_WORKFLOW_REF")!="WEP-56/Lino-Windows/.github/workflows/windows-canonical-managed-mixed.yml@refs/heads/main")
+            throw new InvalidOperationException("Affirmative mixed reserve proof requires its dedicated hosted job.");
+        var app=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};app.Startup+=async (_,_)=>
+        {
+            try{await VerifyAffirmativeReserveAsync(app,mixed:true);}catch(Exception error){Console.Error.WriteLine(error);app.Shutdown(1);}
+        };return app.Run();
+    }
+
     private sealed class CanonicalMixedApp(string root,string archive):App
     {
         protected override async void OnStartup(StartupEventArgs args)

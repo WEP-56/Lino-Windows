@@ -13,7 +13,7 @@ public partial class MainWindow
     // Explicit opt-in for a frozen, named HTTP pair; independent of the single-route gate.
     private static readonly bool ManagedPersistentHttpChainEnabled=true;
     private static readonly bool ManagedPersistentAdvancedEnabled=true;
-    private static readonly bool ManagedPersistentMixedEnabled=false;
+    private static readonly bool ManagedPersistentMixedEnabled=true;
     private Guid? managedPersistentSpaceId;
     private bool managedPersistentControlsReady;
     private bool EffectiveSidebar => managedPersistentControlsReady || settings.ShowSidebar;

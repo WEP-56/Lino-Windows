@@ -27,6 +27,7 @@ static class Program
         if(args is [AdvancedSubscriptionHostedSmoke.Switch]) return AdvancedSubscriptionHostedSmoke.Run();
         if(args is [SavedSubscriptionHostedSmoke.Switch]) return SavedSubscriptionHostedSmoke.Run();
         if(args is [CanonicalManagedProfileSmoke.AdvancedReserveSwitch]) return CanonicalManagedProfileSmoke.RunAdvancedReserve();
+        if(args is [CanonicalManagedProfileSmoke.MixedReserveSwitch]) return CanonicalManagedProfileSmoke.RunMixedReserve();
         if(args is [CanonicalManagedProfileSmoke.MixedSwitch,var mixedArchive]) return CanonicalManagedProfileSmoke.RunMixed(mixedArchive);
         if(args is [CanonicalManagedProfileSmoke.AdvancedSwitch,var canonicalAdvancedArchive])
             return CanonicalManagedProfileSmoke.RunAdvanced(canonicalAdvancedArchive);

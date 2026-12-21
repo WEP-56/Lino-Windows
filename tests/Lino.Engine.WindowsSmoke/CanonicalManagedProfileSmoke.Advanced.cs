@@ -52,7 +52,7 @@ internal static partial class CanonicalManagedProfileSmoke
         return app.Run();
     }
 
-    private static async Task VerifyAffirmativeReserveAsync(Application app)
+    private static async Task VerifyAffirmativeReserveAsync(Application app,bool mixed=false)
     {
         using var budget=new CancellationTokenSource(TimeSpan.FromSeconds(45));var token=budget.Token;
         var directory=Directory.CreateTempSubdirectory("Lino-Advanced-Affirm-");
@@ -68,6 +68,7 @@ internal static partial class CanonicalManagedProfileSmoke
             using var route=new ManagedProtocolRoute(ManagedProtocol.Vless,$"{advancedSocket.LocalEndpoint}","127.0.0.1",null,secret,null);
             node=route.ProtectForReuse("Owned affirmative protected node",Guid.NewGuid());
         }
+        SavedHttpAdvancedChain? mixedPair=mixed?new(Guid.NewGuid(),"Owned affirmative mixed pair",ordinary.Id,node.Id):null;
         Guid id,tabId;
         using(var seed=new BrowserStore(database))
         {
@@ -76,6 +77,7 @@ internal static partial class CanonicalManagedProfileSmoke
             var tab=new TabState{Url="about:blank",Title="Owned prior tab"};space.Tabs.Add(tab);space.SelectedTabId=tabId=tab.Id;
             space.Preferences[SavedProxyProfiles.Preference]=ordinary.Id.ToString("D");seed.SaveSession(session);
             seed.SaveManagedProxyNodes(seed.LoadManagedProxyNodes(),[node]);
+            if(mixedPair is not null)seed.SaveHttpAdvancedChains(seed.LoadHttpAdvancedChains(),[mixedPair]);
         }
         var resources=new ResourceDictionary{Source=new Uri("pack://application:,,,/LinoBrowser;component/Visual/Chrome.xaml")};
         app.Resources.MergedDictionaries.Add(resources);
@@ -88,12 +90,13 @@ internal static partial class CanonicalManagedProfileSmoke
                 profile.Dispose();
                 using var check=new BrowserStore(database);
                 var durable=check.LoadSession();var settings=check.LoadSettings();var space=durable.Spaces.Single();
+                var plan=check.ReadManagedStartupRoutePlan(durable,settings,id,allowAdvanced:!mixed,allowMixed:mixed);
                 if(!sentYes || exit.ApplicationExitCode!=0 || space.Id!=id || space.SelectedTabId!=tabId ||
                     space.Preferences[SavedProxyProfiles.Preference]!=ordinary.Id.ToString("D") ||
-                    check.ReadManagedStartupRoutePlan(durable,settings,id,allowAdvanced:true)?.AdvancedNode!=node ||
-                    check.ReadManagedStartupRoutePlan(durable,settings,id,allowChain:true)!=null || advancedSocket.Pending())
-                    throw new InvalidOperationException("Affirmative native reserve or exit did not commit only the frozen V4 intent.");
-                Console.WriteLine("PASS actual More menu default-No and explicit Yes saved exact protected V4 reservation, preserved ordinary binding/tab, exited without starting proxy.");
+                    plan?.AdvancedNode!=node || plan.MixedChain!=mixedPair ||
+                    check.ReadManagedStartupRoutePlan(durable,settings,id,allowChain:true,allowAdvanced:mixed)!=null || advancedSocket.Pending())
+                    throw new InvalidOperationException("Affirmative native reserve or exit did not commit only the frozen intent.");
+                Console.WriteLine($"PASS actual More menu default-No and explicit Yes saved exact protected {(mixed?"V5":"V4")} reservation, preserved ordinary binding/tab, exited without starting proxy.");
             }
             catch(Exception error){Console.Error.WriteLine(error);exit.ApplicationExitCode=1;}
         };
@@ -107,8 +110,9 @@ internal static partial class CanonicalManagedProfileSmoke
             more.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));ContextMenu? popup=null;
             await Until(()=>(popup=PresentationSource.CurrentSources.Cast<PresentationSource>().Select(source=>source.RootVisual).OfType<Visual>()
                 .SelectMany(Tree).OfType<ContextMenu>().SingleOrDefault(item=>item.IsOpen && ReferenceEquals(item.PlacementTarget,more))) is not null);
-            var submenu=popup!.Items.OfType<MenuItem>().Single(item=>Equals(item.Header,MainWindow.L("Reserve a saved advanced proxy","预留已保存高级代理")));
-            var choice=submenu.Items.OfType<MenuItem>().Single(item=>item.Header?.ToString()?.Contains(node.Name,StringComparison.Ordinal)==true);
+            string menuLabel=mixed?MainWindow.L("Reserve a saved HTTP/VLESS pair","预留已保存 HTTP/VLESS 双跳链"):MainWindow.L("Reserve a saved advanced proxy","预留已保存高级代理");
+            var submenu=popup!.Items.OfType<MenuItem>().Single(item=>Equals(item.Header,menuLabel));
+            var choice=submenu.Items.OfType<MenuItem>().Single(item=>item.Header?.ToString()?.Contains(mixedPair?.Name??node.Name,StringComparison.Ordinal)==true);
             var invocation=window.Dispatcher.InvokeAsync(()=>choice.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent)));
             try
             {
@@ -126,7 +130,9 @@ internal static partial class CanonicalManagedProfileSmoke
                     await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
                     continue;
                 }
-                if((ReserveSendMessage(dialog,0x400,0,0).ToInt64()&0xffff)!=7 || !string.Join("\n",StaticReserveTexts(dialog)).Contains(node.Name,StringComparison.Ordinal) ||
+                string body=string.Join("\n",StaticReserveTexts(dialog));
+                if((ReserveSendMessage(dialog,0x400,0,0).ToInt64()&0xffff)!=7 || !body.Contains(node.Name,StringComparison.Ordinal) ||
+                    (mixed && (!body.Contains(mixedPair!.Name,StringComparison.Ordinal)||body.IndexOf(ordinary.Endpoint,StringComparison.Ordinal)<0||body.IndexOf(ordinary.Endpoint,StringComparison.Ordinal)>=body.IndexOf(node.Name,StringComparison.Ordinal))) ||
                     ManagedSpaceIntent.ReservesOrdinaryRenderer(profile.Store.LoadSession().Spaces.Single().Preferences) || advancedSocket.Pending())
                     throw new InvalidOperationException("Before Yes reserve dialog did not default to No or mutated state.");
                 sentYes=true;
@@ -331,46 +337,54 @@ internal static partial class CanonicalManagedProfileSmoke
         try
         {
             window.Show();var surface=(TabSurface)window.FindName("Surface");
-            await Until(()=>surface.HasReadyDocument(id.ToString(),tabId.ToString(),"about:blank") && !profile.HasPendingNativeSpaceWork(id) && !surface.HasPendingNativeWork(id.ToString()));
-            ContextMenu? popup=null;
-            Action invokeChoice;
-            if(enabled)
+            bool Ready()=>surface.HasReadyDocument(id.ToString(),tabId.ToString(),"about:blank") && !profile.HasPendingNativeSpaceWork(id) && !surface.HasPendingNativeWork(id.ToString());
+            bool Unchanged()=>window.IsVisible&&!window.HasManagedPersistentLatch&&window.ManagedTemporaryPortForFixture is null&&!profile.IsManagedSpaceReserved(id)&&
+                !ManagedSpaceIntent.ReservesOrdinaryRenderer(profile.Store.LoadSession().Spaces.Single().Preferences);
+            nint hwnd=new WindowInteropHelper(window).Handle;bool proved=false;
+            for(int attempt=1;attempt<=3&&!proved;attempt++)
             {
-                var more=((StackPanel)window.FindName("ToolbarActions")).Children.OfType<Button>().Single();
-                more.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                await Until(()=>(popup=PresentationSource.CurrentSources.Cast<PresentationSource>()
-                    .Select(source=>source.RootVisual).OfType<Visual>().SelectMany(VisualTree).OfType<ContextMenu>()
-                    .SingleOrDefault(item=>item.IsOpen && ReferenceEquals(item.PlacementTarget,more))) is not null);
-                var submenu=popup!.Items.OfType<MenuItem>().Single(item=>Equals(item.Header,MainWindow.L("Reserve a saved advanced proxy","预留已保存高级代理")));
-                var item=submenu.Items.OfType<MenuItem>().Single(candidate=>candidate.Header?.ToString()?.Contains(node.Name,StringComparison.Ordinal)==true);
-                invokeChoice=()=>item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+                await Until(Ready);ContextMenu? popup=null;Action invokeChoice;
+                if(enabled)
+                {
+                    var more=((StackPanel)window.FindName("ToolbarActions")).Children.OfType<Button>().Single();
+                    more.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await Until(()=>(popup=PresentationSource.CurrentSources.Cast<PresentationSource>()
+                        .Select(source=>source.RootVisual).OfType<Visual>().SelectMany(VisualTree).OfType<ContextMenu>()
+                        .SingleOrDefault(item=>item.IsOpen && ReferenceEquals(item.PlacementTarget,more))) is not null);
+                    var submenu=popup!.Items.OfType<MenuItem>().Single(item=>Equals(item.Header,MainWindow.L("Reserve a saved advanced proxy","预留已保存高级代理")));
+                    var item=submenu.Items.OfType<MenuItem>().Single(candidate=>candidate.Header?.ToString()?.Contains(node.Name,StringComparison.Ordinal)==true);
+                    invokeChoice=()=>item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+                }
+                else
+                {
+                    var selection=(System.Collections.IEnumerable)typeof(MainWindow).GetMethod("ReservableAdvancedNodes",hidden)!.Invoke(window,[true])!;
+                    object choice=selection.Cast<object>().Single();
+                    var action=typeof(MainWindow).GetMethod("ReserveCurrentManagedAdvanced",hidden)!;invokeChoice=()=>action.Invoke(window,[choice,true]);
+                }
+                var invocation=window.Dispatcher.InvokeAsync(invokeChoice);
+                try
+                {
+                    nint dialog=0;await Until(()=>(dialog=OwnReserveDialog(hwnd))!=0||invocation.Task.IsCompleted);
+                    if(dialog==0)
+                    {
+                        await invocation.Task;if(!Unchanged())throw new InvalidOperationException("Unconfirmed advanced menu changed state.");
+                        if(popup is not null)popup.IsOpen=false;
+                        Console.WriteLine($"Advanced decline attempt {attempt}: no modal, unchanged state; retry actual menu after readiness.");
+                        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);continue;
+                    }
+                    string body=string.Join("\n",StaticReserveTexts(dialog));
+                    if(!body.Contains(node.Name,StringComparison.Ordinal) || !body.Contains(node.Protocol,StringComparison.Ordinal) ||
+                        (ReserveSendMessage(dialog,0x400,0,0).ToInt64()&0xffff)!=7)throw new InvalidOperationException("Advanced reserve choice did not default to No or identify correct route.");
+                    proved=true;
+                }
+                finally
+                {
+                    if(OwnReserveDialog(hwnd) is var owned && owned!=0)ReservePostMessage(owned,0x111,7,0);
+                    if(invocation.Status==DispatcherOperationStatus.Pending)invocation.Abort();
+                }
+                await invocation.Task.WaitAsync(token);if(popup is not null)popup.IsOpen=false;
             }
-            else
-            {
-                var selection=(System.Collections.IEnumerable)typeof(MainWindow).GetMethod("ReservableAdvancedNodes",hidden)!.Invoke(window,[true])!;
-                object choice=selection.Cast<object>().Single();
-                var action=typeof(MainWindow).GetMethod("ReserveCurrentManagedAdvanced",hidden)!;
-                invokeChoice=()=>action.Invoke(window,[choice,true]);
-            }
-            nint hwnd=new WindowInteropHelper(window).Handle;
-            var invocation=window.Dispatcher.InvokeAsync(invokeChoice);
-            try
-            {
-                nint dialog=0;await Until(()=>(dialog=OwnReserveDialog(hwnd))!=0);
-                string body=string.Join("\n",StaticReserveTexts(dialog));
-                if(!body.Contains(node.Name,StringComparison.Ordinal) || !body.Contains(node.Protocol,StringComparison.Ordinal) ||
-                    (ReserveSendMessage(dialog,0x400,0,0).ToInt64()&0xffff)!=7)throw new InvalidOperationException("Advanced reserve choice did not default to No or identify correct route.");
-            }
-            finally
-            {
-                if(OwnReserveDialog(hwnd) is var owned && owned!=0)ReservePostMessage(owned,0x111,7,0);
-                if(invocation.Status==DispatcherOperationStatus.Pending)invocation.Abort();
-            }
-            await invocation.Task.WaitAsync(token);
-            if(popup is not null)popup.IsOpen=false;
-            if(!window.IsVisible || window.HasManagedPersistentLatch || profile.IsManagedSpaceReserved(id) ||
-                ManagedSpaceIntent.ReservesOrdinaryRenderer(profile.Store.LoadSession().Spaces.Single().Preferences))
-                throw new InvalidOperationException("Declining advanced reserve changed the ordinary Space.");
+            if(!proved||!Unchanged())throw new InvalidOperationException("Declining advanced reserve changed the ordinary Space or never showed confirmation.");
             Console.WriteLine("PASS actual advanced reserve confirmation defaults No and cancelling writes no durable or live intent.");
         }
         finally {window.Close();Application.Current.Resources.MergedDictionaries.Remove(resources);}

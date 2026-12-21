@@ -71,6 +71,10 @@ try {
         & dotnet run -c Release --no-build --project $fixture -- --canonical-managed-advanced-reserve
         if ($LASTEXITCODE -ne 0) { throw "Actual affirmative reserve fixture failed ($LASTEXITCODE)." }
     }
+    if ($CanonicalMixed) {
+        & dotnet run -c Release --no-build --project $fixture -- --canonical-managed-mixed-reserve
+        if ($LASTEXITCODE -ne 0) { throw "Actual affirmative mixed reserve fixture failed ($LASTEXITCODE)." }
+    }
 } finally {
     $temp.Delete($true)
 }
