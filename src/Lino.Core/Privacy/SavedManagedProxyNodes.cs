@@ -8,7 +8,10 @@ namespace Lino.Core.Privacy;
 // credential. Endpoint is an HTTPS-shaped canonical authority carrier, never
 // a binding to an ordinary WebView2 proxy. Payload is DPAPI ciphertext only.
 public sealed record SavedManagedProxyNode(Guid Id,string Name,string Protocol,string Endpoint,
-    string? TlsServerName,string? Cipher,string ProtectedPayload);
+    string? TlsServerName,string? Cipher,string ProtectedPayload)
+{
+    public override string ToString()=>"Saved managed proxy node (protected)";
+}
 public sealed record ManagedProxyNodeSnapshot(long Revision,IReadOnlyList<SavedManagedProxyNode> Nodes);
 
 public static class SavedManagedProxyNodes

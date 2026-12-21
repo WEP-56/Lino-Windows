@@ -64,8 +64,8 @@ internal static class WebRtcProfileExtension
     const string Page="""<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'"><title>Local browser privacy policy</title>""";
 
     // A single installation gate also serializes two windows sharing a profile.
-    // Reuse exact environment proof, but still verify the sole installed
-    // extension and immutable source before every newly opened user page.
+    // Reuse exact environment proof, but still verify the exact extension
+    // inventory and immutable source before every newly opened user page.
     static readonly SemaphoreSlim InstallGate=new(1,1);
     static readonly ConditionalWeakTable<CoreWebView2Environment,HashSet<(string Profile,uint BrowserPid)>> Verified=new();
 
@@ -108,22 +108,8 @@ internal static class WebRtcProfileExtension
             var enumerate=profile.GetBrowserExtensionsAsync();
             trackNative(enumerate);
             var found=await enumerate.WaitAsync(active);
-            stage="native extension count";
-            int count=found.Count;
-            // Use the native snapshot's count/index path as in Microsoft's
-            // WebView2 extension management sample. No enumeration of empty COM
-            // lists and no opening user pages with an unknown extension.
-            if(count>1)
-            {
-                stage="multiple installed extensions";
-                throw new InvalidOperationException("An unrelated extension exists in the selected profile.");
-            }
-            CoreWebView2BrowserExtension? existing=count==1?found[0]:null;
-            if(existing!=null && (existing.Id!=Id||existing.Name!=Name))
-            {
-                stage="unrelated installed extension";
-                throw new InvalidOperationException("An unrelated extension exists in the selected profile.");
-            }
+            stage="native extension inventory admission";
+            var existing=FindVerifiedExtension(found);
             if(existing==null)
             {
                 stage="extension install";
@@ -145,16 +131,16 @@ internal static class WebRtcProfileExtension
             var proven=Verified.GetOrCreateValue(env);
             var proof=(profile.ProfileName,core.BrowserProcessId);
             if(proven.Contains(proof)&&existing!=null) return;
-            // Re-read the exact one-extension inventory after installation or
+            // Re-read the exact approved inventory after installation or
             // reopening. A returned install object alone cannot prove the set.
             stage="native extension inventory recheck";
             var recheck=profile.GetBrowserExtensionsAsync();
             trackNative(recheck);
             var current=await recheck.WaitAsync(active);
-            if(current.Count!=1||current[0].Id!=Id||current[0].Name!=Name||!current[0].IsEnabled)
+            if(FindVerifiedExtension(current) is not {IsEnabled:true})
             {
                 stage="extension inventory recheck mismatch";
-                throw new InvalidOperationException("The profile's sole enabled built-in extension could not be confirmed.");
+                throw new InvalidOperationException("The profile's enabled Lino extension could not be confirmed.");
             }
             var control=new WebView2
             {
@@ -231,6 +217,33 @@ internal static class WebRtcProfileExtension
             throw new InvalidOperationException($"Cannot confirm the selected WebRTC restriction. No page was opened. Disable this restriction in Space settings and restart to recover. ({stage}; {error.GetType().Name} 0x{error.HResult:X8})",error);
         }
         finally { if(locked) InstallGate.Release(); }
+    }
+
+    // WebView2 includes these two runtime-owned components in a virgin
+    // ordinary profile. Independent WebView2 inventory (2023):
+    // https://github.com/MicrosoftEdge/WebView2Feedback/issues/3748
+    // Edge component-loader runtime log (2021):
+    // https://techcommunity.microsoft.com/discussions/edgeinsiderdiscussions/edge-dev-95-0-997-1-consistently-fails-to-launch-since-systemd-upgrade/2727796
+    // Chromium PDF identity: extensions/common/constants.h (kPdfExtensionId).
+    // Require these exact two enabled components on the supported runtime; a new
+    // runtime component, name change, duplicate, or disabled item fails closed.
+    // Do not infer trust from a profile's extension count or mutable inventory.
+    static CoreWebView2BrowserExtension? FindVerifiedExtension(IReadOnlyList<CoreWebView2BrowserExtension> inventory)
+    {
+        var seen=new HashSet<string>(StringComparer.Ordinal);
+        CoreWebView2BrowserExtension? lino=null;
+        for(int i=0;i<inventory.Count;i++)
+        {
+            var item=inventory[i];
+            if(!seen.Add(item.Id)) throw new InvalidOperationException("Duplicate extension identity.");
+            if(item.Id==Id&&item.Name==Name){lino=item;continue;}
+            if(item.IsEnabled && ((item.Id=="dgiklkfkllikcanfonkcabmbdfmgleag"&&item.Name=="Microsoft Clipboard Extension")||
+                (item.Id=="mhjfbmdgcfjbbpaeojofohoefgiehjai"&&item.Name=="Microsoft Edge PDF Viewer"))) continue;
+            throw new InvalidOperationException("An unverified extension exists in the selected profile.");
+        }
+        if(!seen.Contains("dgiklkfkllikcanfonkcabmbdfmgleag")||!seen.Contains("mhjfbmdgcfjbbpaeojofohoefgiehjai"))
+            throw new InvalidOperationException("The supported runtime's exact built-in components were not confirmed.");
+        return lino;
     }
 
     static (string Extension,string Marker) EnsureFiles(string profileRoot)

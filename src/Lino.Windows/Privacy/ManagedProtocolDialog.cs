@@ -66,7 +66,7 @@ internal static class ManagedProtocolDialog
         var serverName=ToolWindow.Entry(sniLabel,"");
         serverName.MaxLength=253;
         tlsArea.Children.Add(serverName);
-        tlsArea.Children.Add(ToolWindow.Label(L("Standard certificate validation is required. A private CA may be explicitly trusted for this route only.",
+        tlsArea.Children.Add(ToolWindow.Label(saving ? L("Standard certificate validation is required. A private CA is scoped to this saved node in future connections until replaced.", "必须验证服务器证书；私有 CA 仅适用于此保存节点及其后续连接，直至替换。") : L("Standard certificate validation is required. A private CA may be explicitly trusted for this route only.",
             "必须验证服务器证书；仅可为本次连接显式信任私有 CA。"),12,muted:true));
         string? ca=null;
         var caLabel=ToolWindow.Label(L("System certificate trust","系统证书信任"),12,muted:true);
@@ -86,7 +86,9 @@ internal static class ManagedProtocolDialog
                     root[1]!=':' || new DriveInfo(root).DriveType!=DriveType.Fixed) throw new FormatException();
                 var loaded=ManagedProtocolRoute.ReadPublicCa(path);
                 string subject=new(loaded.Subject.Where(c=>!char.IsControl(c)).Take(200).ToArray());
-                var answer=MessageBox.Show(dialog,L(
+                var answer=MessageBox.Show(dialog,saving ? L(
+                    $"Trust this public CA for this saved node and its future connections until replaced? Windows system trust will not change.\n\n{subject}\nSHA-256: {loaded.Thumbprint}",
+                    $"为此保存节点及其后续连接信任此 CA，直至替换？不会改变 Windows 系统信任。\n\n{subject}\nSHA-256：{loaded.Thumbprint}") : L(
                     $"Trust this public CA only for this proxy session?\n\n{subject}\nSHA-256: {loaded.Thumbprint}",
                     $"仅为本次代理连接信任此 CA？\n\n{subject}\nSHA-256：{loaded.Thumbprint}"),
                     title,MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No);

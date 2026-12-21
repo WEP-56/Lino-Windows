@@ -121,16 +121,16 @@ internal static class LocalPasswordVaultSmoke
         Check(empty.Original==null && a.List().Count==0,"manual new-entry draft does not write");
         Expect<FormatException>(()=>a.SaveRecord(empty,"https://manual.invalid","user",""),"blank add-password rejected");
         Guid id=a.SaveRecord(empty,"https://manual.invalid/login?secret=discard","user","fixture-original");
-        Check(a.List().Single().Origin=="https://manual.invalid" && a.Reveal(id)=="fixture-original",
+        Check(a.List().Single().Origin=="https://manual.invalid" && a.Reveal(a.List().Single(row=>row.Id==id))=="fixture-original",
             "manual add seals normalized origin and typed password");
         Expect<VaultDuplicateException>(()=>a.SaveRecord(a.BeginRecordEdit(null),"https://manual.invalid/other","user","different"),
             "manual duplicate rejects rather than replacing");
-        Check(a.List().Count==1 && a.Reveal(id)=="fixture-original","duplicate leaves existing record untouched");
+        Check(a.List().Count==1 && a.Reveal(a.List().Single(row=>row.Id==id))=="fixture-original","duplicate leaves existing record untouched");
         Reject(()=>b.SaveRecord(a.BeginRecordEdit(id),"https://manual.invalid","user","wrong-space"),
             "manual edit cannot be retargeted to another Space");
 
         var old=a.BeginRecordEdit(id);
-        byte[] oldSecret=store.ReadVaultSecret(first,id)!;
+        byte[] oldSecret=store.ReadVaultSecret(first,a.List().Single(row=>row.Id==id).Version)!;
         var staleExport=a.PrepareExport();
         var folder=Directory.CreateTempSubdirectory("Lino-vault-edit-fixture-");
         try
@@ -140,8 +140,8 @@ internal static class LocalPasswordVaultSmoke
             var staleImport=a.PrepareImport(csv);
             var staleAdd=a.BeginRecordEdit(null);
             Check(a.SaveRecord(old,"https://manual.invalid","renamed","")==id &&
-                  store.ReadVaultSecret(first,id)!.AsSpan().SequenceEqual(oldSecret) &&
-                  a.Reveal(id)=="fixture-original","metadata-only edit preserves exact old password ciphertext");
+                  store.ReadVaultSecret(first,a.List().Single(row=>row.Id==id).Version)!.AsSpan().SequenceEqual(oldSecret) &&
+                  a.Reveal(a.List().Single(row=>row.Id==id))=="fixture-original","metadata-only edit preserves exact old password ciphertext");
             Expect<BrowserStateConflictException>(()=>a.SaveRecord(old,"https://manual.invalid","stale-user","wrong"),
                 "stale exact-record editor rejected even with same GUID");
             Expect<BrowserStateConflictException>(()=>a.ApplyImport(staleImport),"stale import refuses changed encrypted metadata with same IDs");
@@ -153,14 +153,23 @@ internal static class LocalPasswordVaultSmoke
             Guid second=a.SaveRecord(a.BeginRecordEdit(null),"https://another.invalid","another","fixture-second");
             Expect<VaultDuplicateException>(()=>a.SaveRecord(a.BeginRecordEdit(id),"https://another.invalid","another","wrong"),
                 "edit rejects selecting another existing identity");
-            Check(a.Reveal(second)=="fixture-second" && a.Reveal(id)=="fixture-original",
+            Check(a.Reveal(a.List().Single(row=>row.Id==second))=="fixture-second" && a.Reveal(a.List().Single(row=>row.Id==id))=="fixture-original",
                 "duplicate edit preserves both records");
 
             var exact=a.BeginRecordEdit(id);
+            var consent=a.List().Single(row=>row.Id==id);
+            Expect<InvalidDataException>(()=>store.ReplaceVaultCiphertext(first,exact.PreviousMetadata,id,
+                consent.Version.Ciphertext,VaultDpapi.Protect("changed-without-new-version",first,id,secret:true)),
+                "store rejects replacing secret without resealing its metadata version");
             Check(a.SaveRecord(exact,"https://manual.invalid","renamed","fixture-replacement")==id &&
-                a.Reveal(id)=="fixture-replacement" && !store.ReadVaultSecret(first,id)!.AsSpan().SequenceEqual(oldSecret),
+                a.Reveal(a.List().Single(row=>row.Id==id))=="fixture-replacement" && !store.ReadVaultSecret(first,a.List().Single(row=>row.Id==id).Version)!.AsSpan().SequenceEqual(oldSecret),
                 "explicit replacement updates selected protected password only");
-            Check(b.List().Count==0 && a.Reveal(second)=="fixture-second","another entry and Space remain untouched");
+            Expect<BrowserStateConflictException>(()=>a.Reveal(consent),"stale reveal rejects same-ID password-only edit");
+            Expect<BrowserStateConflictException>(()=>a.Remove(consent),"stale delete rejects same-ID password-only edit");
+            Expect<BrowserStateConflictException>(()=>a.BeginRecordEdit(id,consent),"stale visible row rejects opening an editor");
+            Check(a.Reveal(a.List().Single(row=>row.Id==id))=="fixture-replacement",
+                "rejected stale consent preserves current exact record");
+            Check(b.List().Count==0 && a.Reveal(a.List().Single(row=>row.Id==second))=="fixture-second","another entry and Space remain untouched");
         }
         finally{folder.Delete(recursive:true);}
     }
@@ -193,12 +202,12 @@ internal static class LocalPasswordVaultSmoke
                     "preview creates encrypted plan only, duplicate target skipped");
                 Check(a.ApplyImport(plan)==2 && a.List().Count==2 && b.List().Count==0,"atomic import into selected Space only");
                 id=a.List().Single(row=>row.Origin==origin).Id;
-                Check(a.Reveal(id)==secret,"selected password revealed from protected store");
-                Reject(()=>b.Reveal(id),"selected credential cannot be revealed in another Space");
+                Check(a.Reveal(a.List().Single(row=>row.Id==id))==secret,"selected password revealed from protected store");
+                Reject(()=>b.Reveal(a.List().Single(row=>row.Id==id)),"selected credential cannot be revealed in another Space");
                 Reject(()=>a.ApplyImport(stale),"stale import plan does not overwrite existing credentials");
                 Check(a.List().Count==2 && b.PrepareImport(csv).SealedEntries.Length==2,"duplicate detection is Space-local");
                 Reject(()=>b.ApplyImport(plan),"prepared import cannot be retargeted");
-                Check(!store.RemoveVaultEntry(second,id),"another Space cannot delete selected credential");
+                Expect<BrowserStateConflictException>(()=>store.RemoveVaultEntry(second,a.List().Single(row=>row.Id==id).Version),"another Space cannot delete selected credential");
                 var duplicate=a.PrepareImport(csv);
                 Check(duplicate.SealedEntries.Length==0 && duplicate.Skipped==3,"existing credentials are not overwritten");
                 string otherCsv=Path.Combine(folder.FullName,"other.csv");
@@ -256,23 +265,23 @@ internal static class LocalPasswordVaultSmoke
             using(var restored=new BrowserProfile(file))
             {
                 Check(restored.Session.Spaces.Any(item=>item.Id==first) && restored.Session.Spaces.Any(item=>item.Id==second) &&
-                    new LocalPasswordVault(restored.Store,first).Reveal(id)==secret,
+                    new LocalPasswordVault(restored.Store,first).Reveal(new LocalPasswordVault(restored.Store,first).List().Single(row=>row.Id==id))==secret,
                     "actual app profile restore with tab restore disabled preserves the exact Space vault");
             }
             using (var store=new BrowserStore(file))
             {
                 var a=new LocalPasswordVault(store,first);
-                Check(a.Reveal(id)==secret,"restart keeps DPAPI-encrypted credential usable");
+                Check(a.Reveal(a.List().Single(row=>row.Id==id))==secret,"restart keeps DPAPI-encrypted credential usable");
                 var newSpace=new LocalPasswordVault(store,second);
                 Check(newSpace.List().Count==1 && newSpace.List().Single().Origin=="https://isolated-space.invalid",
                     "separate Space retains only its own credential");
                 Guid otherId=a.List().Single(row=>row.Id!=id).Id;
-                Check(a.Remove(otherId) && a.List().Count==1,"explicit per-record deletion");
+                Check(a.Remove(a.List().Single(row=>row.Id==otherId)) && a.List().Count==1,"explicit per-record deletion");
                 var session=store.LoadSession();
                 session.Spaces.RemoveAll(item=>item.Id==first);
                 session.SelectedSpaceId=second;
                 store.SaveSession(session);
-                Check(store.ReadVaultMetadata(first).Count==0 && store.ReadVaultSecret(first,id)==null,
+                Check(store.ReadVaultMetadata(first).Count==0,
                     "durable Space deletion cascades its encrypted records");
             }
             using var rawDb=new SqliteConnection(new SqliteConnectionStringBuilder{DataSource=file,Pooling=false}.ToString());

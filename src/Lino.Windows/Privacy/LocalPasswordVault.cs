@@ -4,7 +4,7 @@ using Lino.Core;
 
 namespace Lino.Windows.Privacy;
 
-internal sealed record VaultListing(Guid Id,string Origin,string Username)
+internal sealed record VaultListing(Guid Id,string Origin,string Username,Guid Space,VaultCipherMetadata Version)
 {
     public override string ToString() => "(local vault entry)";
 }
@@ -45,7 +45,7 @@ internal sealed class LocalPasswordVault(BrowserStore store,Guid space)
         if(string.IsNullOrEmpty(metadata.Origin) || metadata.Origin.Length>2048 ||
             metadata.Username is null || !VaultCsv.ValidUsername(metadata.Username))
             throw new InvalidDataException("Invalid protected credential metadata.");
-        return new(cipher.Id,metadata.Origin,metadata.Username);
+        return new(cipher.Id,metadata.Origin,metadata.Username,space,cipher);
     }
 
     byte[] SealMetadata(Guid id,string origin,string username) =>
@@ -81,11 +81,14 @@ internal sealed class LocalPasswordVault(BrowserStore store,Guid space)
 
     // The editor receives only the exact selected record's origin and username;
     // the password remains an unopened ciphertext in SQLite.
-    internal VaultRecordDraft BeginRecordEdit(Guid? id)
+    internal VaultRecordDraft BeginRecordEdit(Guid? id,VaultListing? selected=null)
     {
         var snapshot=store.ReadVaultMetadata(space).ToArray();
         VaultListing? original=id==null?null:(Decode(snapshot).SingleOrDefault(row=>row.Id==id)
             ??throw new InvalidOperationException("This credential is not in the selected Space."));
+        if(selected!=null && (original==null || selected.Space!=space || selected.Id!=id ||
+            !selected.Version.Ciphertext.AsSpan().SequenceEqual(original.Version.Ciphertext)))
+            throw new BrowserStateConflictException();
         return new(space,original,snapshot);
     }
 
@@ -110,11 +113,11 @@ internal sealed class LocalPasswordVault(BrowserStore store,Guid space)
         return id;
     }
 
-    internal string Reveal(Guid id)
+    internal string Reveal(VaultListing selected)
     {
-        byte[] ciphertext=store.ReadVaultSecret(space,id)
-            ?? throw new InvalidOperationException("This credential is not in the selected Space.");
-        return VaultDpapi.Open(ciphertext,space,id,secret:true);
+        if(selected.Space!=space || selected.Id!=selected.Version.Id)throw new BrowserStateConflictException();
+        byte[] ciphertext=store.ReadVaultSecret(space,selected.Version);
+        return VaultDpapi.Open(ciphertext,space,selected.Id,secret:true);
     }
 
     internal VaultExportPlan PrepareExport() =>new(space,store.ReadVaultMetadata(space).ToArray());
@@ -133,5 +136,9 @@ internal sealed class LocalPasswordVault(BrowserStore store,Guid space)
         }));
     }
 
-    internal bool Remove(Guid id) =>store.RemoveVaultEntry(space,id);
+    internal bool Remove(VaultListing selected)
+    {
+        if(selected.Space!=space || selected.Id!=selected.Version.Id)throw new BrowserStateConflictException();
+        return store.RemoveVaultEntry(space,selected.Version);
+    }
 }

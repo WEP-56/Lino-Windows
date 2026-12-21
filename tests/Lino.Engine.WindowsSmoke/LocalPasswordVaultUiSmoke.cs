@@ -106,7 +106,7 @@ internal static class LocalPasswordVaultUiSmoke
                 });
                 var vault=new LocalPasswordVault(profile.Store,first.Id);
                 Guid manualId=vault.List().Single().Id;
-                Assert(list.Items.Count==1 && vault.Reveal(manualId)=="synthetic-manual","actual add editor saves typed password");
+                Assert(list.Items.Count==1 && vault.Reveal(vault.List().Single(row=>row.Id==manualId))=="synthetic-manual","actual add editor saves typed password");
                 await Editor(add,async (editor,website,user,password,save,cancel)=>{
                     website.Text="https://manual-ui.invalid/path";user.Text="manual";password.Password="duplicate";
                     Click(save);
@@ -115,17 +115,17 @@ internal static class LocalPasswordVaultUiSmoke
                         "duplicate add stays in editor, clears typed secret and reports failure");
                     Click(cancel);await Task.CompletedTask;
                 });
-                Assert(vault.List().Count==1 && vault.Reveal(manualId)=="synthetic-manual",
+                Assert(vault.List().Count==1 && vault.Reveal(vault.List().Single(row=>row.Id==manualId))=="synthetic-manual",
                     "duplicate add leaves old password intact");
 
                 list.SelectedIndex=0;
-                byte[] before=profile.Store.ReadVaultSecret(first.Id,manualId)!;
+                byte[] before=profile.Store.ReadVaultSecret(first.Id,vault.List().Single(row=>row.Id==manualId).Version)!;
                 await Editor(edit,async (editor,website,user,password,save,cancel)=>{
                     Assert(website.Text=="https://manual-ui.invalid" && user.Text=="manual" && password.Password=="",
                         "actual edit loads metadata but never the password");
                     user.Text="not-saved";password.Password="not-saved";
                     await ConfirmClick(editor,save,yes:false);
-                    Assert(editor.IsVisible && password.Password=="" && vault.Reveal(manualId)=="synthetic-manual",
+                    Assert(editor.IsVisible && password.Password=="" && vault.Reveal(vault.List().Single(row=>row.Id==manualId))=="synthetic-manual",
                         "edit default No discards newly typed secret without replacement");
                     Click(cancel);
                 });
@@ -135,8 +135,8 @@ internal static class LocalPasswordVaultUiSmoke
                     user.Text="renamed";
                     await ConfirmClick(editor,save,yes:true);
                 });
-                Assert(vault.List().Single().Username=="renamed" && vault.Reveal(manualId)=="synthetic-manual" &&
-                    profile.Store.ReadVaultSecret(first.Id,manualId)!.AsSpan().SequenceEqual(before),
+                Assert(vault.List().Single().Username=="renamed" && vault.Reveal(vault.List().Single(row=>row.Id==manualId))=="synthetic-manual" &&
+                    profile.Store.ReadVaultSecret(first.Id,vault.List().Single(row=>row.Id==manualId).Version)!.AsSpan().SequenceEqual(before),
                     "confirmed metadata-only edit keeps original ciphertext");
                 list.SelectedIndex=0;
                 await Editor(edit,async (editor,website,user,password,save,cancel)=>{
@@ -144,7 +144,7 @@ internal static class LocalPasswordVaultUiSmoke
                     password.Password="synthetic-new-password";
                     await ConfirmClick(editor,save,yes:true);
                 });
-                Assert(vault.Reveal(manualId)=="synthetic-new-password" && vault.List().Single().Id==manualId,
+                Assert(vault.Reveal(vault.List().Single(row=>row.Id==manualId))=="synthetic-new-password" && vault.List().Single().Id==manualId,
                     "confirmed replacement updates the same exact record");
                 list.SelectedIndex=0;
                 await ConfirmClick(dialog,delete,yes:true);

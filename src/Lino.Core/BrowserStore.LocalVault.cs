@@ -91,6 +91,7 @@ public sealed partial class BrowserStore
     {
         CheckVaultSnapshot(space,expected);
         if(id==Guid.Empty || !expected.Any(row=>row.Id==id) || !ValidVaultCipher(metadata) ||
+            expected.Any(row=>row.Id==id && row.Ciphertext.AsSpan().SequenceEqual(metadata)) ||
             secret!=null && !ValidVaultCipher(secret))
             throw new InvalidDataException("Invalid local vault edit.");
         lock(gate)
@@ -125,24 +126,30 @@ public sealed partial class BrowserStore
         }
     }
 
-    public byte[]? ReadVaultSecret(Guid space,Guid id)
+    // A consent applies to one exact row version, not a reusable ID. The SQL
+    // predicate compares the encrypted metadata atomically with read/delete.
+    public byte[] ReadVaultSecret(Guid space,VaultCipherMetadata expected)
     {
+        CheckVaultSnapshot(space,[expected]);
         lock(gate)
         {
             EnsureLocalVault();
-            return Scalar("SELECT secret FROM local_password_vault WHERE space=$space AND id=$id",null,
-                ("$space",Key(space)),("$id",Key(id))) as byte[];
+            return Scalar("SELECT secret FROM local_password_vault WHERE space=$space AND id=$id AND metadata=$metadata",null,
+                ("$space",Key(space)),("$id",Key(expected.Id)),("$metadata",expected.Ciphertext)) as byte[]
+                ?? throw new BrowserStateConflictException();
         }
     }
 
-    public bool RemoveVaultEntry(Guid space,Guid id)
+    public bool RemoveVaultEntry(Guid space,VaultCipherMetadata expected)
     {
+        CheckVaultSnapshot(space,[expected]);
         lock(gate)
         {
             EnsureLocalVault();
-            using var command=Command("DELETE FROM local_password_vault WHERE space=$space AND id=$id",null,
-                [("$space",Key(space)),("$id",Key(id))]);
-            return command.ExecuteNonQuery()==1;
+            using var command=Command("DELETE FROM local_password_vault WHERE space=$space AND id=$id AND metadata=$metadata",null,
+                [("$space",Key(space)),("$id",Key(expected.Id)),("$metadata",expected.Ciphertext)]);
+            if(command.ExecuteNonQuery()!=1)throw new BrowserStateConflictException();
+            return true;
         }
     }
 }

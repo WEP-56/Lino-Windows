@@ -123,7 +123,7 @@ internal static class PasswordVaultDialog
             if(selected && picked==null)return;
             try
             {
-                var draft=vault.BeginRecordEdit(selected?picked!.Entry.Id:null);
+                var draft=vault.BeginRecordEdit(selected?picked!.Entry.Id:null,selected?picked!.Entry:null);
                 if(VaultRecordEditor.Show(dialog,vault,draft,current))Refresh();
             }
             catch(Exception error) when(IsVaultError(error))
@@ -206,7 +206,7 @@ internal static class PasswordVaultDialog
                 MessageBoxImage.Warning,MessageBoxResult.No)!=MessageBoxResult.Yes || !current())return;
             try
             {
-                string secret=vault.Reveal(picked.Entry.Id);
+                string secret=vault.Reveal(picked.Entry);
                 ShowSecret(dialog,secret);
             }
             catch(Exception error) when(IsVaultError(error))
@@ -221,7 +221,7 @@ internal static class PasswordVaultDialog
             if(MessageBox.Show(dialog,L("Permanently delete this local vault entry? Browser-saved passwords are unaffected.",
                 "永久删除此本地保管库记录？不会影响浏览器保存的密码。"),dialog.Title,MessageBoxButton.YesNo,
                 MessageBoxImage.Warning,MessageBoxResult.No)!=MessageBoxResult.Yes || !current())return;
-            try {vault.Remove(picked.Entry.Id);Refresh();}
+            try {vault.Remove(picked.Entry);Refresh();}
             catch(Exception error) when(IsVaultError(error))
             {notice.Text=L("The selected entry could not be removed.","无法删除所选记录。");}
         }

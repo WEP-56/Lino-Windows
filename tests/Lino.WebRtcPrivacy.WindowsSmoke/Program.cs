@@ -180,7 +180,9 @@ internal static class Program
                 phase="fresh raw enumeration";
                 var rows=await view.CoreWebView2.Profile.GetBrowserExtensionsAsync().WaitAsync(token);
                 phase="fresh raw count";
-                Console.WriteLine($"Fresh raw native inventory count={rows.Count}; no fixture extension installed.");
+                Console.WriteLine($"Fresh raw native inventory count={rows.Count}; runtime {env.BrowserVersionString}; no fixture extension installed.");
+                Require(rows.Count==2&&Enumerable.Range(0,rows.Count).Any(i=>rows[i].Id=="dgiklkfkllikcanfonkcabmbdfmgleag"&&rows[i].Name=="Microsoft Clipboard Extension"&&rows[i].IsEnabled)&&
+                    Enumerable.Range(0,rows.Count).Any(i=>rows[i].Id=="mhjfbmdgcfjbbpaeojofohoefgiehjai"&&rows[i].Name=="Microsoft Edge PDF Viewer"&&rows[i].IsEnabled),"Fresh native inventory did not match the two exact enabled runtime components.");
                 // This is an owned disposable profile, never an actual user
                 // profile. Print only the runtime's components' public IDs,
                 // names and enabled status, plus numeric storage location if
@@ -205,6 +207,7 @@ internal static class Program
                 // This auxiliary observation cannot override the actual product
                 // arm; the product must still independently pass every guard.
                 Console.WriteLine($"Fresh raw native inventory observation: {phase}; {error.GetType().Name} 0x{error.HResult:X8}.");
+                throw;
             }
             finally
             {
@@ -231,7 +234,7 @@ internal static class Program
                 var installed=await view.CoreWebView2.Profile.AddBrowserExtensionAsync(dir).WaitAsync(token);
                 Require(installed.IsEnabled,"Unknown fixture extension not installed.");
                 var inventory=await view.CoreWebView2.Profile.GetBrowserExtensionsAsync().WaitAsync(token);
-                Require(inventory.Count>=1 && Enumerable.Range(0,inventory.Count).Any(i=>
+                Require(inventory.Count==3 && Enumerable.Range(0,inventory.Count).Any(i=>
                     inventory[i].Id==installed.Id && inventory[i].IsEnabled),"Native inventory did not contain the fixture's enabled unrelated extension.");
             }
             finally
@@ -249,7 +252,8 @@ internal static class Program
             {
                 Require(await surface.ShowAsync(unknownId,"unknown",$"http://127.0.0.1:{httpPort}{path}").WaitAsync(token),"Unknown test admission did not enter startup.");
                 Require(error?.Contains("Cannot confirm the selected WebRTC restriction",StringComparison.Ordinal)==true &&
-                    requests.GetValueOrDefault(path)==0,"Unrelated installed extension did not fail closed before first navigation.");
+                    error.Contains("native extension inventory admission",StringComparison.Ordinal)&&
+                    requests.GetValueOrDefault(path)==0,"Unrelated installed extension did not fail closed at inventory admission before first navigation.");
                 Console.WriteLine("PASS unrelated extension refused without page request.");
             }
             finally{surface.Dispose();grid.Children.Remove(surface);}
