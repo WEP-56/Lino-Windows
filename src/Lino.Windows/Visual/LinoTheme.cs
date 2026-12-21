@@ -35,6 +35,7 @@ internal static class LinoTheme
         Set(p.Inset, SystemColors.WindowColor, "LinoSurfaceInset", "AddressWell");
         Set(p.Card, SystemColors.WindowColor, "LinoSurfaceCard");
         Set(p.Flyout, SystemColors.WindowColor, "LinoSurfaceFlyout");
+        LinoMenuMaterial.Apply(resources,p,highContrast);
         Set(p.Hover, SystemColors.ControlColor, "LinoStateHover", "Hover");
         Set(p.Selected, SystemColors.HighlightColor, "LinoStateSelected", "Selected", "ActiveTab");
         Set(p.Ink, SystemColors.WindowTextColor, "LinoTextPrimary", "Ink", "WhiteInk");

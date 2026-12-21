@@ -36,7 +36,18 @@ internal static class MenuChromeFixture
                 !ReferenceEquals(menuSource,PresentationSource.FromVisual(window)),
                 "the menu opens in its own native popup, independently of the WebView host");
             if (!SystemParameters.HighContrast)
+            {
                 UsesStockTemplate(menu,"DefaultContextMenuStyle");
+                var fallback=menu.TryFindResource("LinoSurfaceFlyout") as SolidColorBrush;
+                var stroke=menu.TryFindResource("LinoCardStroke") as SolidColorBrush;
+                Need(fallback is {Color.A:255} && menu.Background is SolidColorBrush menuFace &&
+                    menuFace.Color==fallback.Color && stroke is {Color.A:255} &&
+                    menu.BorderBrush is SolidColorBrush menuEdge && menuEdge.Color==stroke.Color,
+                    "stock ContextMenu resolves the opaque effective-theme flyout and border");
+                Need(menu.Foreground is SolidColorBrush foreground &&
+                    Contrast(foreground.Color,fallback!.Color)>=4.5,
+                    "opaque menu fallback has readable foreground contrast");
+            }
             Need(VisibleText(chord,"Ctrl+Shift+C") && VisibleText(chord,"↗") && divider.IsVisible,
                  "stock menu displays its gesture, icon and separator");
             parent.IsSubmenuOpen = true;
@@ -45,6 +56,15 @@ internal static class MenuChromeFixture
                 PresentationSource.FromVisual(child) is { } childSource &&
                 !ReferenceEquals(childSource,PresentationSource.FromVisual(menu)),
                  "native submenu has a separate popup and retains disabled-item state");
+            if (!SystemParameters.HighContrast)
+            {
+                var fallback=menu.TryFindResource("LinoSurfaceFlyout") as SolidColorBrush;
+                Need(fallback is { Color.A:255 } &&
+                    menu.TryFindResource("FlyoutBackground") is SolidColorBrush submenuFace &&
+                    submenuFace.Color==fallback.Color &&
+                    HasBackgroundAncestor(child,fallback.Color),
+                    "stock submenu uses the same opaque theme flyout surface");
+            }
             parent.IsSubmenuOpen=false;
             Escape(menu);
             await window.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ContextIdle);
@@ -104,6 +124,28 @@ internal static class MenuChromeFixture
         Need(style?.Setters.OfType<Setter>().Any(setter=>
                 setter.Property==Control.TemplateProperty && ReferenceEquals(setter.Value,control.Template))==true,
             $"{control.GetType().Name} uses the framework Fluent template");
+    }
+
+    private static double Contrast(Color first,Color second)
+    {
+        static double Luminance(Color color)
+        {
+            static double Linear(byte x)
+            {
+                double v=x/255.0;
+                return v<=.04045?v/12.92:Math.Pow((v+.055)/1.055,2.4);
+            }
+            return .2126*Linear(color.R)+.7152*Linear(color.G)+.0722*Linear(color.B);
+        }
+        double a=Luminance(first),b=Luminance(second);
+        return (Math.Max(a,b)+.05)/(Math.Min(a,b)+.05);
+    }
+
+    private static bool HasBackgroundAncestor(DependencyObject item,Color color)
+    {
+        for(DependencyObject? current=item;current is not null;current=VisualTreeHelper.GetParent(current))
+            if(current is Border { Background:SolidColorBrush fill } && fill.Color==color) return true;
+        return false;
     }
 
     private static bool VisibleText(DependencyObject root,string text)

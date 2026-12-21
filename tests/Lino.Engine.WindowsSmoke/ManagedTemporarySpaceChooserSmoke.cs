@@ -113,17 +113,18 @@ internal static partial class ManagedTemporarySpaceWindowSmoke
             Console.WriteLine("PASS native chooser shows ordered named HTTP pair and restores manual controls");
         }
 
-        static void Require(bool condition,string detail)
-        {
-            if(!condition) throw new InvalidOperationException("Managed chooser: "+detail);
-        }
+    }
 
-        static IEnumerable<DependencyObject> Tree(DependencyObject root)
-        {
-            yield return root;
-            foreach(var child in LogicalTreeHelper.GetChildren(root).OfType<DependencyObject>())
-                foreach(var nested in Tree(child)) yield return nested;
-        }
+    private static void Require(bool condition,string detail)
+    {
+        if(!condition) throw new InvalidOperationException("Managed chooser: "+detail);
+    }
+
+    private static IEnumerable<DependencyObject> Tree(DependencyObject root)
+    {
+        yield return root;
+        foreach(var child in LogicalTreeHelper.GetChildren(root).OfType<DependencyObject>())
+            foreach(var nested in Tree(child)) yield return nested;
     }
     private static async Task CheckPlaintextCredentialConsentAsync(MainWindow owner,SavedProxyProfile socks)
     {
