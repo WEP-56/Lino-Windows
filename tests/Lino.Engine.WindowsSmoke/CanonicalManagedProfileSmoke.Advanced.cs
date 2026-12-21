@@ -111,8 +111,21 @@ internal static partial class CanonicalManagedProfileSmoke
             await Until(()=>(popup=PresentationSource.CurrentSources.Cast<PresentationSource>().Select(source=>source.RootVisual).OfType<Visual>()
                 .SelectMany(Tree).OfType<ContextMenu>().SingleOrDefault(item=>item.IsOpen && ReferenceEquals(item.PlacementTarget,more))) is not null);
             string menuLabel=mixed?MainWindow.L("Reserve a saved HTTP/VLESS pair","预留已保存 HTTP/VLESS 双跳链"):MainWindow.L("Reserve a saved advanced proxy","预留已保存高级代理");
-            var submenu=popup!.Items.OfType<MenuItem>().Single(item=>Equals(item.Header,menuLabel));
-            var choice=submenu.Items.OfType<MenuItem>().Single(item=>item.Header?.ToString()?.Contains(mixedPair?.Name??node.Name,StringComparison.Ordinal)==true);
+            var submenus=popup!.Items.OfType<MenuItem>().Where(item=>Equals(item.Header,menuLabel)).Take(2).ToArray();
+            var choices=submenus.Length==1?submenus[0].Items.OfType<MenuItem>().Where(item=>item.Header?.ToString()?.Contains(mixedPair?.Name??node.Name,StringComparison.Ordinal)==true).Take(2).ToArray():Array.Empty<MenuItem>();
+            if(submenus.Length>1||choices.Length>1)throw new InvalidOperationException("Ambiguous affirmative reserve menu target.");
+            if(submenus.Length==0||choices.Length==0)
+            {
+                if(ManagedSpaceIntent.ReservesOrdinaryRenderer(profile.Store.LoadSession().Spaces.Single().Preferences) || !window.IsVisible || window.HasManagedPersistentLatch || window.ManagedTemporaryPortForFixture is not null || advancedSocket.Pending())
+                    throw new InvalidOperationException("No visible reserve choice but state or network changed.");
+                const BindingFlags privateInstance=BindingFlags.Instance|BindingFlags.NonPublic;
+                var eligibility=(System.Collections.IEnumerable)typeof(MainWindow).GetMethod(mixed?"ReservableMixedChains":"ReservableAdvancedNodes",privateInstance)!.Invoke(window,[true])!;
+                int eligibleNow=eligibility.Cast<object>().Count();
+                string headers=string.Join(" | ",popup.Items.OfType<MenuItem>().Select(item=>item.Header?.ToString()));
+                Console.WriteLine($"Affirmative actual More attempt {attempt}: expected '{menuLabel}', ready={Ready()}, eligible now={eligibleNow}, named pairs={profile.Store.LoadHttpAdvancedChains().Chains.Count}, actual top-level headers={headers}. No consent or marker. Reopening.");
+                popup.IsOpen=false;await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);await Task.Delay(150,token);continue;
+            }
+            var choice=choices[0];
             var invocation=window.Dispatcher.InvokeAsync(()=>choice.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent)));
             try
             {
@@ -123,7 +136,7 @@ internal static partial class CanonicalManagedProfileSmoke
                     // A transient native task can make the product refuse the
                     // confirmation between menu open and click. Reopen the
                     // actual menu after settling; no Yes or write occurred.
-                    if(ManagedSpaceIntent.ReservesOrdinaryRenderer(profile.Store.LoadSession().Spaces.Single().Preferences) || advancedSocket.Pending() || !window.IsVisible)
+                    if(ManagedSpaceIntent.ReservesOrdinaryRenderer(profile.Store.LoadSession().Spaces.Single().Preferences) || advancedSocket.Pending() || !window.IsVisible || window.HasManagedPersistentLatch || window.ManagedTemporaryPortForFixture is not null)
                         throw new InvalidOperationException("An unconfirmed reserve action mutated state or started a route.");
                     Console.WriteLine($"Affirmative menu attempt {attempt} returned without modal; ordinary ready={Ready()}. Rechecking the actual menu.");
                     popup.IsOpen=false;
