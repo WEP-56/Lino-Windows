@@ -25,7 +25,7 @@ using Microsoft::WRL::ComPtr;
 namespace fs=std::filesystem;
 using std::wstring;
 static HINSTANCE instance;
-static constexpr wchar_t AppId[]=L"LinoBrowser.Windows", AppExe[]=L"LinoBrowser.exe";
+static constexpr wchar_t AppId[]=L"LinoBrowser.Windows", AppExe[]=L"LinoBrowser.exe", AppTitle[]=L"Lino Browser (Windows port)", StubExe[]=L"Lino Browser (Windows port).exe";
 static constexpr wchar_t RegistryKey[]=L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\LinoBrowser.Windows";
 static bool chinese=false;
 static const wchar_t* T(const wchar_t* en,const wchar_t* zh){return chinese?zh:en;}
@@ -62,21 +62,21 @@ static bool PlainFile(const wstring&path){auto a=Attr(path);return a!=INVALID_FI
 static bool EmptyDirectory(const wstring&path){auto a=Attr(path);if(a==INVALID_FILE_ATTRIBUTES)return true;WIN32_FIND_DATAW data{};HANDLE find=FindFirstFileW(Join(path,L"*").c_str(),&data);if(find==INVALID_HANDLE_VALUE){if(GetLastError()==ERROR_FILE_NOT_FOUND)return true;Fail(L"Cannot inspect the destination folder.",L"无法检查目标文件夹。");}bool empty=true;do{if(wcscmp(data.cFileName,L".")&&wcscmp(data.cFileName,L"..")){empty=false;break;}}while(FindNextFileW(find,&data));DWORD code=GetLastError();FindClose(find);if(empty&&code!=ERROR_NO_MORE_FILES)Fail(L"Cannot inspect the destination folder.",L"无法检查目标文件夹。");return empty;}
 static wstring RegText(HKEY key,const wchar_t*value){DWORD size=0,type=0;LONG rc=RegGetValueW(key,nullptr,value,RRF_RT_REG_SZ,&type,nullptr,&size);if(rc!=ERROR_SUCCESS||size<sizeof(wchar_t)||size>65536)Fail(L"The existing installation registry is incomplete. Uninstall or repair it first.",L"旧安装的注册信息不完整，请先卸载或修复。");std::vector<wchar_t> buf(size/sizeof(wchar_t)+1);rc=RegGetValueW(key,nullptr,value,RRF_RT_REG_SZ,&type,buf.data(),&size);if(rc!=ERROR_SUCCESS)Fail(L"The existing installation registry could not be read.",L"无法读取旧安装信息。");if(size%sizeof(wchar_t)!=0||wcsnlen_s(buf.data(),buf.size())!=size/sizeof(wchar_t)-1)Fail(L"Invalid installation registry value.",L"安装注册信息无效。");return wstring(buf.data());}
 static std::array<unsigned,3> Version(const wstring&text){std::array<unsigned,3> parts{};size_t p=0;for(size_t i=0;i<parts.size();i++){size_t start=p;while(p<text.size()&&text[p]>=L'0'&&text[p]<=L'9'){if(parts[i]>99999)Fail(L"Unsupported installed version.",L"不支持的已安装版本。");parts[i]=parts[i]*10+text[p++]-L'0';}if(p==start||(p-start>1&&text[start]==L'0')||(i!=2&&(p>=text.size()||text[p++]!=L'.')))Fail(L"Unsupported installed version.",L"不支持的已安装版本。");}if(p!=text.size())Fail(L"Unsupported installed version.",L"不支持的已安装版本。");return parts;}
-struct Manifest{wstring id,version,exe;};
+struct Manifest{wstring id,version,exe,title;};
 static Manifest ReadManifest(const wstring&path){
     if(!PlainFile(path))Fail(L"The existing folder is not a verified Lino installation.",L"该文件夹不是可确认的 Lino 安装。");
     ComPtr<IStream> stream;HRESULT hr=SHCreateStreamOnFileEx(path.c_str(),STGM_READ|STGM_SHARE_DENY_WRITE,FILE_ATTRIBUTE_NORMAL,FALSE,nullptr,stream.GetAddressOf());if(FAILED(hr))Fail(L"Cannot read the existing installer manifest.",L"无法读取旧安装清单。");
     STATSTG info{};if(FAILED(stream->Stat(&info,STATFLAG_NONAME))||info.cbSize.QuadPart>1024*1024)Fail(L"Invalid installer manifest.",L"无效安装清单。");
     ComPtr<IXmlReader> reader;if(FAILED(CreateXmlReader(__uuidof(IXmlReader),reinterpret_cast<void**>(reader.GetAddressOf()),nullptr))||FAILED(reader->SetProperty(XmlReaderProperty_DtdProcessing,DtdProcessing_Prohibit))||FAILED(reader->SetInput(stream.Get())))Fail(L"Cannot parse the existing installer manifest.",L"无法解析旧安装清单。");
     Manifest result{};XmlNodeType node{};HRESULT read;
-    while((read=reader->Read(&node))==S_OK){UINT depth=0;const wchar_t*name=nullptr;if(node!=XmlNodeType_Element||FAILED(reader->GetDepth(&depth))||depth!=2||FAILED(reader->GetLocalName(&name,nullptr)))continue;wstring*target=nullptr;if(!wcscmp(name,L"id"))target=&result.id;else if(!wcscmp(name,L"version"))target=&result.version;else if(!wcscmp(name,L"mainExe"))target=&result.exe;if(!target)continue;if(!target->empty()||reader->IsEmptyElement()||reader->Read(&node)!=S_OK||node!=XmlNodeType_Text)Fail(L"Invalid installer manifest metadata.",L"安装清单元数据无效。");const wchar_t*value=nullptr;UINT length=0;if(FAILED(reader->GetValue(&value,&length))||length==0||length>256)Fail(L"Invalid installer manifest value.",L"安装清单值无效。");target->assign(value,length);if(reader->Read(&node)!=S_OK||node!=XmlNodeType_EndElement)Fail(L"Invalid installer manifest value.",L"安装清单值无效。");}
-    if(read!=S_FALSE||!Same(result.id,AppId)||!Same(result.exe,AppExe)||result.version.empty())Fail(L"The existing directory belongs to a different or damaged package.",L"该安装目录属于其他软件包或已损坏。");return result;
+    while((read=reader->Read(&node))==S_OK){UINT depth=0;const wchar_t*name=nullptr;if(node!=XmlNodeType_Element||FAILED(reader->GetDepth(&depth))||depth!=2||FAILED(reader->GetLocalName(&name,nullptr)))continue;wstring*target=nullptr;if(!wcscmp(name,L"id"))target=&result.id;else if(!wcscmp(name,L"version"))target=&result.version;else if(!wcscmp(name,L"mainExe"))target=&result.exe;else if(!wcscmp(name,L"title"))target=&result.title;if(!target)continue;if(!target->empty()||reader->IsEmptyElement()||reader->Read(&node)!=S_OK||node!=XmlNodeType_Text)Fail(L"Invalid installer manifest metadata.",L"安装清单元数据无效。");const wchar_t*value=nullptr;UINT length=0;if(FAILED(reader->GetValue(&value,&length))||length==0||length>256)Fail(L"Invalid installer manifest value.",L"安装清单值无效。");target->assign(value,length);if(reader->Read(&node)!=S_OK||node!=XmlNodeType_EndElement)Fail(L"Invalid installer manifest value.",L"安装清单值无效。");}
+    if(read!=S_FALSE||!Same(result.id,AppId)||!Same(result.exe,AppExe)||!Same(result.title,AppTitle)||result.version.empty())Fail(L"The existing directory belongs to a different or damaged package.",L"该安装目录属于其他软件包或已损坏。");return result;
 }
 struct Installed{wstring path,version;};
 static void VerifyTree(const wstring&path){
     size_t files=0;
     for(const auto& file:fs::directory_iterator(path)){
-        auto name=file.path().filename().wstring();if(!Same(name,L"current")&&!Same(name,L"packages")&&!Same(name,L"Update.exe")&&!Same(name,AppExe))Fail(L"The existing installation contains unrelated files. Move them elsewhere before upgrading.",L"旧安装目录包含其他文件，请先移出再升级。");
+        auto name=file.path().filename().wstring();if(!Same(name,L"current")&&!Same(name,L"packages")&&!Same(name,L"Update.exe")&&!Same(name,AppExe)&&!Same(name,StubExe))Fail(L"The existing installation contains unrelated files. Move them elsewhere before upgrading.",L"旧安装目录包含其他文件，请先移出再升级。");
     }
     for(const auto& file:fs::recursive_directory_iterator(path)){
         if(++files>50000)Fail(L"The existing installation contains too many files to inspect safely.",L"旧安装文件过多，无法安全检查。");auto attr=Attr(file.path().wstring());if(attr==INVALID_FILE_ATTRIBUTES||(attr&FILE_ATTRIBUTE_REPARSE_POINT))Fail(L"The existing installation contains a link or junction.",L"旧安装包含链接或联接点。");

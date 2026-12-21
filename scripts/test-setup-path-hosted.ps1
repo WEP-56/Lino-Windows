@@ -63,7 +63,11 @@ public static class LinoSetupUi {
         IntPtr result=IntPtr.Zero; EnumWindows((h,x)=>{
             uint owner;GetWindowThreadProcessId(h,out owner);
             if(owner!=pid||!IsWindowVisible(h))return true;
-            if(main?GetDlgItem(h,1002)!=IntPtr.Zero:GetDlgItem(h,1)!=IntPtr.Zero&&GetDlgItem(h,1002)==IntPtr.Zero){result=h;return false;}return true;
+            var edit=GetDlgItem(h,1002);var editClass=new StringBuilder(128);if(edit!=IntPtr.Zero)GetClassName(edit,editClass,editClass.Capacity);
+            var caption=new StringBuilder(256);GetWindowText(h,caption,caption.Capacity);
+            var dialogClass=new StringBuilder(128);GetClassName(h,dialogClass,dialogClass.Capacity);
+            bool pathDialog=edit!=IntPtr.Zero&&editClass.ToString()=="Edit";
+            if(main?pathDialog:!pathDialog&&dialogClass.ToString()=="#32770"&&caption.ToString()=="Lino Setup"){result=h;return false;}return true;
         },IntPtr.Zero);return result;
     }
     public static IntPtr OwnedPicker(IntPtr owner,uint pid){
