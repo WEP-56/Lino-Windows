@@ -53,6 +53,7 @@ internal sealed partial class ScriptletRules
                 mask is <1 or >15 || cells[1].Length>253 || !HostName().IsMatch(cells[1]))
                 throw new InvalidDataException("Invalid scriptlet baseline row.");
             if(cells is [_,var host,"D"] && mask==15){exceptions.Add(host);continue;}
+            if(PublicSuffixSites.IsPublicSuffix(cells[1]))throw new InvalidDataException("Scriptlet action targets a public suffix.");
             if(cells is [_,var ch,"C",var ck,var cv] && Constants.Contains(ck+"="+cv))
                 list.Add(new(mask,ch,"C",ck,cv));
             else if(cells is [_,var rh,"R",var rk] && Reads.Contains(rk))

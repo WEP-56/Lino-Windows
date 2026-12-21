@@ -756,7 +756,6 @@
 1	meusanimes.net	W	_pop
 1	mhscans.com	R	adsBlocked
 1	michaelemad.com	R	adsBlocked
-1	mielec.pl	C	isAdBlockerEnabled	false
 1	migration.cam	W	openPopUnder
 1	mikrometoxos.gr	R	adsBlocked
 1	milffox.com	R	ExoLoader
@@ -1060,7 +1059,6 @@
 1	rubyvidhub.com	R	showADBOverlay
 1	rugbybox.me	R	aclib
 1	rule34hentai.net	W	_pop
-1	rzeszow.pl	C	isAdBlockerEnabled	false
 1	safary.site	W	openPopUnder
 1	safemodapk.com	W	ai_front
 1	sakurafile.com	W	_pop

@@ -35,7 +35,8 @@ internal static class Program
         foreach(string rejected in new[]{
             "1\tfixture.test\tC\teval\tfalse","1\tfixture.test\tR\tObject.prototype.adsBlocked",
             "1\tfixture.test\tC\tcanRunAds\tnoopFunc","1\t*.fixture.test\tW\t_pop",
-            "1\tfixture.test\tD","1\tfixture.test\tW\tconstructor","1\tfixture.test\tC\tadblockcheck\ttrue"
+            "1\tfixture.test\tD","1\tfixture.test\tW\tconstructor","1\tfixture.test\tC\tadblockcheck\ttrue",
+            "1\tco.uk\tC\tcanRunAds\ttrue","1\tmielec.pl\tC\tisAdBlockerEnabled\tfalse"
         })
         {
             bool failed=false;

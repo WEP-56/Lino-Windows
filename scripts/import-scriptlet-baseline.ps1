@@ -21,6 +21,24 @@ $writes=@('_pop','openPopUnder','checkAdsStatus','adquestoConfig','AdblockRegixF
 $hostSyntax='(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?'
 $wildSyntax='(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*\*'
 $rows=[Collections.Generic.Dictionary[string,int]]::new([StringComparer]::Ordinal)
+$pslPath=Join-Path (Split-Path $PSScriptRoot -Parent) 'src/Lino.Core/Privacy/public_suffix_list.dat'
+$pslBytes=[IO.File]::ReadAllBytes($pslPath)
+if([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($pslBytes)).ToLowerInvariant() -cne
+    '6b5c49ce1c462b04ebeab445561f046fba96546de629df84c0b10765015d278c'){throw 'Pinned Public Suffix List digest mismatch.'}
+$psl=[Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+$idn=[Globalization.IdnMapping]::new()
+foreach($raw in [Text.Encoding]::UTF8.GetString($pslBytes).Split([char]10)){
+    $rule=$raw.Trim()
+    if(!$rule -or $rule.StartsWith('//')){continue}
+    if($rule.StartsWith('!')){[void]$psl.Add('!'+$idn.GetAscii($rule.Substring(1)))}
+    elseif($rule.StartsWith('*.')){[void]$psl.Add('*.'+$idn.GetAscii($rule.Substring(2)))}
+    else{[void]$psl.Add($idn.GetAscii($rule))}
+}
+function Test-PublicSuffix([string]$site){
+    if($psl.Contains('!'+$site)){return $false}
+    $dot=$site.IndexOf('.')
+    return ($psl.Contains($site) -or ($dot -ge 0 -and $psl.Contains('*.'+$site.Substring($dot+1))))
+}
 $exceptions=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
 $wildExceptions=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
 $unresolvedExceptions=0
@@ -100,8 +118,10 @@ if($unresolvedExceptions -ne 0){throw "$unresolvedExceptions unrepresentable adv
 # A wildcard exception is not translated into a JS wildcard. Discard any
 # literal candidate that could intersect its prefix.* scope.
 $output=[Collections.Generic.List[string]]::new()
+$publicSuffixDropped=0
 foreach($row in $rows.Keys){
     $site=$row.Split([char]9)[0];$overlap=$false
+    if(Test-PublicSuffix $site){$publicSuffixDropped++;continue}
     foreach($prefix in $wildExceptions){
         # An exception such as mail.yandex.* can overlap a parent yandex.ru rule.
         for($part=$prefix;$part.Length -gt 0;){
@@ -118,4 +138,4 @@ if($owaException){$output.Add((15,'/owa/service.svc','P' -join [char]9))}
 [Array]::Sort($lines,[StringComparer]::Ordinal)
 $destination=Join-Path (Split-Path $PSScriptRoot -Parent) 'src/Lino.Core/Privacy/ScriptletRules.tsv'
 [IO.File]::WriteAllText($destination,($lines -join [char]10)+[char]10,[Text.UTF8Encoding]::new($false))
-"Scriptlets: $($lines.Length-$exceptions.Count-[int]$owaException) literal host/action rows, $($exceptions.Count) site-wide exemptions, $($wildExceptions.Count) wildcard scopes excluded."
+"Scriptlets: $($lines.Length-$exceptions.Count-[int]$owaException) literal host/action rows, $($exceptions.Count) site-wide exemptions, $($wildExceptions.Count) wildcard scopes excluded, $publicSuffixDropped public-suffix action rows excluded."

@@ -23,6 +23,14 @@ internal static class PublicSuffixSites
         return rules.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
     }
 
+    internal static bool IsPublicSuffix(string host)
+    {
+        var suffixes=Suffixes.Value;
+        if(suffixes.Contains("!"+host))return false;
+        int dot=host.IndexOf('.');
+        return suffixes.Contains(host) || dot>=0 && suffixes.Contains("*."+host[(dot+1)..]);
+    }
+
     // input is a DNS host from Uri.IdnHost, not a URL. Longest matching suffix
     // wins, except that an exception rule removes its own leftmost label.
     internal static string Site(string host)
