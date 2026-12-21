@@ -234,6 +234,40 @@ internal static class SpacePrivacyDialog
                 if(restrictWebRtc.IsChecked==true) draft[BrowserWebRtcPolicy.Preference]="true";
                 else draft.Remove(BrowserWebRtcPolicy.Preference);
             }
+            if(BrowserControlledExtensions.IsEnabled(draft) && BrowserWebRtcPolicy.IsEnabled(draft))
+            {
+                error.Text=L("Disable the translation extension, restart and open the Space for cleanup, then restart before enabling WebRTC protection.",
+                    "请先禁用沉浸式翻译，重启并打开该空间完成清理，再重新启动后开启 WebRTC 防护。");
+                return;
+            }
+            if(webRtcChanged && BrowserWebRtcPolicy.IsEnabled(draft))
+            {
+                // Both settings and the proxy menu reach this dialog. Locate
+                // the ordinary browser owner even when Settings is in an owned ToolWindow.
+                Window? browserOwner=owner;
+                while(browserOwner!=null && browserOwner is not MainWindow)
+                    browserOwner=browserOwner.Owner;
+                if(browserOwner is MainWindow browser && browser.ExtensionStore is { } extensionStore)
+                {
+                    try
+                    {
+                        string folder=System.IO.Path.Combine(browser.Surface.ProfileRoot,space.Id.ToString("N"));
+                        if(extensionStore.HasProfileBinding(folder))
+                        {
+                            error.Text=L("Disable the translation extension, restart and open this Space to remove its registered copy before enabling WebRTC protection.",
+                                "请先禁用沉浸式翻译，重启并打开此空间以移除已注册的扩展，然后再启用 WebRTC 保护。");
+                            return;
+                        }
+                    }
+                    catch(Exception ex) when(ex is System.IO.IOException or System.IO.InvalidDataException or UnauthorizedAccessException or InvalidOperationException or
+                        System.Text.Json.JsonException or ArgumentException or System.Security.SecurityException)
+                    {
+                        error.Text=L("Extension registration could not be checked. WebRTC protection was not changed.",
+                            "无法检查扩展注册状态，未更改 WebRTC 保护。");
+                        return;
+                    }
+                }
+            }
             bool websiteLayoutChanged=allowsWebsiteLayout && BrowserWebsiteLayout.IsNarrow(prefs)!=(narrowWebsite.IsChecked==true);
             if(allowsWebsiteLayout)
             {

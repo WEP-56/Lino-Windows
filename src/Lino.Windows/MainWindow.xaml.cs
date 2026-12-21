@@ -65,6 +65,7 @@ public partial class MainWindow : Window
         store=profile.Store;
         settings=profile.Settings;
         session=profile.Session;
+        BindControlledExtensionSettings();
         cursor=profile.Windows.Open();
         ApplyLanguage();
         if(privateMode){
@@ -259,6 +260,7 @@ public partial class MainWindow : Window
         nav("Back",L("Go back  ·  Alt+Left","后退  ·  Alt+←"),Surface.Back,out back);
         nav("Forward",L("Go forward  ·  Alt+Right","前进  ·  Alt+→"),Surface.Forward,out forward);
         nav("Reload",L("Reload or stop","刷新或停止"),()=>{if(Active is {} a && pages.GetValueOrDefault(a.Id.ToString())?.IsLoading==true) Surface.Stop(); else Surface.Reload();},out reload);
+        BindExtensionAction();
         ToolbarActions.Children.Add(MenuButton());
         AddressDisplay.Click += (_,_)=>EditAddress();
         BindAddressActions();
@@ -324,6 +326,7 @@ public partial class MainWindow : Window
             if(!privateMode)Item("History",L("History","历史记录"),()=>OpenLibrary("History"),"Ctrl+H");
             if(!privateMode)Item("Bookmark",L("Bookmarks","书签"),()=>OpenLibrary("Bookmarks"),"Ctrl+Shift+O");
             if(!privateMode)Item("Downloads",L("Downloads","下载"),()=>OpenLibrary("Downloads"),"Ctrl+J");
+            if(!ExcludesPublicIntegrations) Item("Globe",L("Extensions","扩展"),OpenExtensionSettings);
             if(Active is {} tab)
             {
                 var (address,pageTitle)=LocalDetails(tab);
@@ -555,6 +558,7 @@ public partial class MainWindow : Window
         catch(Exception e){ if(ready&&Active==t){ErrorText.Text=e.Message;ErrorBox.Visibility=Visibility.Visible;} }
     }
     private void UpdateNav(){
+        UpdateExtensionAction();
         var t=Active;
         var state=t==null?null:pages.GetValueOrDefault(t.Id.ToString());
         back.IsEnabled=state?.CanGoBack==true; forward.IsEnabled=state?.CanGoForward==true; reload.IsEnabled=t!=null;
@@ -607,7 +611,9 @@ public partial class MainWindow : Window
             HasManagedPersistentLatch && owner!=null && !ReferenceEquals(owner,Space))return;
         if (managedTemporaryWindow&&!ready) return;
         if(AddressBar.Resolve(url,settings,Space) is not { } uri)return;
-        owner??=Space;var t=new TabState{Id=Guid.NewGuid(),Url=uri.AbsoluteUri,Title=HostTitle(uri.AbsoluteUri)};
+        OpenTab(owner??Space, new TabState{Url=uri.AbsoluteUri,Title=HostTitle(uri.AbsoluteUri)});
+    }
+    private void OpenTab(SpaceState owner, TabState t){
         owner.Tabs.Insert(0,t);profile.Windows.OwnNewTab(cursor,owner.Id,t.Id);profile.Windows.Select(cursor,owner.Id,t.Id);ProfileChanged();_=ShowActive();
     }
     private void SwitchSpace(SpaceState s){

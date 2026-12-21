@@ -38,6 +38,7 @@ internal sealed partial class BrowserProfile : IDisposable
         if(temporarySettings==null)Store.RecoverInterruptedDownloads();
         Settings=temporarySettings??Store.LoadSettings();
         Session=Store.LoadSession();
+        InitializeControlledExtensions(databasePath);
         if(!Settings.RestoreSession)
             foreach(var s in Session.Spaces){s.Tabs.RemoveAll(t=>t.Kind==TabKind.Normal);s.SelectedTabId=null;}
         if(!Session.Spaces.Any(s=>s.Id==Session.SelectedSpaceId))Session.SelectedSpaceId=Session.Spaces[0].Id;

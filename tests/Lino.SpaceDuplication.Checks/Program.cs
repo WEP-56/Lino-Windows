@@ -16,6 +16,9 @@ try {
         source.Color = "#775533";
         source.Preferences[SavedProxyProfiles.Preference] = Guid.NewGuid().ToString("N");
         source.Preferences[BrowserPrivacy.Ads] = "false";
+        BrowserControlledExtensions.SetEnabled(source.Preferences, BrowserControlledExtensions.ImmersiveTranslatePackageId, true);
+        BrowserControlledExtensions.SetEnabled(source.Preferences, new string('a',32), true);
+        BrowserControlledExtensions.SetEnabled(source.Preferences, new string('b',32), true);
         source.Preferences[AddressBar.SpaceSearchEnginePreference] = "Kagi";
         const string page = "https://example.test/notes";
         source.Tabs.Add(new TabState { Url=page, SavedUrl=page, Kind=TabKind.Pinned });
@@ -42,8 +45,9 @@ try {
         var copy = store.DuplicateSpace(session,source.Id,"Work Copy");
         copyId = copy.Id;
         Check(copy.Id!=source.Id && copy.Name=="Work Copy" && copy.Icon==source.Icon && copy.Color==source.Color &&
-            copy.Preferences.OrderBy(e=>e.Key).SequenceEqual(source.Preferences.OrderBy(e=>e.Key)),
+            copy.Preferences.OrderBy(e=>e.Key).SequenceEqual(source.Preferences.Where(e=>e.Key!=BrowserControlledExtensions.ImmersiveTranslatePreference && !e.Key.StartsWith(BrowserControlledExtensions.PackagePreferencePrefix,StringComparison.Ordinal)).OrderBy(e=>e.Key)),
             "new identity with name, icon, color and independent settings");
+        Check(BrowserControlledExtensions.EnabledPackageIds(source.Preferences).Count==3 && !BrowserControlledExtensions.IsEnabled(copy.Preferences), "duplicate Space must not inherit any extension consent");
         Check(copy.Tabs.Count==0 && copy.SelectedTabId==null && source.Tabs.Count==2 && source.SelectedTabId!=null &&
             store.GetHistory(copy.Id).Count==0 && store.GetBookmarks(copy.Id).Count==0 && store.GetDownloads(copy.Id).Count==0 &&
             store.GetBookmarks(source.Id).Count==1 && store.GetDownloads(source.Id).Count==1,

@@ -338,6 +338,12 @@ public partial class MainWindow
             action=k switch{Key.N=>NewPrivateWindow,Key.T=>Reopen,Key.C=>CopyActiveAddress,Key.D=>ToggleToolbar,Key.S=>ToggleFloatingRail,Key.O=>()=>OpenLibrary("Bookmarks"),Key.Tab=>()=>StepTab(-1),Key.OemPlus=>()=>Zoom(.1),_=>null};
         }else if(m==ModifierKeys.Alt){action=k switch{Key.Left=>Surface.Back,Key.Right=>Surface.Forward,_=>null};}
         else if(m==ModifierKeys.None){action=k switch{Key.F11=>ToggleFullScreen,Key.F5=>Surface.Reload,Key.F6=>EditAddress,Key.BrowserBack=>Surface.Back,Key.BrowserForward=>Surface.Forward,_=>null};}
+        // Browser bindings and user overrides take priority. Do not call
+        // into WebView2 while its accelerator callback is on the stack.
+        if (action == null && !ExcludesPublicIntegrations &&
+            Active is { } tab && IsWebUrl(tab.Url) && !AddressEdit.IsKeyboardFocusWithin &&
+            launcher?.IsOpen != true && ShortcutBindings.Encode(k,m) is { } chord)
+            action = ExtensionShortcutAction(chord);
         if(action==null)return false;
         if(afterWebViewCallback)
             Dispatcher.BeginInvoke(()=>{if(ready && Active?.Id.ToString()==guestTabId)action();});

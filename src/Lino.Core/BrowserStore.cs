@@ -151,6 +151,8 @@ public sealed partial class BrowserStore : IDisposable
         copy.Preferences.Remove(ManagedSpaceIntent.Preference);
         // Direct exceptions are separately authorized for the source Space only.
         copy.Preferences.Remove(FixedProxyExceptions.Preference);
+        // Extension consent belongs only to the explicitly selected Space.
+        BrowserControlledExtensions.Clear(copy.Preferences);
         // The provider disclosure is opted in for one Space, not a new duplicate.
         if(BrowserTimeDisplay.IsFollowingProxy(copy.Preferences))copy.Preferences.Remove(BrowserTimeDisplay.Preference);
         var staged = new BrowserSession

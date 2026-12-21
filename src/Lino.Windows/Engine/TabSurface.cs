@@ -9,6 +9,7 @@ using System.Windows.Interop;
 using Lino.Core;
 using Lino.Core.Privacy;
 using Lino.Windows.Privacy;
+using Lino.Windows.Extensions;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.Wpf;
 
@@ -25,6 +26,14 @@ public sealed partial class TabSurface : ContentControl, IDisposable
     readonly Grid host = new();
     readonly Dictionary<string, Page> pages = new(StringComparer.Ordinal);
     readonly Dictionary<string, Task<CoreWebView2Environment>> environments = new(StringComparer.Ordinal);
+    // Profile extension mode remains fixed until browser restart.
+    readonly Dictionary<string, SpaceExtensionMode> extensionModes = new(StringComparer.Ordinal);
+    enum SpaceExtensionMode { Disabled, WebRtcGuard, ControlledUser, RemoveUser }
+    // A removed registration is absent from the store, but peers may still
+    // have the extension-capable environment opened for explicit cleanup.
+    // Keep its options consistent in every window until process exit.
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<string,byte> cleanupEnvironments =
+        new(StringComparer.OrdinalIgnoreCase);
     readonly Dictionary<string, List<Task>> pendingNativeWork = new(StringComparer.Ordinal);
     Page? selected;
     bool disposed, managedOnly, managedStopping;
@@ -42,6 +51,8 @@ public sealed partial class TabSurface : ContentControl, IDisposable
         public readonly FindQueryState Find = new();
         public readonly SemaphoreSlim FindGate = new(1,1);
         public string? Error, PendingUrl;
+        public IReadOnlyDictionary<string,string> ControlledExtensionIds = new Dictionary<string,string>();
+        public string? OptionsPackageId;
         public ulong Navigation;
         public ulong? MediaBlockedNavigation;
         public bool Loading, CanBack, CanForward, Closed, NativeInvalid, Wired, IsPopup;
@@ -79,6 +90,12 @@ public sealed partial class TabSurface : ContentControl, IDisposable
     public Func<string,bool>? PasswordAutosaveForSpace { get; set; }
     public Func<string,bool>? GeneralAutofillForSpace { get; set; }
     public Func<string,bool>? IsEphemeralSpace { get; set; }
+    public ControlledExtensionStore? ControlledExtensions { get; set; }
+    public Func<string,bool>? UserExtensionsEnabledForSpace { get; set; }
+    public Func<string,IReadOnlyCollection<string>>? UserExtensionPackagesForSpace { get; set; }
+    private IReadOnlyCollection<string> ExtensionPackageIdsForSpace(string spaceId) =>
+        UserExtensionPackagesForSpace?.Invoke(spaceId) ??
+        (UserExtensionsEnabledForSpace?.Invoke(spaceId)==true ? [ControlledExtensionStore.PackageId] : []);
     public string? DefaultDownloadDirectory { get; init; }
     string profileRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LinoBrowser", "WebView2");
     public string ProfileRoot { get => profileRoot; init => ConfigureProfileRoot(value); }
@@ -171,7 +188,7 @@ public sealed partial class TabSurface : ContentControl, IDisposable
             throw new InvalidOperationException("A tab cannot share a renderer across Spaces.");
         if (page == null)
         {
-            page = new Page(spaceId, tabId, IsEphemeralSpace?.Invoke(spaceId) == true) { PendingUrl = url };
+            page = new Page(spaceId, tabId, IsEphemeralSpace?.Invoke(spaceId) == true) { PendingUrl = url, OptionsPackageId = OptionsPackageForSpace(spaceId,url)?.PackageId };
             ApplyWebsiteLayout(page);
             pages.Add(tabId, page);
             host.Children.Add(page.View);
@@ -239,7 +256,33 @@ public sealed partial class TabSurface : ContentControl, IDisposable
                 await apply;
                 if (page.Closed || IsSpaceRendererBlocked?.Invoke(page.SpaceId)==true) return;
             }
-            if (RestrictNonProxiedWebRtcForSpace?.Invoke(page.SpaceId)==true && !page.PrivateMode)
+            if (!managedOnly && !page.PrivateMode &&
+                (extensionModes.GetValueOrDefault(page.SpaceId) is SpaceExtensionMode.ControlledUser or SpaceExtensionMode.RemoveUser))
+            {
+                var store=ControlledExtensions ??
+                    throw new InvalidOperationException("The selected extension package store is unavailable.");
+                // Verify the ordinary-profile inventory before wiring events,
+                // navigating to a user URL, or exposing the extension action.
+                try
+                {
+                    IReadOnlyCollection<string> enabled=extensionModes[page.SpaceId]==SpaceExtensionMode.ControlledUser
+                        ? ExtensionPackageIdsForSpace(page.SpaceId) : [];
+                    var reconcile=store.ReconcileProfileAsync(core.Profile,enabled,CancellationToken.None);
+                    TrackNativeWork(page.SpaceId,reconcile);
+                    page.ControlledExtensionIds=await reconcile.WaitAsync(page.Lifetime.Token);
+                    if (page.Closed || IsSpaceRendererBlocked?.Invoke(page.SpaceId)==true) return;
+                    if (!page.ControlledExtensionIds.Keys.ToHashSet(StringComparer.Ordinal).SetEquals(enabled))
+                        throw new InvalidOperationException("The selected extensions were not verified.");
+                }
+                catch when (!page.Closed)
+                {
+                    page.View.Dispose();
+                    throw;
+                }
+            }
+            if (!page.PrivateMode && (managedOnly
+                ? RestrictNonProxiedWebRtcForSpace?.Invoke(page.SpaceId)==true
+                : extensionModes.GetValueOrDefault(page.SpaceId)==SpaceExtensionMode.WebRtcGuard))
             {
                 if(managedOnly)throw new InvalidOperationException("The selected WebRTC restriction is only available in ordinary Spaces.");
                 var guard=WebRtcProfileExtension.VerifyAsync(core,host,ProfileRoot,
@@ -276,7 +319,7 @@ public sealed partial class TabSurface : ContentControl, IDisposable
             page.PendingUrl = null;
         }
         catch (OperationCanceledException) when (page.Closed) { }
-        catch (Exception ex) when (ex is COMException or InvalidOperationException or IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or FormatException or DllNotFoundException or WebView2RuntimeNotFoundException or NotImplementedException)
+        catch (Exception ex) when (ex is COMException or InvalidOperationException or IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or NotSupportedException or FormatException or DllNotFoundException or WebView2RuntimeNotFoundException or NotImplementedException or System.Text.Json.JsonException)
         {
             if (page.Closed) return;
             page.NativeInvalid = true;
@@ -298,22 +341,57 @@ public sealed partial class TabSurface : ContentControl, IDisposable
         finally { view.Loaded-=OnLoaded; }
     }
 
+    SpaceExtensionMode ResolveExtensionMode(string spaceId)
+    {
+        if (managedOnly || IsEphemeralSpace?.Invoke(spaceId)==true)
+            return SpaceExtensionMode.Disabled;
+        bool protect=RestrictNonProxiedWebRtcForSpace?.Invoke(spaceId)==true;
+        var requestedPackages=ExtensionPackageIdsForSpace(spaceId); bool user=requestedPackages.Count>0;
+        if (protect && user)
+            throw new InvalidOperationException("User extensions are unavailable with WebRTC protection. Use an ordinary Space without that setting.");
+        string folder=NormalizedPath(SpaceProfileFolder(spaceId));
+        bool pendingCleanup=ControlledExtensions?.HasProfileBinding(folder)==true;
+        bool cleanupOpen=cleanupEnvironments.ContainsKey(folder);
+        if(protect && (pendingCleanup || cleanupOpen))
+            throw new InvalidOperationException("Disable the user extension, restart and open this Space to remove it, then restart with WebRTC protection enabled.");
+        var requested = protect ? SpaceExtensionMode.WebRtcGuard :
+            user ? SpaceExtensionMode.ControlledUser :
+            pendingCleanup || cleanupOpen ? SpaceExtensionMode.RemoveUser : SpaceExtensionMode.Disabled;
+        if (extensionModes.TryGetValue(spaceId,out var prior) && prior!=requested)
+            throw new InvalidOperationException("Extension settings changed. Restart Lino before opening this Space.");
+        if(requested==SpaceExtensionMode.ControlledUser)
+        {
+            if(ControlledExtensions is not { } store || requestedPackages.Any(id=>store.GetInstalledExtension(id)==null))
+                throw new InvalidOperationException("The selected extension must be installed and verified before this Space can open.");
+            WebRtcProfileExtension.RequireCompatibleConfiguration(userExtensions:true);
+        }
+        if(requested==SpaceExtensionMode.RemoveUser)
+        {
+            if(ControlledExtensions==null)
+                throw new InvalidOperationException("The extension store is unavailable for profile cleanup.");
+            WebRtcProfileExtension.RequireCompatibleConfiguration(userExtensions:true);
+            cleanupEnvironments.TryAdd(folder,0);
+        }
+        extensionModes[spaceId]=requested;
+        return requested;
+    }
+
     async Task<CoreWebView2Environment> GetEnvironmentAsync(string spaceId)
     {
         if (managedOnly) throw new InvalidOperationException("A managed Temporary Space cannot use the ordinary browser environment.");
+        var extensionMode=ResolveExtensionMode(spaceId);
         if (!environments.TryGetValue(spaceId, out var create))
         {
             var rawProxy = ProxyForSpace?.Invoke(spaceId);
             WebViewIsolation.RequireCompatibleConfiguration(rawProxy != null);
-            bool restrictWebRtc=IsEphemeralSpace?.Invoke(spaceId)!=true &&
-                RestrictNonProxiedWebRtcForSpace?.Invoke(spaceId)==true;
-            if(restrictWebRtc)WebRtcProfileExtension.RequireCompatibleConfiguration();
+            if(extensionMode==SpaceExtensionMode.WebRtcGuard)
+                WebRtcProfileExtension.RequireCompatibleConfiguration();
             // A native default only; site scrollbar CSS still applies.
             var options = new CoreWebView2EnvironmentOptions
             {
                 ExclusiveUserDataFolderAccess = false,
                 ScrollBarStyle = scrollbarStyle,
-                AreBrowserExtensionsEnabled=restrictWebRtc
+                AreBrowserExtensionsEnabled=extensionMode!=SpaceExtensionMode.Disabled
             };
             if (LanguageForSpace?.Invoke(spaceId) is { } language)
                 options.Language = language;
@@ -446,7 +524,7 @@ public sealed partial class TabSurface : ContentControl, IDisposable
         core.NavigationStarting += (_, e) =>
         {
             if (!ScriptletAdmissionCurrent(page)) { e.Cancel=true; return; }
-            if (!IsWebAddress(e.Uri) || IsSpaceRendererBlocked?.Invoke(page.SpaceId)==true ||
+            if (!(IsWebAddress(e.Uri) || CanNavigateOptions(page, e.Uri)) || IsSpaceRendererBlocked?.Invoke(page.SpaceId)==true ||
                 managedOnly && (managedStopping || managedSession?.AdmitNavigation(page.View,e.Uri)!=true))
             { e.Cancel = true; return; }
             ApplyAutofillSettings(page,core);
@@ -680,5 +758,6 @@ public sealed partial class TabSurface : ContentControl, IDisposable
         foreach (var id in pages.Keys.ToArray()) CloseTab(id);
         foreach (var id in liveDownloads.Keys.ToArray()) ReleaseDownload(id);
         environments.Clear();
+        extensionModes.Clear();
     }
 }

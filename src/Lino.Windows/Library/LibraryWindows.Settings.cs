@@ -441,7 +441,7 @@ internal static partial class LibraryWindows
             AddClearProfileButton(p,w,owner,space,L("Clear saved form data…","清除已保存的表单数据…"),CoreWebView2BrowsingDataKinds.GeneralAutofill,
                 L($"Permanently delete saved form data in {space.Name}, including addresses and payment details? Passwords and other Spaces are unaffected.", $"永久删除 {space.Name} 中已保存的表单数据（包括地址和付款信息）？不会影响密码或其他空间。"));
         });
-        Section("shortcuts",shortcuts,"\uE765",Shortcuts);Section("search",search,"Search",Search);Section("agent",L("Agent","Agent"),"\uE7F4",Agent);
+        Section("extensions",L("Extensions","扩展"),"Globe",()=>RenderControlledExtensions(w,Open(L("Extensions","扩展"),L("Install local extensions and manage Space access.","安装本地扩展并管理空间访问权限。")),owner));Section("shortcuts",shortcuts,"\uE765",Shortcuts);Section("search",search,"Search",Search);Section("agent",L("Agent","Agent"),"\uE7F4",Agent);
         tabs.GetValueOrDefault(settings.SettingsSection??"general",tabs["general"])();w.ShowDialog();
     }
 }

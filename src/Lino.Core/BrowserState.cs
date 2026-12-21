@@ -58,6 +58,9 @@ public sealed class BrowserSettings
     public string Language { get; set; } = "System";
     public string SettingsSection { get; set; } = "general";
     public Dictionary<string, string> ShortcutOverrides { get; set; } = [];
+    // A stable package ID list also defines the toolbar order. Keep the old preview action pinned.
+    public List<string> ExtensionPinnedPackages { get; set; } = ["immersive-translate"];
+    public Dictionary<string,string> ExtensionShortcutOverrides { get; set; } = [];
     public List<Privacy.SavedProxyProfile> SavedProxies { get; set; } = [];
     public List<Privacy.SavedHttpProxyChain> SavedHttpChains { get; set; } = [];
     public bool AgentEnabled { get; set; }

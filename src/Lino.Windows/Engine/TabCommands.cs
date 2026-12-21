@@ -15,7 +15,7 @@ public sealed partial class TabSurface
         // WebView2 may start an HTTP request before NavigationStarting
         // cancellation takes effect. Reject app navigation before native entry.
         if (IsSpaceRendererBlocked?.Invoke(page.SpaceId)==true) return;
-        if (!IsWebAddress(url))
+        if (!IsWebAddress(url) && !CanNavigateOptions(page, url))
         {
             page.Error = "Only HTTP and HTTPS addresses can be opened here.";
             Emit(page);

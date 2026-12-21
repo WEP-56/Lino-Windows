@@ -10,3 +10,5 @@ The port source and adapted Lino assets are provided under GPL-3.0; see the root
 - Domain-list sources are pinned and attributed in [the filter notes](../docs/PRIVACY-NETWORK.md) and [upstream notices](../UPSTREAM-NOTICES.md).
 
 - Shell vector icons: [Microsoft Fluent System Icons](https://github.com/microsoft/fluentui-system-icons/tree/acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331), 20 DIP Regular SVG path geometry. MIT license included in [FluentSystemIcons-MIT.txt](FluentSystemIcons-MIT.txt).
+
+- Controlled extension compatibility: selected concepts and adapted code from [Sol Browser](https://github.com/stvekoulo/sol-browser), Copyright (c) 2026 Steven KOULO, MIT; see [SOL-BROWSER-MIT.txt](SOL-BROWSER-MIT.txt). The third-party Immersive Translate extension is not bundled or redistributed by Lino.

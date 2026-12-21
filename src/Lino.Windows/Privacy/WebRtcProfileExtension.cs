@@ -71,11 +71,11 @@ internal static class WebRtcProfileExtension
     static readonly SemaphoreSlim InstallGate=new(1,1);
     static readonly ConditionalWeakTable<CoreWebView2Environment,HashSet<(string Profile,uint BrowserPid)>> Verified=new();
 
-    internal static void RequireCompatibleConfiguration()
+    internal static void RequireCompatibleConfiguration(bool userExtensions=false)
     {
         foreach(string name in new[]{"USER_DATA_FOLDER","ADDITIONAL_BROWSER_ARGUMENTS","BROWSER_EXECUTABLE_FOLDER","RELEASE_CHANNEL_PREFERENCE"})
             if(!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WEBVIEW2_"+name)))
-                throw new InvalidOperationException("A WebView2 runtime override conflicts with the selected WebRTC restriction.");
+                throw new InvalidOperationException(userExtensions?"A WebView2 runtime override conflicts with controlled extension isolation.":"A WebView2 runtime override conflicts with the selected WebRTC restriction.");
         string app=Path.GetFileName(Environment.ProcessPath)??"LinoBrowser.exe";
         foreach(var hive in new[]{RegistryHive.CurrentUser,RegistryHive.LocalMachine})
         foreach(var view in new[]{RegistryView.Registry32,RegistryView.Registry64})
@@ -85,7 +85,7 @@ internal static class WebRtcProfileExtension
             {
                 using var key=registry.OpenSubKey(@"SOFTWARE\Policies\Microsoft\Edge\WebView2\"+name);
                 if(key?.GetValue(app)!=null||key?.GetValue("*")!=null)
-                    throw new InvalidOperationException("A WebView2 policy override conflicts with the selected WebRTC restriction.");
+                    throw new InvalidOperationException(userExtensions?"A WebView2 policy override conflicts with controlled extension isolation.":"A WebView2 policy override conflicts with the selected WebRTC restriction.");
             }
         }
     }
