@@ -91,8 +91,9 @@ function Run-Silent($setup,$path,$log){
   $process=Start-Process -FilePath $setup -ArgumentList $arguments -WindowStyle Hidden -PassThru
   if(!$process.WaitForExit(150000)){throw 'Silent wrapper exceeded 150 seconds.'};return $process.ExitCode
 }
-function Launch-Dialog($setup){
-  $process=Start-Process -FilePath $setup -WindowStyle Normal -PassThru
+function Launch-Dialog($setup,$log){
+  $args=@();if($log){$args=@('--log',('"{0}"' -f $log))}
+  $process=if($args.Count){Start-Process -FilePath $setup -ArgumentList $args -WindowStyle Normal -PassThru}else{Start-Process -FilePath $setup -WindowStyle Normal -PassThru}
   $hwnd=Wait-Until { $h=[LinoSetupUi]::Find([uint32]$process.Id,$true);if($h -ne [IntPtr]::Zero){$h}else{if($process.HasExited){throw "Setup exited early ($($process.ExitCode))."}} } 25 'actual Setup path dialog'
   return @{Process=$process;Window=$hwnd;Edit=[LinoSetupUi]::GetDlgItem($hwnd,1002);Browse=[LinoSetupUi]::GetDlgItem($hwnd,1003)}
 }
@@ -121,16 +122,31 @@ function Assert-Installed($path,$version){
   if([IO.File]::ReadAllText($sentinel) -ne $marker){throw 'Browser data sentinel changed.'}
 }
 function Test-Shortcuts($path,[bool]$present){
+  # Velopack 1.2.161 uses FOLDERID_StartMenu directly for StartMenuRoot.
   $shell=New-Object -ComObject WScript.Shell
-  $folders=@([Environment]::GetFolderPath('Programs'),[Environment]::GetFolderPath('DesktopDirectory'))|Where-Object {$_ -and (Test-Path -LiteralPath $_)}
+  $name='Lino Browser (Windows port).lnk'
+  $folders=@([Environment]::GetFolderPath('StartMenu'),[Environment]::GetFolderPath('DesktopDirectory'))|Where-Object {$_}|Select-Object -Unique
   $count=0
-  foreach($folder in $folders){foreach($file in Get-ChildItem -LiteralPath $folder -Filter '*.lnk' -File -Recurse -ErrorAction SilentlyContinue){
-    $target=$shell.CreateShortcut($file.FullName).TargetPath
-    if($target -and ($target.StartsWith($path+'\',[StringComparison]::OrdinalIgnoreCase))){$count++}
-  }}
-  if($present -and $count -lt 1){throw 'No real user shortcut points into the selected install folder.'}
-  if(!$present -and $count -ne 0){throw 'Uninstall left a shortcut to the removed installation.'}
-  Write-Host "Observed $count user shortcuts pointing into selected installation (expected present=$present)."
+  foreach($folder in $folders){
+    $link=Join-Path $folder $name
+    if(!(Test-Path -LiteralPath $link -PathType Leaf)){Write-Host ("Expected shortcut missing under "+(Split-Path $folder -Leaf));continue}
+    if(!$present){throw 'Uninstall left the exact Lino user shortcut.'}
+    $shortcut=$shell.CreateShortcut($link)
+    $target=$shortcut.TargetPath
+    $expected=@((Join-Path $path 'current\LinoBrowser.exe'),(Join-Path $path 'Lino Browser (Windows port).exe'))
+    if($target -notin $expected -or $shortcut.Arguments -or !(Test-Path -LiteralPath $target -PathType Leaf)){
+      Write-Host ("Unexpected shortcut target: "+$target.Replace($root,'%FIXTURE%').Replace($env:USERPROFILE,'%USERPROFILE%'))
+      throw 'Actual Lino shortcut does not target the selected installed executable.'
+    }
+    $count++
+    Write-Host ("Found exact Lino shortcut under "+(Split-Path $folder -Leaf)+" targeting "+(Split-Path $target -Leaf))
+  }
+  if($present -and $count -ne 2){
+    foreach($log in @((Join-Path $root 'first-interactive.log'),(Join-Path $root 'upgrade.log'))){
+      if(Test-Path -LiteralPath $log){Get-Content -LiteralPath $log|Where-Object {$_ -match 'shortcut|COM context'}|ForEach-Object {Write-Host $_.Replace($root,'%FIXTURE%').Replace($env:USERPROFILE,'%USERPROFILE%')}}
+    }
+    throw 'Expected both real Desktop and StartMenuRoot user shortcuts.'
+  }
 }
 $target=Join-Path (Join-Path $root 'Custom install space 安装目录') 'Lino Browser'
 $bad=Join-Path $root 'unrelated folder';[IO.Directory]::CreateDirectory($bad)|Out-Null
@@ -171,7 +187,7 @@ if(!$ui.Process.WaitForExit(15000) -or $ui.Process.ExitCode -ne 1602 -or (Test-P
 Write-Host 'PASS actual path dialog default, native Browse open/cancel, edited path Setup Cancel: no installation.'
 
 # Actual visible Setup, edited Unicode path with spaces, explicit Install.
-$ui=Launch-Dialog $first
+$ui=Launch-Dialog $first (Join-Path $root 'first-interactive.log')
 if(![LinoSetupUi]::SetWindowText($ui.Edit,$target) -or [LinoSetupUi]::Text($ui.Edit) -cne $target){throw 'Actual path edit did not accept exact Unicode destination.'}
 if(![LinoSetupUi]::Command($ui.Window,1)){throw 'Could not invoke actual Install button.'}
 try {
