@@ -53,7 +53,18 @@ sealed class ContentFullscreenFixture : IDisposable
                     pathMethods[destination]=start.Split(' ',3)[0];
                     pathRequests.AddOrUpdate(destination,1,(_,count)=>count+1);
                 }
-                string contents = destination == "/fullscreen" ? """
+                string contents = destination == "/workspace-corners" ? """
+                    <!doctype html><meta charset=utf-8><title>Workspace corners ready</title>
+                    <style>html,body{margin:0;height:100%;background:#ff00ff}
+                    button{position:absolute;left:20px;top:50px;width:100px;height:40px}</style>
+                    <button id="full">Fullscreen</button><script>
+                    document.getElementById('full').addEventListener('click',e=>{
+                       if(e.isTrusted)document.documentElement.requestFullscreen();
+                    });
+                    </script>
+                    """ : destination == "/workspace-corners-next" ?
+                    "<!doctype html><title>Workspace corners next</title><style>html,body{margin:0;background:#ff00ff;height:100%}</style>"
+                    : destination == "/fullscreen" ? """
                     <!doctype html><meta charset=utf-8><title>Fullscreen fixture ready</title>
                     <style>body{font:18px sans-serif;margin:40px}main{background:#eef3fa;padding:30px}
                     main:fullscreen{display:grid;place-content:center;background:#233243;color:white}

@@ -23,6 +23,7 @@ internal static class Program
     {
         if(args.SequenceEqual(["--drag"]))return DragInteractionsSmoke.Run();
         if(args.SequenceEqual(["--native-drag"]))return NativeDragPointerSmoke.Run();
+        if(args.SequenceEqual(["--native-close-hover"]))return NativeCloseHoverSmoke.Run();
         var folder=Path.Combine(Path.GetTempPath(),"Lino-Normal-Windows-"+Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
         var path=Path.Combine(folder,"session.db");

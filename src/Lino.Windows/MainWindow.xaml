@@ -120,16 +120,28 @@
     </Grid>
   <!-- The shadow is its own decoration; never apply a WPF effect to the WebView2 HWND. -->
   <Border x:Name="PageSeam" Grid.Column="{Binding Path=(Grid.Column), ElementName=Card}" Margin="{Binding Margin, ElementName=Card}"
-          IsHitTestVisible="False" Background="{DynamicResource LinoSurfaceCanvas}" Effect="{DynamicResource LinoWorkspaceShadow}"/>
+          IsHitTestVisible="False" Background="{DynamicResource LinoSurfaceCanvas}" CornerRadius="{Binding CornerRadius, ElementName=Card}" Effect="{DynamicResource LinoWorkspaceShadow}"/>
   <Border x:Name="Card" Grid.Column="2" Margin="5,45,5,5" Background="{DynamicResource LinoSurfaceCanvas}">
-   <Grid x:Name="ContentGrid" ClipToBounds="True">
+   <Border.Style>
+    <Style TargetType="Border">
+     <Setter Property="CornerRadius" Value="{StaticResource LinoRadiusCard}"/>
+     <Style.Triggers>
+      <!-- The independent seam is hidden for fullscreen and high contrast. -->
+      <DataTrigger Binding="{Binding Visibility, ElementName=PageSeam}" Value="Collapsed">
+       <Setter Property="CornerRadius" Value="0"/>
+      </DataTrigger>
+     </Style.Triggers>
+    </Style>
+   </Border.Style>
+   <Grid x:Name="ContentGrid" ClipToBounds="True" engine:WorkspaceClip.Radius="{Binding CornerRadius.TopLeft, ElementName=Card}">
     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
     <Border x:Name="FindBar" Background="{DynamicResource LinoSurfaceRaised}" Visibility="Collapsed" Padding="8,4"
             BorderBrush="{DynamicResource LinoSeparator}" BorderThickness="0,0,0,1">
      <DockPanel LastChildFill="True"><StackPanel x:Name="FindActions" DockPanel.Dock="Right" Orientation="Horizontal"/><TextBox x:Name="FindText" MinHeight="32"/></DockPanel>
     </Border>
     <Grid x:Name="Viewport" Grid.Row="1" ClipToBounds="True">
-     <engine:TabSurface x:Name="Surface" Visibility="Collapsed"/>
+     <engine:TabSurface x:Name="Surface" Visibility="Collapsed" WorkspaceCornerRadius="{Binding CornerRadius.TopLeft, ElementName=Card}"
+                        WorkspaceSquareTop="{Binding IsVisible, ElementName=FindBar}"/>
      <ScrollViewer x:Name="Home" Focusable="True" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Background="{DynamicResource LinoSurfaceCanvas}">
       <Grid>
        <StackPanel x:Name="Hero" HorizontalAlignment="Center" VerticalAlignment="Top" Margin="16,120,16,0"

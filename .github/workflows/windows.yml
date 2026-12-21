@@ -60,6 +60,12 @@ jobs:
           - label: Tab and link drag interactions
             project: Lino.WindowSessions.WindowsSmoke
             option: --drag
+          - label: Native tab close hover
+            project: Lino.WindowSessions.WindowsSmoke
+            option: --native-close-hover
+          - label: Native rounded WebView workspace
+            project: Lino.Chrome.WindowsSmoke
+            option: --workspace-corners
           - label: Per-origin permission reset
             project: Lino.Engine.WindowsSmoke
             option: --permissions-only
@@ -118,6 +124,7 @@ jobs:
         env:
           TEST_PROJECT: ${{ matrix.project }}
           TEST_OPTION: ${{ matrix.option }}
+          LINO_WORKSPACE_CORNER_ARTIFACT: ${{ runner.temp }}/lino-workspace-corner-evidence
         run: |
           $project = "tests/$env:TEST_PROJECT"
           if ($env:TEST_OPTION -in @('--agent-find','--agent-page')) {
@@ -131,6 +138,14 @@ jobs:
             dotnet run -c Release --project $project -- $env:TEST_OPTION
           }
           exit $LASTEXITCODE
+
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.option == '--workspace-corners'
+        with:
+          name: rounded-workspace-owned-pixel-evidence
+          path: ${{ runner.temp }}/lino-workspace-corner-evidence/*.png
+          if-no-files-found: ignore
+          retention-days: 3
 
   known-sing-box:
     name: Native Windows / pinned sing-box interoperability

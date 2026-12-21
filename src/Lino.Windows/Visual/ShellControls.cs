@@ -3,6 +3,7 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using System.Windows.Data;
 using System.Windows.Media;
 using System.Windows.Shapes;
 using System.Windows.Media.Imaging;
@@ -128,14 +129,21 @@ public partial class MainWindow
             var close=IconButton("Close",L("Close tab","关闭标签页"),()=>CloseTab(t));
             close.Content=Glyph("Close",12,"LinoTextSecondary");close.Width=24;close.Height=24;close.MinHeight=0;
             close.HorizontalAlignment=HorizontalAlignment.Right;close.Margin=new Thickness(0,0,2,0);
-            close.Opacity=0;close.IsHitTestVisible=false;
-            void ShowClose(){
-                bool show=g.IsMouseOver||g.IsKeyboardFocusWithin;
-                close.IsHitTestVisible=show;
-                LinoMotion.FadeTo(close,show?1:0);
+            // One declarative state for visibility and hit testing. The row
+            // may be recreated while the pointer is stationary, and a stopped
+            // opacity animation must never leave an invisible clickable button.
+            var closeStyle=new Style(typeof(Button),(Style)FindResource("ChromeButton"));
+            closeStyle.Setters.Add(new Setter(OpacityProperty,0d));
+            closeStyle.Setters.Add(new Setter(IsHitTestVisibleProperty,false));
+            foreach(string state in new[]{nameof(IsMouseOver),nameof(IsKeyboardFocusWithin)})
+            {
+                var reveal=new DataTrigger{Binding=new Binding(state){Source=g},Value=true};
+                reveal.Setters.Add(new Setter(OpacityProperty,1d));
+                reveal.Setters.Add(new Setter(IsHitTestVisibleProperty,true));
+                closeStyle.Triggers.Add(reveal);
             }
-            g.MouseEnter+=(_,_)=>ShowClose();g.MouseLeave+=(_,_)=>ShowClose();
-            g.IsKeyboardFocusWithinChanged+=(_,_)=>ShowClose();g.Children.Add(close);
+            close.Style=closeStyle;
+            g.Children.Add(close);
         }
         if(audio.TryGetValue(t.Id,out var sound)){
             var mute=IconButton(sound.Muted?"Mute":"Sound",sound.Muted?L("Unmute tab","取消静音"):L("Mute tab","静音标签"),()=>Surface.SetMuted(t.Id.ToString(),!sound.Muted));

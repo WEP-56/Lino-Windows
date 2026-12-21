@@ -35,7 +35,7 @@ public sealed partial class TabSurface : ContentControl, IDisposable
     {
         public readonly string SpaceId = spaceId, TabId = tabId;
         public readonly bool PrivateMode = privateMode;
-        public readonly WebView2 View = new();
+        public readonly RoundedWebView2 View = new();
         public readonly CancellationTokenSource Lifetime = new();
         public Task? Initialization;
         public string Url = "about:blank", Title = "";
@@ -173,6 +173,7 @@ public sealed partial class TabSurface : ContentControl, IDisposable
         {
             page = new Page(spaceId, tabId, IsEphemeralSpace?.Invoke(spaceId) == true) { PendingUrl = url };
             ApplyWebsiteLayout(page);
+            ApplyWorkspaceCorners(page);
             pages.Add(tabId, page);
             host.Children.Add(page.View);
         }
@@ -497,6 +498,7 @@ public sealed partial class TabSurface : ContentControl, IDisposable
         {
             if (page.Closed || page.NativeInvalid) return;
             var fullscreen = core.ContainsFullScreenElement;
+            page.View.SetContentFullscreen(fullscreen);
             RefreshWebsiteFullscreenLayout(page,core);
             if (!fullscreen) page.ContentExitRequested = false;
             if (selected == page) FullScreenChanged?.Invoke(page.TabId,fullscreen);

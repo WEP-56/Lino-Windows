@@ -14,6 +14,26 @@ internal static class NativeDragInput
 
     internal static bool Foreground(nint hwnd)=>Owned(hwnd)&&GetForegroundWindow()==hwnd;
 
+    internal static void Hover(nint hwnd,Point point)
+    {
+        if(!Hosted||!Foreground(hwnd))throw new Unsupported("fixture foreground unavailable for hover");
+        Move(hwnd,ScreenPoint.From(point));
+    }
+
+    internal static void Click(nint hwnd,Point point)
+    {
+        Hover(hwnd,point);
+        if(!Foreground(hwnd)||(GetAsyncKeyState(1)&0x8000)!=0)
+            throw new Unsupported("fixture foreground unavailable or left button already held");
+        Send(Mouse(0x0002),Mouse(0x0004));
+    }
+
+    internal static void Tap(nint hwnd,ushort key)
+    {
+        if(!Hosted||!Foreground(hwnd))throw new Unsupported("fixture foreground unavailable for key");
+        Send(Key(key,0),Key(key,2));
+    }
+
     internal static Task Drag(nint source,nint target,Point from,Point startMove,Point to,bool escape=false)
     {
         var a=ScreenPoint.From(from);var b=ScreenPoint.From(startMove);var c=ScreenPoint.From(to);

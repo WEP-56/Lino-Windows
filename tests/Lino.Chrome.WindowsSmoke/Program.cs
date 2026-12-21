@@ -21,12 +21,14 @@ static partial class Program
     [STAThread]
     static int Main(string[] args)
     {
-        if (args is not ([] or ["--content-fullscreen"] or ["--find-in-page"] or ["--agent-find"] or ["--agent-find",_] or ["--agent-page"] or ["--agent-page",_] or [PasswordPolicySwitch]))
+        if (args is not ([] or ["--workspace-corners"] or ["--content-fullscreen"] or ["--find-in-page"] or ["--agent-find"] or ["--agent-find",_] or ["--agent-page"] or ["--agent-page",_] or [PasswordPolicySwitch]))
         {
-            Console.Error.WriteLine("Expected no arguments, --content-fullscreen, --find-in-page, --agent-find [path to lino-agent.exe], --agent-page [path to lino-agent.exe], or --password-policy.");
+            Console.Error.WriteLine("Expected no arguments, --workspace-corners, --content-fullscreen, --find-in-page, --agent-find [path to lino-agent.exe], --agent-page [path to lino-agent.exe], or --password-policy.");
             return 2;
         }
 
+        if(args is ["--workspace-corners"] && (Environment.GetEnvironmentVariable("GITHUB_ACTIONS")!="true" ||
+            Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT")!="github-hosted" || !Environment.UserInteractive))return 78;
         bool agentFind=args.FirstOrDefault()=="--agent-find";
         bool agentPage=args.FirstOrDefault()=="--agent-page";
 
@@ -71,6 +73,7 @@ static partial class Program
                 if (args.Length==0) await Run(window).WaitAsync(TimeSpan.FromSeconds(30));
                 else if(agentFind)await RunAgentFind(window,args.ElementAtOrDefault(1)).WaitAsync(TimeSpan.FromSeconds(210));
                 else if(agentPage)await RunAgentPage(window,args.ElementAtOrDefault(1)).WaitAsync(TimeSpan.FromSeconds(240));
+                else if(args[0]=="--workspace-corners")await RunWorkspaceCorners(window).WaitAsync(TimeSpan.FromSeconds(130));
                 else if(args[0]=="--find-in-page")await RunFind(window).WaitAsync(TimeSpan.FromSeconds(35));
                 else await RunContentFullscreen(window).WaitAsync(TimeSpan.FromMinutes(5));
             }
@@ -551,11 +554,11 @@ static partial class Program
         var workspace=Find<Border>(w,"Card");
         var seam=Find<Border>(w,"PageSeam");
         double inset=SystemParameters.HighContrast?0:5;
-        Check(workspace.BorderThickness==new Thickness(0)&&workspace.CornerRadius==new CornerRadius(0)&&
+        Check(workspace.BorderThickness==new Thickness(0)&&workspace.CornerRadius==new CornerRadius(SystemParameters.HighContrast?0:8)&&seam.CornerRadius==workspace.CornerRadius&&
             workspace.Margin.Left==inset&&workspace.Margin.Right==inset&&workspace.Margin.Bottom==inset&&
             !seam.IsHitTestVisible&&workspace.Effect is null&&
             seam.Visibility==(SystemParameters.HighContrast?Visibility.Collapsed:Visibility.Visible),
-            theme+" workspace has a narrow non-interactive seam, without clipping WebView2");
+            theme+" workspace has a narrow independent seam with matching workspace radius");
         Color frameFill=Solid(frame.Background,"actual shell background");
         Color baseFill=Solid(w.Background,"actual window backing");
         Color surface=Solid(home.Background,"actual Home surface");
