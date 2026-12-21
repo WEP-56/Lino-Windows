@@ -10,6 +10,9 @@
     <EmbeddedResource Include="Privacy/DomainRules.txt.gz" LogicalName="Lino.Core.Privacy.DomainRules" />
     <EmbeddedResource Include="Privacy/public_suffix_list.dat" LogicalName="Lino.Core.Privacy.PublicSuffixList" />
     <EmbeddedResource Include="Privacy/CosmeticRules.txt.gz" LogicalName="Lino.Core.Privacy.CosmeticRules" />
+    <EmbeddedResource Include="Privacy/ScriptletRules.tsv" LogicalName="Lino.Core.Privacy.ScriptletRules" />
+    <InternalsVisibleTo Include="LinoBrowser" />
+    <InternalsVisibleTo Include="Lino.Scriptlet.WindowsSmoke" />
     <InternalsVisibleTo Include="Lino.Privacy.Checks" />
   </ItemGroup>
 </Project>

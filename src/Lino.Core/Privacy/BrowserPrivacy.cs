@@ -15,6 +15,22 @@ public sealed class BrowserPrivacy
     public static BrowserPrivacy Default { get; } = new();
     private static readonly Lazy<NetworkRules> Rules = new(NetworkRules.ReadBundled);
     private static readonly Lazy<CosmeticRules> Styles = new(CosmeticRules.ReadBundled);
+    private static readonly Lazy<ScriptletRules> Scriptlets = new(ScriptletRules.ReadBundled);
+    private ScriptletRules? fixtureScriptlets;
+    private readonly Lazy<string?> scriptletData;
+    internal string ScriptletPolicyKey { get; }
+    internal string? ScriptletData()=>scriptletData.Value;
+    private string? BuildScriptletData()
+    {
+        if(_mask==0)return null;
+        try { return (fixtureScriptlets??Scriptlets.Value).Payload(_mask,_allow); }
+        catch(Exception e) when(e is IOException or InvalidDataException or FormatException or ArgumentException)
+        { return null; } // Optional subset fails off without disabling normal filtering.
+    }
+    internal static BrowserPrivacy ForScriptletFixture(ScriptletRules rules,bool blockAds=true,bool blockTrackers=true,
+        IEnumerable<string>? allowedSites=null) =>
+        new BrowserPrivacy(blockAds,blockTrackers,blockRegional:false,blockAnnoyances:false,allowedSites:allowedSites)
+            { fixtureScriptlets=rules };
     private readonly FrozenSet<string> _allow;
     private readonly int _mask;
 
@@ -25,6 +41,8 @@ public sealed class BrowserPrivacy
         // prevention is separate from this list and may still be enabled on its own.
         _mask = blockAds ? 1 | (blockTrackers ? 2 : 0) | (blockRegional ? 4 : 0) | (blockAnnoyances ? 8 : 0) : 0;
         _allow = (allowedSites ?? []).Select(NormalizeSite).OfType<string>().ToFrozenSet(StringComparer.OrdinalIgnoreCase);
+        ScriptletPolicyKey=_mask.ToString(CultureInfo.InvariantCulture)+"\n"+string.Join('\n',_allow.Order(StringComparer.OrdinalIgnoreCase));
+        scriptletData=new(BuildScriptletData);
     }
 
     public static BrowserPrivacy FromPreferences(IReadOnlyDictionary<string, string> prefs)

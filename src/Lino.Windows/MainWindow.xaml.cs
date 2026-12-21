@@ -352,7 +352,7 @@ public partial class MainWindow : Window
     private static string DisplayTitle(TabState t)=>string.IsNullOrWhiteSpace(t.Title)?HostTitle(t.Url):t.Title;
     private static string HostTitle(string url)=>Uri.TryCreate(url,UriKind.Absolute,out var u)&&u.Host.Length>0?u.Host:url;
     private readonly Dictionary<string,BrowserPrivacy> spacePrivacy=new();
-    private void ApplyPreferences(){ ApplyTheme(); PlaceRail(); ClampRail();spacePrivacy.Clear();foreach(var s in session.Spaces)spacePrivacy[s.Id.ToString()]=BrowserPrivacy.FromPreferences(s.Preferences);RefreshAgentHost();RefreshMedia(); }
+    private void ApplyPreferences(){ ApplyTheme(); PlaceRail(); ClampRail();spacePrivacy.Clear();foreach(var s in session.Spaces)spacePrivacy[s.Id.ToString()]=BrowserPrivacy.FromPreferences(s.Preferences);Surface.RefreshScriptletPolicies();RefreshAgentHost();RefreshMedia(); }
     private void ActivateMediaTab(Guid id){
         var owner=session.Spaces.FirstOrDefault(s=>s.Tabs.Any(t=>t.Id==id));
         if(owner==null||!profile.Windows.CanAccess(cursor,owner.Id,id)||HasManagedPersistentLatch&&managedPersistentSpaceId!=owner.Id)return;

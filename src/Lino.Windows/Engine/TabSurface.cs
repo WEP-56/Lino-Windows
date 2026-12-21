@@ -261,6 +261,8 @@ public sealed partial class TabSurface : ContentControl, IDisposable
             TrackNativeWork(page.SpaceId, mediaActions);
             await mediaActions.WaitAsync(page.Lifetime.Token);
             if (page.Closed || IsSpaceRendererBlocked?.Invoke(page.SpaceId)==true) return;
+            await EnsureScriptletRegistrationAsync(page,core).WaitAsync(page.Lifetime.Token);
+            if (page.Closed || page.NativeInvalid || IsSpaceRendererBlocked?.Invoke(page.SpaceId)==true) return;
             ApplyAutofillSettings(page,core);
             ApplyTrackingLevel(page,core);
             Wire(page, core);
@@ -434,6 +436,7 @@ public sealed partial class TabSurface : ContentControl, IDisposable
     {
         core.NavigationStarting += (_, e) =>
         {
+            if (!ScriptletAdmissionCurrent(page)) { e.Cancel=true; return; }
             if (!IsWebAddress(e.Uri) || IsSpaceRendererBlocked?.Invoke(page.SpaceId)==true ||
                 managedOnly && (managedStopping || managedSession?.AdmitNavigation(page.View,e.Uri)!=true))
             { e.Cancel = true; return; }
@@ -601,6 +604,7 @@ public sealed partial class TabSurface : ContentControl, IDisposable
         // Reclaim background caches while keeping JS, audio and the original back stack live.
         try { if (page.Core is { } core) core.MemoryUsageTargetLevel = visible ? CoreWebView2MemoryUsageTargetLevel.Normal : CoreWebView2MemoryUsageTargetLevel.Low; }
         catch (NotImplementedException) { }
+        if (visible) RefreshAwakeScriptlets(page);
     }
 
     static bool IsWebAddress(string? url) =>
@@ -635,6 +639,7 @@ public sealed partial class TabSurface : ContentControl, IDisposable
         if (!pages.Remove(tabId,out var page)) return;
         page.Closed = true;
         performance.Remove(page);
+        scriptletRegistrations.Remove(page);
         if (managedOnly) DisposePageView(page);
         MediaTabClosed?.Invoke(page.TabId);
         ForgetMedia(page);

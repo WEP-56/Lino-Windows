@@ -87,6 +87,9 @@ jobs:
           - label: Local secured password vault
             project: Lino.Engine.WindowsSmoke
             option: --local-password-vault
+          - label: Audited document-start scriptlets
+            project: Lino.Scriptlet.WindowsSmoke
+            option: ''
           - label: Media card Picture-in-Picture
             project: Lino.Engine.WindowsSmoke
             option: --media-card-pip
