@@ -3,45 +3,83 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Media;
-using System.Windows.Shell;
+using System.Windows.Threading;
 
 namespace Lino.Windows;
 
 public partial class MainWindow
 {
-    private bool? lastMaterialRequest;
+    private (int Left,int Right,int Top,int Bottom,bool Solid)? lastMaterial;
+    private bool materialQueued,forceMaterialAfterLayout;
 
-    private bool CanUseBrowserMaterial()=>!fullscreen&&!SystemParameters.HighContrast&&
-        OperatingSystem.IsWindowsVersionAtLeast(10,0,22621)&&
-        DwmIsCompositionEnabled(out bool composed)>=0&&composed;
-
+    // The v0.1.13 native material rendered on the user's actual desktop after
+    // a sidebar resize. The startup pass was too early and its cached declared
+    // margins did not get reapplied following WPF's native/client layout.
     private void ApplyBrowserMaterial(bool force)
     {
         if(frameHandle==IntPtr.Zero||HwndSource.FromHwnd(frameHandle)?.CompositionTarget is not {} target)return;
-        bool requested=CanUseBrowserMaterial();
-        if(!force&&lastMaterialRequest==requested)return;
-        lastMaterialRequest=requested;
-        // The custom frame's WPF WindowChrome and DWM agree on whole-client
-        // glass. No separate partial margin calculation or custom region.
-        // WPF Gallery uses this full-frame model; our WebView and PageSeam
-        // remain separate opaque content and unchanged.
-        if(!fullscreen)SetBrowserFrameChrome(requested);
-        if(requested)
+        if(fullscreen||SystemParameters.HighContrast||
+            !OperatingSystem.IsWindowsVersionAtLeast(10,0,22621))
         {
-            int mica=2; // DWMSBT_MAINWINDOW: standard Windows Mica, softer than Mica Alt.
-            var full=new MaterialMargins{Left=-1,Right=-1,Top=-1,Bottom=-1};
-            if(DwmSetWindowAttribute(frameHandle,38,ref mica,sizeof(int))>=0&&
-                DwmExtendFrameIntoClientArea(frameHandle,ref full)>=0)
-            {
-                target.BackgroundColor=Colors.Transparent;
-                BrowserFrame.Background=Brushes.Transparent;
-                Background=Brushes.Transparent;
-                return; // DWM itself follows the user's transparency policy.
-            }
+            if(force||lastMaterial?.Solid!=true)ApplySolidBrowserMaterial(target);
+            lastMaterial=(0,0,0,0,true);
+            forceMaterialAfterLayout=false;
+            return;
         }
-        // Keep opaque fallback if OS/composition/backdrop request is
-        // unsupported, in fullscreen, or using high contrast.
-        if(!fullscreen)SetBrowserFrameChrome(material:false);
+
+        // Coalesce all layout/frame events into one post-layout application.
+        // Do not let an early SourceInitialized result starve the first real
+        // ContentRendered pass. Size/state/activation notifications force
+        // reapplication even if the calculated margins did not change.
+        forceMaterialAfterLayout|=force;
+        if(materialQueued)return;
+        materialQueued=true;
+        Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle,new Action(()=>{
+            materialQueued=false;
+            bool refresh=forceMaterialAfterLayout;forceMaterialAfterLayout=false;
+            if(!IsLoaded||HwndSource.FromHwnd(frameHandle)?.CompositionTarget is not {} current)return;
+            ApplyArrangedBrowserMaterial(current,refresh);
+        }));
+    }
+
+    private void ApplyArrangedBrowserMaterial(HwndTarget target,bool force)
+    {
+        if(fullscreen||SystemParameters.HighContrast||
+            !OperatingSystem.IsWindowsVersionAtLeast(10,0,22621)||
+            DwmIsCompositionEnabled(out bool composed)<0||!composed)
+        {if(force||lastMaterial?.Solid!=true)ApplySolidBrowserMaterial(target);lastMaterial=(0,0,0,0,true);return;}
+
+        // The Card's actual arranged position defines every exposed edge.
+        // No guessed sidebar width and no full-client glass. PageSeam and
+        // the opaque content itself are not changed by this material.
+        if(!Card.IsArrangeValid||Card.ActualWidth<=0||Card.ActualHeight<=0||
+            BrowserFrame.ActualWidth<=0||BrowserFrame.ActualHeight<=0)
+        {if(force||lastMaterial?.Solid!=true)ApplySolidBrowserMaterial(target);lastMaterial=(0,0,0,0,true);return;}
+        var rect=Card.TransformToAncestor(BrowserFrame).TransformBounds(new Rect(new Point(),Card.RenderSize));
+        var dpi=VisualTreeHelper.GetDpi(this);
+        var entry=(Left:(int)Math.Ceiling(Math.Max(0,rect.Left)*dpi.DpiScaleX),
+            Right:(int)Math.Ceiling(Math.Max(0,BrowserFrame.ActualWidth-rect.Right)*dpi.DpiScaleX),
+            Top:(int)Math.Ceiling(Math.Max(0,rect.Top)*dpi.DpiScaleY),
+            Bottom:(int)Math.Ceiling(Math.Max(0,BrowserFrame.ActualHeight-rect.Bottom)*dpi.DpiScaleY),
+            Solid:false);
+        if(!force&&lastMaterial==entry)return;
+        int mica=2; // DWMSBT_MAINWINDOW: the same standard Mica as Settings.
+        var margins=new MaterialMargins{Left=entry.Left,Right=entry.Right,Top=entry.Top,Bottom=entry.Bottom};
+        if(DwmSetWindowAttribute(frameHandle,38,ref mica,sizeof(int))>=0&&
+            DwmExtendFrameIntoClientArea(frameHandle,ref margins)>=0)
+        {
+            target.BackgroundColor=Colors.Transparent;
+            BrowserFrame.Background=Brushes.Transparent;
+            Background=Brushes.Transparent;
+            lastMaterial=entry;
+            return; // DWM controls the user's transparency policy.
+        }
+        ApplySolidBrowserMaterial(target);
+        lastMaterial=(entry.Left,entry.Right,entry.Top,entry.Bottom,true);
+    }
+
+    private void ApplySolidBrowserMaterial(HwndTarget target)
+    {
         if(OperatingSystem.IsWindowsVersionAtLeast(10,0,22621))
         {
             int none=1;
@@ -67,7 +105,7 @@ public partial class MainWindow
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    private struct MaterialMargins { public int Left,Right,Top,Bottom; }
-    [DllImport("dwmapi.dll")] private static extern int DwmIsCompositionEnabled([MarshalAs(UnmanagedType.Bool)] out bool enabled);
+    private struct MaterialMargins {public int Left,Right,Top,Bottom;}
+    [DllImport("dwmapi.dll")] private static extern int DwmIsCompositionEnabled([MarshalAs(UnmanagedType.Bool)]out bool enabled);
     [DllImport("dwmapi.dll")] private static extern int DwmExtendFrameIntoClientArea(IntPtr hwnd,ref MaterialMargins margins);
 }

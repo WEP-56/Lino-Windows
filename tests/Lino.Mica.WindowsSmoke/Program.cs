@@ -135,7 +135,7 @@ internal static class Program
             nint hwnd=new WindowInteropHelper(window).Handle;
             if(GetForegroundWindow()!=hwnd||!window.IsActive)throw new Inconclusive("Owned fixture is not the active foreground window.");
             if(DwmGetWindowAttribute(hwnd,38,out int backdrop,sizeof(int))<0||backdrop!=2||
-                WindowChrome.GetWindowChrome(window)?.GlassFrameThickness!=new Thickness(-1)||
+                WindowChrome.GetWindowChrome(window) is not {UseAeroCaptionButtons:false} chrome||chrome.GlassFrameThickness!=new Thickness(0)||
                 window.AllowsTransparency)
                 throw new Inconclusive("Hosted main window did not acquire expected native standard Mica geometry.");
             var frame=(Grid)window.FindName("BrowserFrame");
