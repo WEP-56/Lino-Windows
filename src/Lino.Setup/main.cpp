@@ -18,6 +18,7 @@
 #include <optional>
 #include <stdexcept>
 #include <cwctype>
+#include <cstring>
 #include "resource.h"
 #include "SetupBuild.h"
 using Microsoft::WRL::ComPtr;
@@ -41,7 +42,13 @@ static wstring Canonical(const wstring&raw){
         Fail(L"Choose an absolute local drive folder, not a drive root or network path.",L"请选择本地磁盘的绝对文件夹路径，不可使用磁盘根目录或网络路径。");
     for(size_t start=3,end;start<raw.size();start=end+1){end=raw.find(L'\\',start);if(end==wstring::npos)end=raw.size();auto part=raw.substr(start,end-start);if(part.empty()||part==L"."||part==L".."||part.back()==L' '||part.back()==L'.')Fail(L"The folder contains an ambiguous path component.",L"文件夹路径包含不明确的部分。");for(wchar_t c:part)if(c<32)Fail(L"Invalid folder name.",L"无效文件夹名称。");}
     wchar_t full[32768];DWORD len=GetFullPathNameW(raw.c_str(),_countof(full),full,nullptr);if(!len||len>=_countof(full))Fail(L"Invalid installation path.",L"无效安装路径。");
-    wstring value(full,len);if(value.size()>220||GetDriveTypeW(value.substr(0,3).c_str())!=DRIVE_FIXED)Fail(L"Use a fixed local drive.",L"请选择本地固定磁盘。");wchar_t dos[32768];if(!QueryDosDeviceW(value.substr(0,2).c_str(),dos,_countof(dos))||wstring(dos).rfind(L"\\Device\\HarddiskVolume",0)!=0)Fail(L"Use a physical local drive, not a substituted drive.",L"请选择物理本地磁盘，不可使用映射盘符。");return value;
+    wstring value(full,len);if(value.size()>220||GetDriveTypeW(value.substr(0,3).c_str())!=DRIVE_FIXED)Fail(L"Use a fixed local drive.",L"请选择本地固定磁盘。");wchar_t dos[32768];if(!QueryDosDeviceW(value.substr(0,2).c_str(),dos,_countof(dos))||wstring(dos).rfind(L"\\Device\\HarddiskVolume",0)!=0)Fail(L"Use a physical local drive, not a substituted drive.",L"请选择物理本地磁盘，不可使用映射盘符。");
+    // Expand any existing 8.3 aliases before comparing protected directories.
+    // A not-yet-created tail is appended only to the actual existing ancestor.
+    fs::path ancestor(value);std::vector<fs::path> tail;
+    while(GetFileAttributesW(ancestor.c_str())==INVALID_FILE_ATTRIBUTES){DWORD error=GetLastError();if(error!=ERROR_FILE_NOT_FOUND&&error!=ERROR_PATH_NOT_FOUND)Fail(L"Cannot inspect installation path.",L"无法检查安装路径。");auto parent=ancestor.parent_path();if(parent==ancestor||parent.empty())Fail(L"Invalid installation path.",L"无效安装路径。");tail.push_back(ancestor.filename());ancestor=parent;}
+    wchar_t expanded[32768];DWORD longLength=GetLongPathNameW(ancestor.c_str(),expanded,_countof(expanded));if(!longLength||longLength>=_countof(expanded))Fail(L"Cannot resolve the local folder name.",L"无法解析本地文件夹名称。");
+    fs::path longPath{wstring(expanded,longLength)};for(auto part=tail.rbegin();part!=tail.rend();++part)longPath/=*part;value=longPath.wstring();if(value.size()>220)Fail(L"Installation path is too long.",L"安装路径过长。");return value;
 }
 static DWORD Attr(const wstring&path){SetLastError(ERROR_SUCCESS);auto a=GetFileAttributesW(path.c_str());if(a==INVALID_FILE_ATTRIBUTES&&GetLastError()!=ERROR_FILE_NOT_FOUND&&GetLastError()!=ERROR_PATH_NOT_FOUND)Fail(L"The folder cannot be safely inspected.",L"无法安全检查文件夹。");return a;}
 static void PlainAncestors(const wstring&path){fs::path current(path);while(!current.empty()){auto a=Attr(current.wstring());if(a!=INVALID_FILE_ATTRIBUTES&&((a&FILE_ATTRIBUTE_REPARSE_POINT)||!(a&FILE_ATTRIBUTE_DIRECTORY)))Fail(L"Links, junctions and files are not valid installation destinations.",L"安装路径不可包含链接、联接点或普通文件。");auto parent=current.parent_path();if(parent==current)break;current=parent;}}
@@ -110,16 +117,24 @@ static wstring Quote(const wstring&value){wstring out=L"\"";size_t slash=0;for(w
 struct TempFiles{wstring dir,payload,log;bool created=false,wrote=false;~TempFiles(){if(wrote)DeleteFileW(payload.c_str());if(created&&!log.empty())DeleteFileW(log.c_str());if(created)RemoveDirectoryW(dir.c_str());}};
 static void Extract(TempFiles&files){auto temp=Join(Known(FOLDERID_LocalAppData),L"Temp");PlainAncestors(temp);if(Attr(temp)==INVALID_FILE_ATTRIBUTES)Fail(L"The local temporary folder is unavailable.",L"本地临时文件夹不可用。");GUID guid{};if(FAILED(CoCreateGuid(&guid)))Fail(L"Cannot allocate a private setup directory.",L"无法分配安装临时目录。");wchar_t name[48];StringFromGUID2(guid,name,_countof(name));files.dir=Join(temp,(wstring(L"LinoSetup-")+name).c_str());if(!CreateDirectoryW(files.dir.c_str(),nullptr))Fail(L"Cannot create a setup temporary folder.",L"无法创建安装临时文件夹。");files.created=true;files.payload=Join(files.dir,L"VelopackSetup.exe");files.log=Join(files.dir,L"setup.log");
     HRSRC res=FindResourceW(instance,MAKEINTRESOURCEW(IDR_VELOPACK),RT_RCDATA);HGLOBAL locked=res?LoadResource(instance,res):nullptr;DWORD size=res?SizeofResource(instance,res):0;auto*bytes=locked?static_cast<const BYTE*>(LockResource(locked)):nullptr;if(!bytes||size<128||size>1024u*1024u*1024u||bytes[0]!='M'||bytes[1]!='Z')Fail(L"The embedded installation package is invalid.",L"内嵌安装包无效。");Handle file(CreateFileW(files.payload.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr));if(!file.valid())Fail(L"Cannot extract the installation package.",L"无法提取安装包。");files.wrote=true;DWORD done=0;while(done<size){DWORD written=0,chunk=(size-done>1024*1024)?1024*1024:size-done;if(!WriteFile(file.h,bytes+done,chunk,&written,nullptr)||written!=chunk)Fail(L"Cannot extract the installation package.",L"无法提取安装包。");done+=written;}if(!FlushFileBuffers(file.h))Fail(L"Cannot flush the package.",L"无法写入安装包。");}
+static void VerifyEmbedded(HANDLE file){
+    HRSRC res=FindResourceW(instance,MAKEINTRESOURCEW(IDR_VELOPACK),RT_RCDATA);HGLOBAL locked=res?LoadResource(instance,res):nullptr;DWORD size=res?SizeofResource(instance,res):0;auto*bytes=locked?static_cast<const BYTE*>(LockResource(locked)):nullptr;
+    LARGE_INTEGER actual{};if(!bytes||size<128||!GetFileSizeEx(file,&actual)||actual.QuadPart!=size)Fail(L"Extracted Setup size does not match embedded package.",L"提取的安装程序与内嵌安装包大小不匹配。");
+    std::vector<BYTE> chunk(1024*1024);DWORD offset=0;while(offset<size){DWORD count=(size-offset>chunk.size())?static_cast<DWORD>(chunk.size()):size-offset,read=0;if(!ReadFile(file,chunk.data(),count,&read,nullptr)||read!=count||std::memcmp(chunk.data(),bytes+offset,count)!=0)Fail(L"Extracted Setup does not match embedded package.",L"提取的安装程序与内嵌安装包不匹配。");offset+=read;}
+}
 static bool SuccessLog(const wstring&path){if(!PlainFile(path))return false;std::error_code error;auto size=fs::file_size(path,error);if(error||size>16*1024*1024)return false;std::ifstream file(fs::path(path),std::ios::binary);std::string line;while(std::getline(file,line)){if(!line.empty()&&line.back()=='\r')line.pop_back();if(line.starts_with("[setup:")&&line.ends_with(" [INFO] Installation completed successfully!"))return true;}return false;}
 static int Install(const UiState&state,bool silent,const wstring&externalLog){auto path=Validate(state.path,state.installed);TempFiles files;Extract(files);
     // Pin the extracted child against replacement during process creation.
+    Handle directoryPin(CreateFileW(files.dir.c_str(),FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE,nullptr,OPEN_EXISTING,FILE_FLAG_BACKUP_SEMANTICS|FILE_FLAG_OPEN_REPARSE_POINT,nullptr));BY_HANDLE_FILE_INFORMATION directoryInfo{};
+    if(!directoryPin.valid()||!GetFileInformationByHandle(directoryPin.h,&directoryInfo)||(directoryInfo.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT)||!(directoryInfo.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY))Fail(L"Cannot verify setup temporary directory.",L"无法验证安装临时目录。");
     Handle pin(CreateFileW(files.payload.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL|FILE_FLAG_OPEN_REPARSE_POINT,nullptr));if(!pin.valid()||!PlainFile(files.payload))Fail(L"Cannot verify extracted Setup.",L"无法验证提取的安装程序。");
+    VerifyEmbedded(pin.h);
     // New directories are created only after explicit consent. Revalidate exact
     // destination and registry immediately before child launch. A cooperating
     // per-user setup is serialized by the outer mutex; same-user interference
     // by arbitrary software is not claimed to be prevented.
     if(!state.installed&&Attr(path)==INVALID_FILE_ATTRIBUTES){std::error_code error;fs::create_directories(path,error);if(error)Fail(L"Cannot create destination. Choose a writable folder.",L"无法创建目标目录，请选择可写文件夹。");}
-    path=Validate(path,state.installed);
+    path=Validate(path,state.installed);PlainAncestors(files.dir);
     wstring args=Quote(files.payload)+L" --installto "+Quote(path)+L" --log "+Quote(files.log);if(silent)args+=L" --silent";STARTUPINFOW startup{sizeof(startup)};PROCESS_INFORMATION pi{};std::vector<wchar_t>cmd(args.begin(),args.end());cmd.push_back(0);
     if(!CreateProcessW(files.payload.c_str(),cmd.data(),nullptr,nullptr,FALSE,0,nullptr,files.dir.c_str(),&startup,&pi))Fail(L"Cannot start the embedded installer.",L"无法启动内嵌安装程序。");Handle proc(pi.hProcess),thread(pi.hThread);if(WaitForSingleObject(proc.h,INFINITE)!=WAIT_OBJECT_0)Fail(L"Installer did not finish normally.",L"安装程序未正常结束。");DWORD exit=1;GetExitCodeProcess(proc.h,&exit);if(!externalLog.empty()&&PlainFile(files.log))CopyFileW(files.log.c_str(),externalLog.c_str(),TRUE);
     if(exit!=0)Fail(L"Velopack installation failed. See its installation message or log.",L"Velopack 安装失败，请查看其安装提示或日志。");if(!SuccessLog(files.log))return ERROR_INSTALL_USEREXIT;

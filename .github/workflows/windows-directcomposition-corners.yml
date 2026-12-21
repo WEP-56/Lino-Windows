@@ -1,16 +1,18 @@
 name: Native DirectComposition corner feasibility
 on:
   workflow_dispatch:
+    inputs:
+      backend:
+        description: Feasibility backend (never a shipping product mode)
+        type: choice
+        options: [wpf-capture, winrt-layer, winrt, dcomp]
+        default: wpf-capture
 permissions:
   contents: read
 jobs:
   probe:
     runs-on: windows-2025
     timeout-minutes: 12
-    strategy:
-      fail-fast: false
-      matrix:
-        backend: [winrt-layer]
     steps:
       - uses: actions/checkout@v6
         with:
@@ -23,10 +25,13 @@ jobs:
         run: ./scripts/ensure-webview2-ci.ps1
       - name: Build isolated managed and native probe
         shell: pwsh
+        env:
+          LINO_DCOMP_MODE: ${{ inputs.backend }}
         run: |
           $project = 'tests/Lino.DirectComposition.WindowsSmoke'
           dotnet build -c Release $project
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($env:LINO_DCOMP_MODE -eq "wpf-capture") { exit 0 }
           $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
           $vs = & $vswhere -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
           if (-not $vs) { throw 'Hosted Visual C++ compiler unavailable.' }
@@ -41,12 +46,12 @@ jobs:
         shell: pwsh
         env:
           LINO_DCOMP_ARTIFACTS: ${{ runner.temp }}/lino-dcomp-corners
-          LINO_DCOMP_MODE: ${{ matrix.backend }}
+          LINO_DCOMP_MODE: ${{ inputs.backend }}
         run: dotnet run -c Release --no-build --project tests/Lino.DirectComposition.WindowsSmoke
       - name: Upload only owned fixture corner patches
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: directcomposition-owned-corners-${{ matrix.backend }}
+          name: directcomposition-owned-corners-${{ inputs.backend }}
           path: ${{ runner.temp }}/lino-dcomp-corners
           if-no-files-found: ignore

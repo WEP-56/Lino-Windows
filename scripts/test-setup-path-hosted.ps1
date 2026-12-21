@@ -55,6 +55,8 @@ public static class LinoSetupUi {
     [DllImport("user32.dll",CharSet=CharSet.Unicode,EntryPoint="SendMessageW")] public static extern IntPtr ReadText(IntPtr hwnd,uint msg,IntPtr wparam,StringBuilder value);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr hwnd,StringBuilder value,int max);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hwnd,uint msg,IntPtr wparam,IntPtr lparam);
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode)] static extern uint GetShortPathName(string path,StringBuilder output,uint capacity);
+    public static string ShortPath(string path){var result=new StringBuilder(32768);uint n=GetShortPathName(path,result,(uint)result.Capacity);return n>0 && n<(uint)result.Capacity?result.ToString():null;}
     public static string Text(IntPtr hwnd){var text=new StringBuilder(4096);ReadText(hwnd,0x000D,new IntPtr(text.Capacity),text);return text.ToString();}
     public static bool SetWindowText(IntPtr hwnd,string value){return SendText(hwnd,0x000C,IntPtr.Zero,value)!=IntPtr.Zero;}
     public static IntPtr Find(uint pid,bool main) {
@@ -114,6 +116,21 @@ $link=Join-Path $root 'reparse destination';New-Item -ItemType Junction -Path $l
 if((Run-Silent $first (Join-Path $link 'new') $null) -eq 0 -or (Test-Path -LiteralPath (Join-Path $bad 'new'))){throw 'Reparse ancestor was not refused.'}
 if((Run-Silent $first $data $null) -eq 0 -or [IO.File]::ReadAllText($sentinel) -ne $marker){throw 'Browser data destination was not refused.'}
 Write-Host 'PASS native wrapper refuses unrelated nonempty, reparse and browser data paths before Velopack.'
+$short=[LinoSetupUi]::ShortPath($data)
+if($short -and ![string]::Equals($short,$data,[StringComparison]::OrdinalIgnoreCase)){
+  $aliasChild=Join-Path $short 'must-not-install'
+  if((Run-Silent $first $aliasChild $null) -eq 0 -or (Test-Path -LiteralPath (Join-Path $data 'must-not-install'))){throw 'Protected data directory was accessed via 8.3 alias.'}
+  Write-Host 'PASS actual existing 8.3 data-folder alias refused.'
+} else {Write-Host 'INFO hosted volume exposes no distinct 8.3 alias for the synthetic data folder; alias-specific native exercise unavailable.'}
+$usedDrives=@([IO.DriveInfo]::GetDrives()|ForEach-Object {$_.Name.Substring(0,2)})
+$aliasDrive=@('Z:','Y:','X:','W:'|Where-Object {$_ -notin $usedDrives})|Select-Object -First 1
+if(!$aliasDrive){throw 'No disposable drive letter available for SUBST regression.'}
+& subst.exe $aliasDrive $data
+try {
+  $aliasChild=$aliasDrive+'\must-not-install-subst'
+  if((Run-Silent $first $aliasChild $null) -eq 0 -or (Test-Path -LiteralPath (Join-Path $data 'must-not-install-subst'))){throw 'Protected data directory was accessed via SUBST drive alias.'}
+  Write-Host 'PASS actual SUBST protected-directory drive alias refused.'
+} finally {& subst.exe $aliasDrive /d}
 
 # First real dialog: verify default, open native folder picker and cancel it,
 # edit full destination and Cancel Setup. No target or database write.

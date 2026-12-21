@@ -33,7 +33,9 @@ internal static class Program
             try
             {
                 using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(200));
-                await Check(window,frame,fixture,deadline.Token);
+                if(Environment.GetEnvironmentVariable("LINO_DCOMP_MODE")=="wpf-capture")
+                    await CheckWpfCapture(window,frame,fixture,deadline.Token);
+                else await Check(window,frame,fixture,deadline.Token);
                 result=0;
             }
             catch(Exception e){Console.Error.WriteLine(e);}
@@ -186,6 +188,72 @@ internal static class Program
             if(visual is not null&&Marshal.IsComObject(visual))Marshal.FinalReleaseComObject(visual);
             if(state!=0){if(winrt)DestroyWinRtCompositionTarget(state);else DestroyCompositionTarget(state);}
         }
+    }
+
+    // Deliberately a separate feasibility branch, never the shipping renderer.
+    // Microsoft's WPF composition control captures the browser into a WPF
+    // Image and thus has documented DRM/FPS tradeoffs even if the clip passes.
+    static async Task CheckWpfCapture(Window window,Border frame,Fixture fixture,CancellationToken token)
+    {
+        Console.WriteLine("Official WPF WebView2CompositionControl capture backend: independent visual proof only; DRM and FPS compatibility not claimed.");
+        var owner=new WindowInteropHelper(window).Handle;
+        var profile=Directory.CreateTempSubdirectory("Lino-WpfCapture-Probe-").FullName;
+        var env=await CoreWebView2Environment.CreateAsync(null,profile).WaitAsync(token);
+        using var view=new Microsoft.Web.WebView2.Wpf.WebView2CompositionControl
+        {
+            UseLayoutRounding=false,SnapsToDevicePixels=false
+        };
+        frame.Child=view;
+        double radius=8;
+        void Clip()
+        {
+            if(view.ActualWidth>0&&view.ActualHeight>0)
+                view.Clip=new RectangleGeometry(new Rect(0,0,view.ActualWidth,view.ActualHeight),radius,radius);
+        }
+        view.SizeChanged+=(_,_)=>Clip();
+        frame.UpdateLayout();Clip();
+        await view.EnsureCoreWebView2Async(env).WaitAsync(token);
+        var core=view.CoreWebView2;
+        core.Navigate(fixture.Base+"page");
+        await Until(()=>core.DocumentTitle=="Composition ready",token);
+        window.Activate();await Until(()=>GetForegroundWindow()==owner,token);
+        await Task.Delay(600,token);
+        var red=await Patch("wpf-capture-red-cyan",frame,owner,token);
+        Require(red.CoreColor(220,30,30)&&red.OutsideColor(30,220,220)&&red.Partial>=3,
+            "official capture control truly antialiases rendered native page against contrasting WPF background");
+        frame.Background=Brushes.Black;window.Background=Brushes.Black;
+        await core.ExecuteScriptAsync("document.documentElement.style.background='white'").WaitAsync(token);
+        await Task.Delay(500,token);
+        var gray=await Patch("wpf-capture-white-black",frame,owner,token,gray:true);
+        Require(gray.GrayCore&&gray.GrayOutside&&gray.Partial>=3,
+            "official capture-control antialias remains over second contrasting background");
+        window.Width-=100;await Task.Delay(300,token);
+        var resized=await Patch("wpf-capture-resized",frame,owner,token,gray:true);
+        Require(resized.GrayCore&&resized.GrayOutside&&resized.Partial>=3,"capture-control geometry after resize");
+        // True native input into the control, not DOM-dispatched events.
+        Click(owner,frame.PointToScreen(new Point(70,70)));
+        await Until(()=>core.DocumentTitle=="Composition clicked",token);
+        await UntilAsync(async()=>await core.ExecuteScriptAsync("document.querySelector('video').readyState>=2 && document.querySelector('video').currentTime>0").WaitAsync(token)=="true",token);
+        var decoded=await core.ExecuteScriptAsync("document.querySelector('video').getVideoPlaybackQuality().totalVideoFrames").WaitAsync(token);
+        Require(int.TryParse(decoded,out var count)&&count>0,"owned unprotected WebM decoded");
+        Console.WriteLine($"PASS WPF capture visual AA, two contrast pairs, resize, native click, ordinary decoded video frames={count}. This does not prove frame-rate or protected-media playback.");
+        Click(owner,frame.PointToScreen(new Point(70,120)));
+        await UntilAsync(async()=>await core.ExecuteScriptAsync("document.pictureInPictureElement===document.querySelector('video')").WaitAsync(token)=="true",token);
+        await core.ExecuteScriptAsync("document.exitPictureInPicture()").WaitAsync(token);
+        await UntilAsync(async()=>await core.ExecuteScriptAsync("document.pictureInPictureElement===null").WaitAsync(token)=="true",token);
+        Console.WriteLine("PASS WPF capture ordinary video PiP entry and exit.");
+        window.Activate();await Until(()=>GetForegroundWindow()==owner,token);
+        Click(owner,frame.PointToScreen(new Point(70,170)));
+        await Until(()=>core.ContainsFullScreenElement,token);
+        radius=0;Clip();
+        await core.ExecuteScriptAsync("document.exitFullscreen()").WaitAsync(token);
+        await Until(()=>!core.ContainsFullScreenElement,token);
+        radius=8;Clip();
+        Console.WriteLine("PASS WPF capture document fullscreen entry/exit.");
+        Click(owner,frame.PointToScreen(new Point(70,220)));
+        TypeOwned(owner,'Z');
+        await UntilAsync(async()=>await core.ExecuteScriptAsync("document.querySelector('input').value").WaitAsync(token)=="\"Z\"",token);
+        Console.WriteLine("PASS WPF capture native keyboard input.");
     }
 
     sealed record Pixels(byte[] Data,int Size,int Partial)
