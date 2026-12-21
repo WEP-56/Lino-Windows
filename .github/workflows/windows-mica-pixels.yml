@@ -1,0 +1,44 @@
+name: Optional hosted Mica compositor pixel proof
+
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  pixels:
+    if: github.ref == 'refs/heads/main' && github.repository == 'WEP-56/Lino-Windows'
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - name: Refuse non-hosted runner
+        if: runner.environment != 'github-hosted'
+        shell: pwsh
+        run: throw 'The wallpaper pixel fixture is restricted to a disposable hosted Windows VM.'
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - name: Prepare interactive desktop
+        shell: pwsh
+        run: ./scripts/ensure-webview2-ci.ps1
+      - name: Capture only owned main-window patches with synthetic wallpaper
+        env:
+          LINO_MICA_PIXEL_FIXTURE: ${{ runner.environment }}
+        shell: pwsh
+        run: |
+          dotnet run -c Release --project tests/Lino.Mica.WindowsSmoke
+          $result = $LASTEXITCODE
+          if ($result -eq 78) {
+            'INCONCLUSIVE: this hosted compositor did not prove wallpaper tint; no visual success claimed.' >> $env:GITHUB_STEP_SUMMARY
+            exit 0
+          }
+          if ($result -ne 0) { exit $result }
+          'PASS: actual owned main-window title/rail pixels changed red/blue/red, Card pixels stayed opaque and stable.' >> $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mica-owned-32px-pixel-patches
+          path: ${{ runner.temp }}/lino-mica-owned-patches/*.png
+          if-no-files-found: ignore
+          retention-days: 3

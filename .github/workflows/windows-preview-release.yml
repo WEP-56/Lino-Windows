@@ -16,7 +16,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  RELEASE_VERSION: '0.1.13'
+  RELEASE_VERSION: '0.1.14'
   VELOPACK_VERSION: '1.2.161'
 
 jobs:
@@ -210,7 +210,10 @@ jobs:
           - Requires **Windows 11 x64** and the **Microsoft Edge WebView2 Evergreen Runtime**. .NET is included.
           - Run **Setup.exe** to install, or extract **Portable.zip** and run **LinoBrowser.exe**. Portable does not require installation but still uses the normal per-user Lino browser data folder.
           - This release does **not** check for or apply automatic updates.
-          ### New in 0.1.13
+          ### New in 0.1.14
+          - Main browser chrome uses native Mica Alt with whole-frame WPF glass; the webpage surface, existing workspace shadow, caption buttons, Snap, and fullscreen solid fallback remain unchanged.
+
+          ### Included from 0.1.13
           - Five basic advanced proxy protocols: VLESS, VMess, Shadowsocks AEAD, Trojan and Hysteria2; protected saved nodes; manual local/HTTPS subscription import and refresh, session HTTPS/SOCKS5 authentication, persistent protected Space routing and named HTTP-to-VLESS TCP chains.
           - Managed routing supports explicit selection or acquisition of the pinned official [sing-box 1.14.7 Windows x64 ZIP](https://github.com/SagerNet/sing-box/releases/tag/v1.14.7). Runtime is verified and cached, not bundled. No unrestricted transports, arbitrary config, all possible chain combinations, or background subscription refresh.
           - Per-Space WebRTC protection, local-font permission restriction, opt-in fixed proxy exit-zone lookup, narrow responsive layout, and independent protected password vault with explicitly approved HTTPS form filling. This is not full device fingerprint emulation or an independent passkey provider.
