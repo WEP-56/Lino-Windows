@@ -24,3 +24,8 @@ Round 2 full native regression with both externally supplied official packages:
 The script verifies the actual Dark Reader release digest (GitHub v4.9.137 MV3 asset SHA-256 029070f4935db942e1ccba2ede0ae54049918b9a8d70741d192195f0c8fac65b). GenericOnly runs the additional generic lifecycle and Dark Reader fixture without repeating the legacy suite; GenericActionOnly isolates the real native Dark Reader action/popup/option/site toggle path for debugging. ActionOnly remains the separate legacy Immersive Translate upgrade and command regression.
 
 See docs/CONTROLLED-EXTENSIONS.md for tested behavior and boundaries. No real user profile is used and no third-party service login is asserted.
+Round 3 complete local test includes official Stylus v2.4.20 (MV3 release SHA-256 0af2c8fbaef8bf5ed20340bb169eb48ae709de6ef16b11292a7c5abc31d3adac):
+
+    pwsh -NoProfile -File tests/Lino.Extensions.WindowsSmoke/Invoke-ExtensionSmoke.ps1 -Mode Run -CacheRoot E:\Lino-extension-inspect\dev-cache -Package E:\Lino-extension-inspect\chrome-immersive-translate-1.36.5.zip -DarkReaderPackage E:\Lino-extension-inspect\darkreader-chrome-mv3-4.9.137.zip -StylusPackage E:\Lino-extension-inspect\stylus-chrome-mv3-v2.4.20-id.zip
+
+ActivationOnly runs action-only onClicked, actual activeTab grants, native ordinary context entries/private marker suppression, prevented contextmenu, static side panel, and product hot lifecycle helper. StylusPackage alone runs the genuine third extension popup/style/manager test. BaselineBlock is only a negative-control mode for the earlier unpatched baseline product; it must not pass against the fixed product. The usual full regression exercises the positive counterpart.

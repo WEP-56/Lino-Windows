@@ -16,6 +16,7 @@ public partial class MainWindow
     private readonly Dictionary<string,Button> extensionButtons = new(StringComparer.Ordinal);
     private IReadOnlyList<InstalledControlledExtension> extensionMetadata = [];
     private bool openingExtension;
+    private long extensionMetadataGeneration;
     private Point extensionDragStart;
 
     private void BindExtensionAction()
@@ -26,6 +27,8 @@ public partial class MainWindow
             Closing += (_, _) => TraceExtension("owner.closing");
             Closed += (_, _) => TraceExtension("owner.closed");
         }
+        Surface.ExtensionSidePanelContainer=ExtensionSidePanel;
+        Closed+=(_,_)=>Surface.CloseExtensionPanel?.Invoke();
         Surface.OpenExtensionTab = url =>
         {
             if (url.StartsWith("chrome-extension://",StringComparison.Ordinal)) OpenExtensionOptions(url);
@@ -50,14 +53,27 @@ public partial class MainWindow
     internal static bool ExtensionFailure(Exception e)=>e is IOException or InvalidDataException or UnauthorizedAccessException or InvalidOperationException or
         System.Text.Json.JsonException or ArgumentException or System.Security.SecurityException or NotSupportedException;
 
+    internal Task RefreshExtensionPresentationAsync()=>profile.ControlledExtensions is {} store&&!ExcludesPublicIntegrations
+        ? LoadExtensionMetadataAsync(store):Task.CompletedTask;
+
     private async Task LoadExtensionMetadataAsync(ControlledExtensionStore store)
     {
-        try
+        long generation=++extensionMetadataGeneration;
+        IReadOnlyList<InstalledControlledExtension> loaded=[];
+        try { loaded=await Task.Run(store.GetInstalledExtensions); }
+        catch(Exception e) when(ExtensionFailure(e)) { }
+        if(generation!=extensionMetadataGeneration)return;
+        // Replace captured button metadata when a package has changed.
+        foreach(var (id,button) in extensionButtons.ToArray())
         {
-            extensionMetadata=await Task.Run(store.GetInstalledExtensions);
-            if(IsLoaded)UpdateExtensionAction();
+            var previous=extensionMetadata.FirstOrDefault(x=>x.PackageId==id);
+            var current=loaded.FirstOrDefault(x=>x.PackageId==id);
+            if(previous!=null&&current!=null&&previous.Sha256==current.Sha256&&previous.AdaptedSha256==current.AdaptedSha256)continue;
+            if(button.Parent is Panel panel)panel.Children.Remove(button);
+            extensionButtons.Remove(id);
         }
-        catch(Exception e) when(ExtensionFailure(e)) { extensionMetadata=[]; }
+        extensionMetadata=loaded;
+        if(IsLoaded)UpdateExtensionAction();
     }
 
     private IReadOnlyList<InstalledControlledExtension> ActiveExtensionPackages() =>
@@ -121,6 +137,8 @@ public partial class MainWindow
             if(ExtensionIcon(package,32) is { } icon)item.Icon=new Image{Source=icon,Width=16,Height=16};
             item.Click+=(_,_)=>Dispatcher.BeginInvoke(DispatcherPriority.Input,new Action(()=>ActivateExtension(package,extensionMenuButton)));
             menu.Items.Add(item);
+            if(package.PopupPath.Length>0&&package.SidePanelPath is {Length:>0})
+                AddMenu(menu,"    "+ExtensionName(package)+" "+L("side panel","侧边栏"),()=>OpenExtensionSidePanel(package,extensionMenuButton),ExtensionActionAvailable(package));
             if(CanOpenExtensionOptions(package))
                 AddMenu(menu,"    "+ExtensionName(package)+" "+L("options","选项"),()=>OpenExtensionOptions(package));
         }
@@ -135,10 +153,24 @@ public partial class MainWindow
         settings.SettingsSection="extensions";SaveLibraryPreferences(broadcast:false);OpenSettings();
     }
 
+    private string ExtensionActionLabel(InstalledControlledExtension package)=>
+        package.PopupPath.Length>0?L("Open extension popup","打开扩展弹窗"):
+        package.SidePanelPath is {Length:>0}?L("Open extension side panel","打开扩展侧边栏"):
+        package.HasAction?L("Run extension action","执行扩展操作"):
+        L("No available action","无可用操作");
+
     private void ActivateExtension(InstalledControlledExtension package,FrameworkElement? anchor)
     {
+        if(Surface.CloseExtensionPanel is {} close){close();return;}
         if(ExtensionActionAvailable(package))RunExtensionAction(package,null,anchor);
         else OpenExtensionOptions(package);
+    }
+
+    private void OpenExtensionSidePanel(InstalledControlledExtension package,FrameworkElement? anchor)
+    {
+        if(Surface.CloseExtensionPanel is {} close){close();return;}
+        if(package.SidePanelPath is {Length:>0}&&ExtensionActionAvailable(package))
+            RunExtensionAction(package,null,anchor,sidePanel:true);
     }
 
     private Button MakeExtensionButton(InstalledControlledExtension package)
@@ -146,7 +178,7 @@ public partial class MainWindow
         Button? button=null;
         button=IconButton("Globe",ExtensionName(package),()=>ActivateExtension(package,button));
         if(ExtensionIcon(package) is { } icon)button.Content=new Image{Source=icon,Width=20,Height=20};
-        button.PreviewMouseLeftButtonDown+=(_,e)=>{e.Handled=openingExtension;extensionDragStart=e.GetPosition(button);};
+        button.PreviewMouseLeftButtonDown+=(_,e)=>{e.Handled=openingExtension&&Surface.CloseExtensionPanel==null;extensionDragStart=e.GetPosition(button);};
         button.PreviewMouseMove+=(_,e)=>{
             if(openingExtension||e.LeftButton!=MouseButtonState.Pressed)return;
             var pos=e.GetPosition(button);
@@ -162,6 +194,8 @@ public partial class MainWindow
             e.Handled=true;
         };
         var menu=new ContextMenu();
+        if(package.SidePanelPath is {Length:>0})
+            AddMenu(menu,L("Open extension side panel","打开扩展侧边栏"),()=>OpenExtensionSidePanel(package,button));
         AddMenu(menu,L("Extension options","扩展选项"),()=>OpenExtensionOptions(package),package.OptionsPath is {Length:>0});
         AddMenu(menu,L("Unpin extension","取消固定"),()=>SetExtensionPinned(package.PackageId,false));
         button.ContextMenu=menu;
@@ -186,7 +220,7 @@ public partial class MainWindow
             var package=pins[i];
             if(!extensionButtons.TryGetValue(package.PackageId,out var button))
                 extensionButtons[package.PackageId]=button=MakeExtensionButton(package);
-            button.ToolTip=ExtensionActionAvailable(package)?ExtensionName(package):CanOpenExtensionOptions(package)?
+            button.ToolTip=ExtensionActionAvailable(package)?ExtensionName(package)+" · "+ExtensionActionLabel(package):CanOpenExtensionOptions(package)?
                 ExtensionName(package)+" "+L("settings","设置"):ExtensionName(package)+" · "+L("No available action","无可用操作");
             PlaceExtensionControl(slot,button,i);
         }
@@ -276,7 +310,7 @@ public partial class MainWindow
         return ()=>RunExtensionAction(hit.Package,hit.Command=="_execute_action"?null:hit.Command,extensionButtons.GetValueOrDefault(hit.Package.PackageId)??extensionMenuButton);
     }
 
-    private async void RunExtensionAction(InstalledControlledExtension candidate,string? command,FrameworkElement? anchor)
+    private async void RunExtensionAction(InstalledControlledExtension candidate,string? command,FrameworkElement? anchor,bool sidePanel=false)
     {
         if(openingExtension||Active is not { } tab||!ExtensionActionAvailable(candidate)||Surface.ControlledExtensions is not { } store)return;
         openingExtension=true;
@@ -289,7 +323,8 @@ public partial class MainWindow
             if(!IsLoaded||!IsActive||Active!=tab||Space.Id!=space||target!=Surface.ExtensionTarget)return;
             Surface.ExtensionAnchor=anchor;
             if(package!=null&&package.Sha256==candidate.Sha256&&
-                await Surface.RunControlledActionAsync(this,space.ToString(),tab.Id.ToString(),package,command))return;
+                (sidePanel?await Surface.RunControlledSidePanelAsync(this,space.ToString(),tab.Id.ToString(),package):
+                    await Surface.RunControlledActionAsync(this,space.ToString(),tab.Id.ToString(),package,command)))return;
             if(IsLoaded&&IsActive&&Active==tab&&Space.Id==space)
                 MessageBox.Show(this,command!=null?L("Could not run this extension command.","无法执行扩展命令。"):
                     L("Could not verify the extension or active page.","无法验证扩展或当前网页。"),

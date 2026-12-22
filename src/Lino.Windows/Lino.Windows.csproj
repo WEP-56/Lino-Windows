@@ -10,7 +10,7 @@
     <StartupObject>Lino.Windows.ReleaseBootstrap</StartupObject>
     <RootNamespace>Lino.Windows</RootNamespace>
     <Product>Lino Browser Windows port (unofficial)</Product>
-    <Version>0.1.15</Version>
+    <Version>0.1.16</Version>
     <ApplicationIcon>Assets/Lino.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
   </PropertyGroup>

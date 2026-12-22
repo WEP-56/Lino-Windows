@@ -50,10 +50,13 @@ internal static partial class Program
             var inventory=await core.Profile.GetBrowserExtensionsAsync();
             Require(Enumerable.Range(0,inventory.Count).Count(i=>inventory[i].Id==expected && inventory[i].IsEnabled)==1,
                 "Expected exactly one installed enabled official extension");
-            Require(await store.ReconcileProfileAsync(core.Profile,false,token)==null && !store.HasProfileBinding(direct),
-                "Controlled disable failed to remove binding");
+            Require(await store.ReconcileProfileAsync(core.Profile,false,token)==null && store.HasProfileBinding(direct),
+                "Controlled disable did not preserve binding");
             inventory=await core.Profile.GetBrowserExtensionsAsync();
-            Require(!Enumerable.Range(0,inventory.Count).Any(i=>inventory[i].Id==expected),"Official extension remains after removal");
+            Require(Enumerable.Range(0,inventory.Count).Any(i=>inventory[i].Id==expected&&!inventory[i].IsEnabled),"Official extension was not natively disabled");
+            await store.RemoveDisabledProfileExtensionAsync(core.Profile,package.PackageId,token);
+            inventory=await core.Profile.GetBrowserExtensionsAsync();
+            Require(!store.HasProfileBinding(direct)&&!Enumerable.Range(0,inventory.Count).Any(i=>inventory[i].Id==expected),"Explicit removal did not clear native registered extension");
             Pass("official package native registration, idempotence and removal");
         }
         finally { if(native.CoreWebView2!=null)await CloseView(panel,native,false,token);else{panel.Children.Remove(native);native.Dispose();} }

@@ -7,7 +7,10 @@ param(
     [switch]$ActionOnly,
     [string]$DarkReaderPackage,
     [switch]$GenericOnly,
-    [switch]$GenericActionOnly
+    [switch]$GenericActionOnly,
+    [switch]$BaselineBlock,
+    [switch]$ActivationOnly,
+    [string]$StylusPackage
 )
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
@@ -49,13 +52,21 @@ try {
         if ((Get-FileHash -LiteralPath $Package -Algorithm SHA256).Hash -ine 'd4fa6d943de8f37895e52e453e4b389ed27488e7c28f2825838858da3cfb4060') { throw 'Official package hash mismatch.' }
         $exe = Join-Path $PSScriptRoot 'bin\Debug\net10.0-windows\Lino.Extensions.WindowsSmoke.dll'
         if (!(Test-Path -LiteralPath $exe)) { throw 'Run Build once before launching the smoke.' }
-        if ($ActionOnly -and ($DarkReaderPackage -or $GenericOnly -or $GenericActionOnly)) { throw 'ActionOnly is independent of the generic fixture.' }
-        if (($GenericOnly -or $GenericActionOnly) -and !$DarkReaderPackage) { throw 'GenericOnly requires the pinned Dark Reader ZIP.' }
-        if ($DarkReaderPackage) {
+        if ($ActionOnly -and ($DarkReaderPackage -or $GenericOnly -or $GenericActionOnly -or $BaselineBlock)) { throw 'ActionOnly is independent of the generic fixture.' }
+        if (($GenericOnly -or $GenericActionOnly -or $BaselineBlock) -and !$DarkReaderPackage) { throw 'GenericOnly requires the pinned Dark Reader ZIP.' }
+        if ($StylusPackage) {
+            $StylusPackage=(Resolve-Path -LiteralPath $StylusPackage).Path
+            if ((Get-FileHash -LiteralPath $StylusPackage -Algorithm SHA256).Hash -ine '0af2c8fbaef8bf5ed20340bb169eb48ae709de6ef16b11292a7c5abc31d3adac') { throw 'Official Stylus package hash mismatch.' }
+        }
+        if ($ActivationOnly) { & $Sdk $exe $Package $CacheRoot --activation-only }
+        elseif ($StylusPackage -and !$DarkReaderPackage) { & $Sdk $exe $Package $CacheRoot --stylus-only $StylusPackage }
+        elseif ($DarkReaderPackage) {
             $DarkReaderPackage = (Resolve-Path -LiteralPath $DarkReaderPackage).Path
             if ((Get-FileHash -LiteralPath $DarkReaderPackage -Algorithm SHA256).Hash -ine '029070f4935db942e1ccba2ede0ae54049918b9a8d70741d192195f0c8fac65b') { throw 'Official Dark Reader package hash mismatch.' }
-            if ($GenericActionOnly) { & $Sdk $exe $Package $CacheRoot --generic-action-only $DarkReaderPackage }
+            if ($BaselineBlock) { & $Sdk $exe $Package $CacheRoot --baseline-block $DarkReaderPackage }
+            elseif ($GenericActionOnly) { & $Sdk $exe $Package $CacheRoot --generic-action-only $DarkReaderPackage }
             elseif ($GenericOnly) { & $Sdk $exe $Package $CacheRoot --generic-only $DarkReaderPackage }
+            elseif ($StylusPackage) { & $Sdk $exe $Package $CacheRoot --round3 $DarkReaderPackage $StylusPackage }
             else { & $Sdk $exe $Package $CacheRoot --both $DarkReaderPackage }
         } elseif ($ActionOnly) { & $Sdk $exe $Package $CacheRoot --action-only }
         else { & $Sdk $exe $Package $CacheRoot }

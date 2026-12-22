@@ -18,10 +18,14 @@ internal static partial class Program
     static int Main(string[] args)
     {
         bool actionOnly=args.Length==3 && args[2]=="--action-only";
-        bool genericActionOnly=args.Length==4 && args[2]=="--generic-action-only";
+        bool baselineBlock=args.Length==4 && args[2]=="--baseline-block";
+        bool genericActionOnly=args.Length==4 && (args[2]=="--generic-action-only" || baselineBlock);
         bool genericOnly=args.Length==4 && (args[2]=="--generic-only" || genericActionOnly);
-        bool both=args.Length==4 && args[2]=="--both";
-        if ((args.Length != 2 && !actionOnly && !genericOnly && !both) || !Environment.UserInteractive ||
+        bool activationOnly=args.Length==3 && args[2]=="--activation-only";
+        bool stylusOnly=args.Length==4 && args[2]=="--stylus-only";
+        bool round3=args.Length==5 && args[2]=="--round3";
+        bool both=args.Length==4 && args[2]=="--both" || round3;
+        if ((args.Length != 2 && !actionOnly && !genericOnly && !both && !activationOnly && !stylusOnly) || !Environment.UserInteractive ||
             !string.Equals(Path.GetPathRoot(Path.GetFullPath(args[1])),Path.GetPathRoot(AppContext.BaseDirectory),StringComparison.OrdinalIgnoreCase))
         { Console.Error.WriteLine("Run from Invoke-ExtensionSmoke.ps1 on an interactive Windows desktop."); return 78; }
         if (Environment.GetEnvironmentVariables().Keys.Cast<string>().Any(x=>x.StartsWith("WEBVIEW2_",StringComparison.OrdinalIgnoreCase)))
@@ -42,10 +46,12 @@ internal static partial class Program
             try
             {
                 using var origin=new Origin();
-                if(!genericOnly && !actionOnly) await NativeFixture(panel,root,origin,deadline.Token);
-                if(!genericOnly) await ProductFixture(panel,win,root,args[0],origin,deadline.Token,actionOnly);
-                if(genericActionOnly) await GenericActionOnlyFixture(panel,win,root,args[0],args[3],origin,deadline.Token);
+                if(!genericOnly && !actionOnly && !activationOnly && !stylusOnly) await NativeFixture(panel,root,origin,deadline.Token);
+                if(!genericOnly && !activationOnly && !stylusOnly) await ProductFixture(panel,win,root,args[0],origin,deadline.Token,actionOnly);
+                if(genericActionOnly) await GenericActionOnlyFixture(panel,win,root,args[0],args[3],origin,deadline.Token,baselineBlock);
                 else if(genericOnly || both) await GeneralFixture(panel,win,root,args[0],args[3],origin,deadline.Token);
+                if(activationOnly || round3) await ActivationFixture(panel,win,root,origin,deadline.Token);
+                if(stylusOnly || round3) await StylusFixture(panel,win,root,args[round3?4:3],origin,deadline.Token);
                 exit=0;
             }
             catch(Exception e) { Console.Error.WriteLine(e); }

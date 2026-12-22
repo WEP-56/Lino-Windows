@@ -9,17 +9,17 @@ using Microsoft.Web.WebView2.Wpf;
 internal static partial class Program
 {
     static async Task GenericActionOnlyFixture(Grid panel,Window owner,string root,string immersiveZip,
-        string darkZip,Origin origin,CancellationToken token)
+        string darkZip,Origin origin,CancellationToken token,bool baselineBlock=false)
     {
         var store=new ControlledExtensionStore(System.IO.Path.Combine(root,"generic-action-store"));
         var immersive=await store.InstallImmersiveTranslateAsync(immersiveZip,token);
         var preview=await store.PreviewInstallAsync(darkZip,token);
         var dark=await store.InstallAsync(darkZip,preview.SourceFingerprint,token);
-        await GenericProductAction(panel,owner,root,store,immersive,dark,origin,token);
+        await GenericProductAction(panel,owner,root,store,immersive,dark,origin,token,baselineBlock);
     }
 
     static async Task GenericProductAction(Grid panel, Window owner, string root, ControlledExtensionStore store,
-        InstalledControlledExtension immersive, InstalledControlledExtension dark, Origin origin, CancellationToken token)
+        InstalledControlledExtension immersive, InstalledControlledExtension dark, Origin origin, CancellationToken token,bool baselineBlock=false)
     {
         string space = Guid.NewGuid().ToString("N"), tab = "dark-target", otherSpace=Guid.NewGuid().ToString("N");
         using var surface = new TabSurface
@@ -51,6 +51,17 @@ internal static partial class Program
                 .SetValue(surface,(Action<string>)(s=>Console.WriteLine("Generic action stage: "+s)));
             owner.Activate();
             await Eventually(()=>Task.FromResult(owner.IsActive),token,"Owned fixture not foreground");
+            if(baselineBlock)
+            {
+                await page.ExecuteScriptAsync("window.addEventListener('contextmenu', e=>{document.documentElement.dataset.baselineBlocked='yes';e.preventDefault()},true);").WaitAsync(Wait,token);
+                var negative=(Task<bool>)method.Invoke(surface,new object?[]{owner,space,tab,dark,null})!;
+                bool accepted=await negative.WaitAsync(TimeSpan.FromSeconds(8),token);
+                var blocker=await Eval(page,"document.documentElement.dataset.baselineBlocked||''",token);
+                Require(!accepted&&blocker=="yes","Baseline did not reproduce suppression by real on-page preventDefault");
+                Pass("BASELINE negative control: actual page preventDefault suppressed extension action receipt");
+                return;
+            }
+            await page.ExecuteScriptAsync("window.addEventListener('contextmenu',e=>{document.documentElement.dataset.round3Blocker='invoked';e.preventDefault()},true)").WaitAsync(Wait,token);
             var action=(Task<bool>)method.Invoke(surface,new object?[]{owner,space,tab,dark,null})!;
             WebView2? popup=null;
             var start=Stopwatch.StartNew();
@@ -85,7 +96,8 @@ internal static partial class Program
                 token,"Dark Reader site toggle UI did not update");
             await pc.ExecuteScriptAsync("document.querySelector('.site-toggle').click()").WaitAsync(Wait,token);
             await Eventually(async()=>await DarkReaderStyled(page,token),token,"Real Dark Reader site toggle did not restore styles");
-            Pass("actual Dark Reader native product popup identifies selected site and toggles dark stylesheet off/on");
+            Require(await Eval(page,"document.documentElement.dataset.round3Blocker||''",token)=="","Activation guard allowed page contextmenu listener to block real receipt");
+            Pass("actual Dark Reader native product popup identifies selected site and toggles dark stylesheet off/on even when page prevents contextmenu");
             string url="chrome-extension://"+dark.ExpectedExtensionId+"/"+dark.OptionsPath;
             Require(await surface.ShowAsync(space,"dark-options",url).WaitAsync(Wait,token),"Manifest options tab was refused");
             Require(await action.WaitAsync(Wait,token),"Generic native action did not report success after popup closed");

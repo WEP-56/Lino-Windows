@@ -16,7 +16,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  RELEASE_VERSION: '0.1.15'
+  RELEASE_VERSION: '0.1.16'
   VELOPACK_VERSION: '1.2.161'
 
 jobs:
@@ -87,7 +87,7 @@ jobs:
             $payload = (OneFile $folder 'LinoBrowser.exe' -Recurse).DirectoryName
             foreach ($relative in @('LinoBrowser.exe','LinoBrowser.dll','Lino.Core.dll','lino-agent.exe',
               'LICENSE','UPSTREAM-NOTICES.md','LOCAL-AGENT.md','licenses/WINDOWS-NOTICES.md',
-              'licenses/WebView2-SDK-LICENSE.txt','licenses/Velopack-MIT.txt','docs/PORTING.md')) {
+              'licenses/WebView2-SDK-LICENSE.txt','licenses/Velopack-MIT.txt','licenses/SOL-BROWSER-MIT.txt','docs/PORTING.md','docs/CONTROLLED-EXTENSIONS.md')) {
               $file = Join-Path $payload $relative
               if (!(Test-Path -LiteralPath $file -PathType Leaf) -or (Get-Item -LiteralPath $file).Length -eq 0 -or
                   (Get-FileHash -LiteralPath $file).Hash -ne (Get-FileHash -LiteralPath (Join-Path $app $relative)).Hash) {
@@ -175,6 +175,7 @@ jobs:
           name: lino-windows-x64-preview
           path: ${{ runner.temp }}/lino-preview/release/
           if-no-files-found: error
+          retention-days: 1
 
   release:
     name: Publish GitHub prerelease
@@ -210,12 +211,13 @@ jobs:
           - Requires **Windows 11 x64** and the **Microsoft Edge WebView2 Evergreen Runtime**. .NET is included.
           - Run **Setup.exe**, choose or edit an installation folder, then select Install. Existing installations keep their registered location; uninstall and reinstall to move the application. Portable is unchanged: extract **Portable.zip** and run **LinoBrowser.exe**; it still uses the normal per-user browser data folder.
           - This release does **not** check for or apply automatic updates.
-          ### New in 0.1.15
-          - Sidebar favorites and the bookmark manager now share a per-Space folder tree. Opening a favorite creates a normal tab. Closing that tab keeps the bookmark.
-          - Organize bookmarks with nested folders and drag and drop. HTML and Chromium imports preserve folder paths.
-          - Refresh Windows Mica after startup, theme changes and window reactivation.
+          ### New in 0.1.16
+          - Local Manifest V3 extension imports from built ZIP archives or unpacked directories, with explicit permission review, per-Space consent, an extensions menu, pinned toolbar actions and shortcut conflict checks.
+          - Verified runtime compatibility for Immersive Translate 1.36.5, Dark Reader 4.9.137 and Stylus 2.4.20, including genuine popups, CSS injection and Stylus Manage.
+          - Native action-only extensions, real extension context menus, static Side Panel and hot enable/disable on already extension-ready ordinary Spaces while retaining extension storage.
+          - Extensions are not bundled. See the [extension guide](https://github.com/WEP-56/Lino-Windows/blob/v0.1.16/docs/CONTROLLED-EXTENSIONS.md) for verified official packages, import steps, permission boundaries and limitations.
 
-          **Before upgrading:** Legacy favorites and bookmarks are not migrated. Save any URLs you need before upgrading.
+          **Preview limitations:** First enabling extensions for a previously extension-disabled environment can require a restart. Existing injected scripts may require a page reload after disabling. Private and managed Spaces do not admit user extensions; strict WebRTC protection is mutually exclusive. Dynamic Side Panel APIs, arbitrary Chrome API compatibility, store installation and automatic or in-place extension updates are not implemented.
 
           - Use the matching **Source code** archive linked on this tag for the GPL-3.0 corresponding source. `SHA256SUMS.txt` records the two downloads' checksums; it is not a publisher signature.
           NOTES

@@ -649,6 +649,12 @@ public partial class MainWindow : Window
     private void SetKind(TabState t,TabKind kind){if(!CanWriteWindowSpace(Space.Id)||!profile.Windows.CanAccess(cursor,Space.Id,t.Id))return;t.Kind=kind;t.SavedUrl=kind==TabKind.Normal?null:t.SavedUrl??LocalDetails(t).Url;ProfileChanged();}
     private void RemoveSpace(SpaceState s){
         if(HasManagedPersistentLatch||!CanWriteWindowSpace(s.Id))return;
+        if(!CanDeleteSpaceWithExtensions(s.Id))
+        {
+            MessageBox.Show(this,L("Finish native extension changes, disable extensions and explicitly remove their Space copies before deleting this Space.",
+                "\u8bf7\u5148\u5b8c\u6210\u6269\u5c55\u64cd\u4f5c\uff0c\u7981\u7528\u6269\u5c55\u5e76\u663e\u5f0f\u6e05\u7406\u6b64\u7a7a\u95f4\u7684\u6269\u5c55\u526f\u672c\uff0c\u7136\u540e\u5220\u9664\u7a7a\u95f4\u3002"),"Lino",MessageBoxButton.OK,MessageBoxImage.Warning);
+            return;
+        }
         if(session.Spaces.Count<=1||MessageBox.Show(this,L($"Delete “{s.Name}”, its tabs, history, bookmarks, download records and local vault entries? Downloaded files are not removed.",$"删除“{s.Name}”及其标签、历史、书签、下载记录和本地保管库记录？已下载的文件不会被删除。"),"Lino",MessageBoxButton.YesNo,MessageBoxImage.Warning)!=MessageBoxResult.Yes)return;
         foreach(var t in s.Tabs)ReleaseRenderer(t.Id);
         session.Spaces.Remove(s);ProfileChanged();_=ShowActive();

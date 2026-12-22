@@ -236,8 +236,8 @@ internal static class SpacePrivacyDialog
             }
             if(BrowserControlledExtensions.IsEnabled(draft) && BrowserWebRtcPolicy.IsEnabled(draft))
             {
-                error.Text=L("Disable the translation extension, restart and open the Space for cleanup, then restart before enabling WebRTC protection.",
-                    "请先禁用沉浸式翻译，重启并打开该空间完成清理，再重新启动后开启 WebRTC 防护。");
+                error.Text=L("Disable user extensions and explicitly remove their registered Space copies, then restart with WebRTC protection enabled.",
+                    "\u8bf7\u5148\u7981\u7528\u7528\u6237\u6269\u5c55\uff0c\u663e\u5f0f\u6e05\u7406\u5df2\u6ce8\u518c\u7684\u7a7a\u95f4\u526f\u672c\uff0c\u7136\u540e\u91cd\u542f\u542f\u7528 WebRTC \u4fdd\u62a4\u3002");
                 return;
             }
             if(webRtcChanged && BrowserWebRtcPolicy.IsEnabled(draft))
@@ -254,8 +254,8 @@ internal static class SpacePrivacyDialog
                         string folder=System.IO.Path.Combine(browser.Surface.ProfileRoot,space.Id.ToString("N"));
                         if(extensionStore.HasProfileBinding(folder))
                         {
-                            error.Text=L("Disable the translation extension, restart and open this Space to remove its registered copy before enabling WebRTC protection.",
-                                "请先禁用沉浸式翻译，重启并打开此空间以移除已注册的扩展，然后再启用 WebRTC 保护。");
+                            error.Text=L("Open this Space and explicitly remove every disabled extension copy from Extensions settings before enabling WebRTC protection.",
+                                "\u8bf7\u6253\u5f00\u6b64\u7a7a\u95f4\uff0c\u5728\u6269\u5c55\u8bbe\u7f6e\u4e2d\u663e\u5f0f\u6e05\u7406\u6240\u6709\u5df2\u7981\u7528\u7684\u6269\u5c55\u526f\u672c\uff0c\u518d\u542f\u7528 WebRTC \u4fdd\u62a4\u3002");
                             return;
                         }
                     }

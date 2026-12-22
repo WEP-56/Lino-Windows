@@ -47,6 +47,7 @@ internal static partial class LibraryWindows
                 if(!w.IsVisible)return;
                 if(!ConfirmExtensionImport(w,preview))return;
                 await store.InstallAsync(source,preview.SourceFingerprint);
+                await owner.RefreshExtensionPresentationAsync();
             }
             catch(Exception ex) when(MainWindow.ExtensionFailure(ex))
             {
@@ -84,6 +85,11 @@ internal static partial class LibraryWindows
             details.Children.Add(titleRow);
             details.Children.Add(Label($"{package.Version} · Manifest V{package.ManifestVersion}",12,muted:true));
             details.Children.Add(Label(package.ExpectedExtensionId,11,muted:true));
+            var modes=new List<string>();
+            if(package.PopupPath.Length>0)modes.Add(L("Popup","弹窗"));
+            if(package.SidePanelPath is {Length:>0})modes.Add(L("Default side panel","默认侧边栏"));
+            if(package.HasAction&&package.PopupPath.Length==0&&package.SidePanelPath==null)modes.Add(L("No-popup action","无弹窗操作"));
+            if(modes.Count>0)details.Children.Add(Label(string.Join(" · ",modes)+(!package.UsesActionReceipt?L(" (not yet supported)","（暂不支持）"):""),12,muted:true));
 
             var pin=new CheckBox{Content=L("Pin to toolbar","固定到工具栏"),IsChecked=owner.IsExtensionPinned(package.PackageId)};
             pin.Click+=(_,_)=>owner.SetExtensionPinned(package.PackageId,pin.IsChecked==true);
@@ -92,17 +98,19 @@ internal static partial class LibraryWindows
             if(owner.CanOpenExtensionOptions(package))
                 actions.Children.Add(Button(L("Options","选项"),()=>{w.Close();owner.OpenExtensionOptions(package);}));
             var remove=Button(L("Uninstall…","卸载…"),()=>{});
-            remove.IsEnabled=owner.CanRemoveExtension(package.PackageId);
+            bool CanRemove(){try{return owner.CanRemoveExtension(package.PackageId);}catch(Exception ex) when(MainWindow.ExtensionFailure(ex)){return false;}}
+            remove.IsEnabled=CanRemove();
+            if(!remove.IsEnabled)remove.ToolTip=L("Disable and remove the native copies from all Spaces first.","请先禁用并移除所有空间的原生副本。");
             remove.Click+=async(_,_)=>{
-                if(!owner.CanRemoveExtension(package.PackageId))return;
+                if(!CanRemove())return;
                 if(MessageBox.Show(w,L($"Remove {name} from this browser? This deletes the managed package. The original ZIP or folder is not changed.",
                     $"从浏览器卸载 {name}？会删除托管副本，不会更改原始 ZIP 或目录。"),
                     L("Confirm removal","确认卸载"),MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
                 remove.IsEnabled=false;
-                try{await store.UninstallAsync(package.PackageId);owner.ForgetExtensionPresentation(package.PackageId);}
+                try{await store.UninstallAsync(package.PackageId);owner.ForgetExtensionPresentation(package.PackageId);await owner.RefreshExtensionPresentationAsync();}
                 catch(Exception ex) when(MainWindow.ExtensionFailure(ex))
-                {if(w.IsVisible)MessageBox.Show(w,L("Uninstall blocked. Disable it in every Space, restart and open those Spaces to remove the native profile bindings, then restart before uninstalling.",
-                    "卸载受阻。请在所有空间禁用，重启并打开这些空间以清理原生配置，再重启卸载。"),L("Extensions","扩展"),MessageBoxButton.OK,MessageBoxImage.Warning);}
+                {if(w.IsVisible)MessageBox.Show(w,L("Uninstall blocked. Disable it in every Space and explicitly remove each native profile copy before uninstalling.",
+                    "卸载受阻。请在所有空间禁用，并逐个明确移除原生副本后再卸载。"),L("Extensions","扩展"),MessageBoxButton.OK,MessageBoxImage.Warning);}
                 if(w.IsVisible)RenderControlledExtensions(w,panel,owner);
             };
             actions.Children.Add(remove);
@@ -147,36 +155,72 @@ internal static partial class LibraryWindows
             foreach(var space in owner.SpaceSettingsTargets.ToArray())
             {
                 bool wanted=BrowserControlledExtensions.IsEnabled(space.Preferences,package.PackageId);
+                bool active=owner.IsExtensionActiveSinceStartup(space.Id,package.PackageId);
                 bool blocked=BrowserWebRtcPolicy.IsEnabled(space.Preferences);
+                bool binding=false, bindingUnknown=false;
+                try{binding=owner.HasExtensionProfileBinding(space.Id,package.PackageId);}
+                catch(Exception ex) when(MainWindow.ExtensionFailure(ex)){bindingUnknown=true;}
                 var text=new StackPanel();text.Children.Add(Label(space.Name,13,true));
                 if(blocked)text.Children.Add(Label(L("WebRTC protection is enabled","已开启 WebRTC 保护"),12,muted:true));
-                if(wanted!=owner.IsExtensionActiveSinceStartup(space.Id,package.PackageId))
-                    text.Children.Add(Label(L("Restart required","等待重启"),12,muted:true));
+                if(wanted!=active)text.Children.Add(Label(L("Restart required","等待重启"),12,muted:true));
+                else if(active)text.Children.Add(Label(L("Enabled","已启用"),12,muted:true));
+                else if(bindingUnknown)text.Children.Add(Label(L("Could not verify native profile binding","无法验证原生配置绑定"),12,muted:true));
+                else if(binding)text.Children.Add(Label(L("Disabled; extension data retained","已禁用；保留扩展数据"),12,muted:true));
                 var toggle=new CheckBox{IsChecked=wanted,IsEnabled=owner.CanChangeControlledExtension(space)&&(wanted||!blocked)};
                 SwitchStyle(toggle);
                 AutomationProperties.SetName(toggle,L($"{name} in {space.Name}",$"{space.Name} 空间的 {name}"));
-                toggle.Click+=(_,_)=>{
+                toggle.Click+=async(_,_)=>{
                     bool enabled=toggle.IsChecked==true;
-                    string prompt=enabled?L($"Enable {name} only in {space.Name} after restart? The extension may use its listed permissions.",
-                        $"重启后仅在 {space.Name} 启用 {name}？扩展可使用所列权限。"):
-                        L($"Disable and remove {name} from {space.Name} after restart? Its extension-local data will be removed. Website sign-ins and bookmarks stay unchanged.",
-                        $"重启后在 {space.Name} 禁用并移除 {name}？其中的扩展数据将被移除，网站登录和书签不变。");
-                    if(MessageBox.Show(w,prompt,L("Confirm extension change","确认扩展变更"),MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)==MessageBoxResult.Yes)
+                    string prompt=enabled?L($"Enable {name} only in {space.Name}? It can use the listed permissions. A first-time environment change may require a restart.",
+                        $"仅在 {space.Name} 启用 {name}？扩展可使用所列权限；首次变更运行环境可能需要重启。"):
+                        L($"Disable {name} in {space.Name}? Its extension data is kept. Already injected page scripts and CSS may require a page reload.",
+                        $"在 {space.Name} 禁用 {name}？扩展数据会保留；已注入网页的脚本和 CSS 可能需要刷新页面才能清除。");
+                    if(MessageBox.Show(w,prompt,L("Confirm extension change","确认扩展变更"),MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes)
+                    {RenderControlledExtensions(w,panel,owner);return;}
+                    panel.IsEnabled=false;
+                    try
                     {
-                        try{if(!owner.TrySetControlledExtension(space,package.PackageId,enabled))throw new InvalidOperationException();}
-                        catch(Exception ex) when(MainWindow.ExtensionFailure(ex))
-                        {MessageBox.Show(w,L("Could not save the change; check the Space and package.","无法保存，请检查空间和安装包。"),L("Extensions","扩展"),MessageBoxButton.OK,MessageBoxImage.Warning);}
+                        var result=await owner.TrySetControlledExtensionAsync(space,package.PackageId,enabled);
+                        if(result==ExtensionChangeResult.Failed)throw new InvalidOperationException();
+                        if(result==ExtensionChangeResult.Applied)await owner.RefreshExtensionPresentationAsync();
                     }
-                    RenderControlledExtensions(w,panel,owner);
+                    catch(Exception ex) when(MainWindow.ExtensionFailure(ex))
+                    {if(w.IsVisible)MessageBox.Show(w,L("Could not save or apply the change; check the Space and package.","无法保存或应用变更，请检查空间和安装包。"),L("Extensions","扩展"),MessageBoxButton.OK,MessageBoxImage.Warning);}
+                    finally{panel.IsEnabled=true;if(w.IsVisible)RenderControlledExtensions(w,panel,owner);}
                 };
-                section.Children.Add(SettingsCard(text,toggle,"Sidebar"));
+                var controls=new StackPanel{Orientation=Orientation.Horizontal};controls.Children.Add(toggle);
+                if(binding&&!wanted&&!active)
+                {
+                    var cleanup=Button(L("Remove copy…","移除副本…"),()=>{});
+                    cleanup.Margin=new Thickness(8,0,0,0);
+                    cleanup.IsEnabled=owner.CanChangeControlledExtension(space);
+                    cleanup.Click+=async(_,_)=>{
+                        if(MessageBox.Show(w,L($"Remove the disabled native copy of {name} in {space.Name}? This permanently deletes extension-local settings and data in that Space. Website sign-ins and bookmarks stay unchanged.",
+                            $"移除 {space.Name} 中已禁用的 {name} 原生副本？此操作会永久删除该空间的扩展配置及数据，网站登录与书签不变。"),
+                            L("Confirm native copy removal","确认移除原生副本"),MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
+                        panel.IsEnabled=false;
+                        try
+                        {
+                            var result=await owner.TryRemoveDisabledExtensionCopyAsync(space,package.PackageId);
+                            if(result==ExtensionChangeResult.Failed)throw new InvalidOperationException();
+                            if(result==ExtensionChangeResult.RestartRequired&&w.IsVisible)
+                                MessageBox.Show(w,L("The Space has no live extension-ready profile. Open a page in that Space (restart first if needed), then retry removal. No cleanup has been queued.",
+                                    "该空间没有正在运行的扩展就绪配置。请在该空间打开网页（如需先重启），然后重试移除。未安排自动清理。"),L("Extensions","扩展"),MessageBoxButton.OK,MessageBoxImage.Information);
+                        }
+                        catch(Exception ex) when(MainWindow.ExtensionFailure(ex))
+                        {if(w.IsVisible)MessageBox.Show(w,L("Could not remove the disabled copy. No package was uninstalled.","无法移除已禁用的副本，未卸载安装包。"),L("Extensions","扩展"),MessageBoxButton.OK,MessageBoxImage.Warning);}
+                        finally{panel.IsEnabled=true;if(w.IsVisible)RenderControlledExtensions(w,panel,owner);}
+                    };
+                    controls.Children.Add(cleanup);
+                }
+                section.Children.Add(SettingsCard(text,controls,"Sidebar"));
             }
             panel.Children.Add(section);
         }
-        Hint(L("Apply enable/disable changes by closing every Lino window and reopening. Private, temporary and managed windows stay isolated. To restore WebRTC protection, disable extensions, restart, open the Space for cleanup, then restart before enabling protection.",
-            "关闭所有 Lino 窗口后重新打开以应用启停变更。隐私、临时及托管窗口保持隔离。恢复 WebRTC 保护前请禁用扩展，重启并打开空间以清理，再重启后开启保护。"));
-        Hint(L("Automatic updates and extension stores are not provided. To manually replace an extension, disable it and finish cleanup before uninstalling it, then import the new version.",
-            "当前不提供自动更新或扩展商店。手动更换扩展版本时，禁用并完成清理后卸载，再导入新版本。"));
+        Hint(L("Enable and disable take effect immediately in extension-ready profiles; other Spaces may require a restart. Disabling keeps extension data. To restore WebRTC protection, disable extensions, explicitly remove each native copy in that Space, then restart before enabling protection. Private, temporary and managed windows remain isolated.",
+            "已就绪的扩展配置可立即启停，其他空间可能需要重启。禁用会保留扩展数据。恢复 WebRTC 保护前请禁用扩展，明确移除该空间的全部原生副本，再重启后开启保护。隐私、临时及托管窗口保持隔离。"));
+        Hint(L("Automatic updates and extension stores are not provided. To manually replace an extension, disable it and explicitly remove its Space copies before uninstalling and importing the new version.",
+            "当前不提供自动更新或扩展商店。手动更换扩展版本时，禁用并明确移除空间副本后卸载，再导入新版本。"));
     }
 
     private static string? CaptureExtensionShortcut(Window owner,MainWindow browser,InstalledControlledExtension package,

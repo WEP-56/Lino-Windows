@@ -10,7 +10,17 @@ namespace Lino.Windows.Engine;
 /// <summary>Manifest-driven native action adapter, separate from the pinned translation compatibility rules.</summary>
 public static partial class ControlledExtensionShim
 {
-    private sealed record GenericLayout(string Worker,string Popup,bool Module,string Wrapper,string HelperImport,string WorkerImport);
+    public const string ActionBridgePath="lino-action-bridge.html";
+    internal const string ActionClickCommand="__lino_action_click";
+    private const string ActionBridgeHtml="<!doctype html><html><head><meta charset=\"utf-8\"></head><body></body></html>";
+    private sealed record GenericLayout(string? Worker,string Popup,string? Panel,bool HasAction,bool Module,string Wrapper,string HelperImport,string? WorkerImport)
+    {
+        internal bool ActionOnly=>Popup.Length==0&&Panel==null&&HasAction;
+        internal string ReceiptView=>Popup.Length>0?Popup:Panel??ActionBridgePath;
+    }
+    internal static string ActionViewPath(InstalledControlledExtension package,bool forcePanel=false) =>
+        forcePanel ? package.SidePanelPath??"" :
+        package.PopupPath.Length>0?package.PopupPath:package.SidePanelPath??ActionBridgePath;
 
     private static JsonObject ParseGenericManifest(byte[] bytes)
     {
@@ -30,11 +40,17 @@ public static partial class ControlledExtensionShim
 
     private static GenericLayout? ReadLayout(JsonObject manifest)
     {
-        if(manifest["manifest_version"]?.GetValue<int>()!=3 ||
-            manifest["background"] is not JsonObject background ||
-            RelativeEntry(background["service_worker"]) is not { } worker ||
-            manifest["action"] is not JsonObject action ||
-            RelativeEntry(action["default_popup"]) is not { } popup)return null;
+        if(manifest["manifest_version"]?.GetValue<int>()!=3)return null;
+        var background=manifest["background"] as JsonObject;
+        var worker=RelativeEntry(background?["service_worker"]);
+        // A popup/panel may use a generated receipt-only worker; a click-only
+        // action necessarily needs its publisher's own worker/listeners.
+        if(manifest["background"]!=null&&worker==null)return null;
+        var action=manifest["action"] as JsonObject;
+        string popup=RelativeEntry(action?["default_popup"])??"";
+        string? panel=RelativeEntry(manifest["side_panel"]?["default_path"]);
+        if(action==null&&panel==null)return null;
+        if(popup.Length==0&&panel==null&&worker==null)return null;
         var permission=manifest["permissions"] as JsonArray;
         var hosts=manifest["host_permissions"] as JsonArray;
         // URL identity must be observable under the publisher's own grants.
@@ -44,12 +60,13 @@ public static partial class ControlledExtensionShim
                 (h=="<all_urls>" || h.StartsWith("*://",StringComparison.Ordinal) ||
                  h.StartsWith("https://",StringComparison.Ordinal) || h.StartsWith("http://",StringComparison.Ordinal)))!=true)
             return null;
-        var segments=worker.Split('/');
-        var parent=string.Join("/",segments[..^1]);
+        var segments=worker?.Split('/')??[];
+        var parent=segments.Length<=1?"":string.Join("/",segments[..^1]);
         var wrapper=parent.Length==0?WorkerFile:parent+"/"+WorkerFile;
-        if(worker.Equals(wrapper,StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("Reserved extension worker path.");
-        var helperImport=segments.Length==1?"./"+ScriptFile:string.Concat(Enumerable.Repeat("../",segments.Length-1))+ScriptFile;
-        return new(worker,popup,background["type"]?.GetValue<string>()=="module",wrapper,helperImport,"./"+segments[^1]);
+        if(StringComparer.OrdinalIgnoreCase.Equals(worker,wrapper))throw new InvalidDataException("Reserved extension worker path.");
+        var helperImport=segments.Length<=1?"./"+ScriptFile:string.Concat(Enumerable.Repeat("../",segments.Length-1))+ScriptFile;
+        return new(worker,popup,panel,action!=null,background?["type"]?.GetValue<string>()=="module",wrapper,helperImport,
+            segments.Length==0?null:"./"+segments[^1]);
     }
 
     public static bool CanPrepareGeneric(byte[] manifest)
@@ -63,7 +80,9 @@ public static partial class ControlledExtensionShim
     {
         var layout=ReadLayout(ParseGenericManifest(preAdapterManifest)) ??
             throw new InvalidDataException("The extension has no supported action adapter.");
-        return new HashSet<string>([MarkerFile,ScriptFile,layout.Wrapper],StringComparer.Ordinal);
+        var files=new HashSet<string>([MarkerFile,ScriptFile,layout.Wrapper],StringComparer.Ordinal);
+        if(layout.ActionOnly)files.Add(ActionBridgePath);
+        return files;
     }
 
     private static string GenericPath(string folder,string relative)=>Path.Combine(folder,relative.Replace('/',Path.DirectorySeparatorChar));
@@ -78,13 +97,60 @@ public static partial class ControlledExtensionShim
         if(manifest["optional_permissions"] is JsonArray optional)
             for(int i=optional.Count-1;i>=0;i--)
                 if(optional[i]?.GetValue<string>()=="contextMenus")optional.RemoveAt(i);
+        if(manifest["background"]==null)manifest["background"]=new JsonObject();
         manifest["background"]!["service_worker"]=layout.Wrapper;
     }
 
-    private static string GenericWorker(string marker,GenericLayout layout)=>
-        NormalizeGenericQueries(RenderWorker(marker,true).Replace("chrome.runtime.getURL('popup.html')",
-            "chrome.runtime.getURL("+JsonSerializer.Serialize(layout.Popup)+")",StringComparison.Ordinal)
-            .Replace("let receipt = null, lease = null;","let receipt = null, lease = null;\n"+InvalidateWorkerLease,StringComparison.Ordinal));
+    private static string GenericWorker(string marker,GenericLayout layout)
+    {
+        var script=RenderWorker(marker,true).Replace("chrome.runtime.getURL('popup.html')",
+            "chrome.runtime.getURL("+JsonSerializer.Serialize(layout.ReceiptView)+")",StringComparison.Ordinal)
+            .Replace("let receipt = null, lease = null;","let receipt = null, lease = null;\n"+InvalidateWorkerLease,StringComparison.Ordinal);
+        if(layout.Popup.Length>0&&layout.Panel is { } panel&&panel!=layout.Popup)
+        {
+            var check="port.sender?.url !== chrome.runtime.getURL("+JsonSerializer.Serialize(layout.Popup)+")";
+            script=script.Replace(check,"![chrome.runtime.getURL("+JsonSerializer.Serialize(layout.Popup)+
+                "),chrome.runtime.getURL("+JsonSerializer.Serialize(panel)+")].includes(port.sender?.url)",StringComparison.Ordinal);
+        }
+        if(layout.ActionOnly)
+        {
+            script=script.Replace("let receipt = null, lease = null;","let receipt = null, lease = null;\n"+CaptureActionClick,StringComparison.Ordinal)
+                .Replace("if (typeof message?.command === 'string') {",DispatchActionClick+"\nif (typeof message?.command === 'string') {",StringComparison.Ordinal);
+        }
+        return NormalizeGenericQueries(script);
+    }
+
+    // Sol Browser ExtensionAction.cs inspired listener capture. The raw native
+    // context-menu marker only produces a receipt; unlike direct dispatch we
+    // consume it after the verified foreground host admits the hidden bridge.
+    private const string CaptureActionClick="""
+        const actionListeners = new Set(), actionEvent = chrome.action?.onClicked;
+        if (actionEvent) {
+          const add = actionEvent.addListener.bind(actionEvent), remove = actionEvent.removeListener.bind(actionEvent);
+          actionEvent.addListener = fn => { add(fn); actionListeners.add(fn); };
+          actionEvent.removeListener = fn => { remove(fn); actionListeners.delete(fn); };
+        }
+        """;
+
+    private const string DispatchActionClick="""
+        if (message?.command === '__lino_action_click') {
+          const active = lease, name = message.command;
+          if (!active || active.port !== port || active.used || !actionListeners.size) {
+            port.postMessage({command:name,ok:false}); return;
+          }
+          active.used = true;
+          let ok = false;
+          try {
+            const tab = await tabs.get(active.id);
+            if (lease === active && tab.url === active.url) {
+              await Promise.all([...actionListeners].map(fn => fn(tab)));
+              ok = true;
+            }
+          } catch {}
+          if (lease === active) port.postMessage({command:name,ok});
+          return;
+        }
+        """;
 
     // The receipt originates in an actual ordinary, foreground Lino browser
     // window. Native WebView2 represents controllers differently, so do not
@@ -113,26 +179,31 @@ public static partial class ControlledExtensionShim
         """;
 
     private static string GenericWrapper(GenericLayout layout)=>
-        layout.Module
-        ? "import "+JsonSerializer.Serialize(layout.HelperImport)+";\nimport "+JsonSerializer.Serialize(layout.WorkerImport)+";\n"
-        : "importScripts("+JsonSerializer.Serialize(layout.HelperImport)+", "+JsonSerializer.Serialize(layout.WorkerImport)+");\n";
+        layout.WorkerImport==null
+        ? "importScripts("+JsonSerializer.Serialize(layout.HelperImport)+");\n"
+        : layout.Module
+            ? "import "+JsonSerializer.Serialize(layout.HelperImport)+";\nimport "+JsonSerializer.Serialize(layout.WorkerImport)+";\n"
+            : "importScripts("+JsonSerializer.Serialize(layout.HelperImport)+", "+JsonSerializer.Serialize(layout.WorkerImport)+");\n";
 
     public static void PrepareGeneric(string folder)
     {
         var manifestPath=Path.Combine(folder,"manifest.json");
         var manifest=ParseGenericManifest(File.ReadAllBytes(manifestPath));
         var layout=ReadLayout(manifest) ?? throw new InvalidDataException("Unsupported manifest action adapter.");
-        foreach(var name in new[]{MarkerFile,ScriptFile,layout.Wrapper})
+        foreach(var name in GenericAdapterFiles(File.ReadAllBytes(manifestPath)))
             if(File.Exists(GenericPath(folder,name)) || Directory.Exists(GenericPath(folder,name)))
                 throw new InvalidDataException("Reserved adapter file already exists.");
-        if(!File.Exists(GenericPath(folder,layout.Worker)) || !File.Exists(GenericPath(folder,layout.Popup)))
-            throw new InvalidDataException("Manifest action or worker file is missing.");
+        if(layout.Worker is { } worker&&!File.Exists(GenericPath(folder,worker)) ||
+            layout.Popup.Length>0&&!File.Exists(GenericPath(folder,layout.Popup)) ||
+            layout.Panel is { } panel&&!File.Exists(GenericPath(folder,panel)))
+            throw new InvalidDataException("Manifest action, panel or worker file is missing.");
         var key=Guid.NewGuid().ToString("N");
         File.WriteAllText(Path.Combine(folder,MarkerFile),key);
         File.WriteAllText(Path.Combine(folder,ScriptFile),GenericWorker("Lino action "+key,layout));
         // Keep the worker wrapper adjacent to the original service worker.
         // Legacy importScripts and module relative imports retain their base path.
         File.WriteAllText(GenericPath(folder,layout.Wrapper),GenericWrapper(layout));
+        if(layout.ActionOnly)File.WriteAllText(GenericPath(folder,ActionBridgePath),ActionBridgeHtml);
         ApplyGenericManifest(manifest,layout);
         File.WriteAllText(manifestPath,manifest.ToJsonString());
     }
@@ -150,18 +221,27 @@ public static partial class ControlledExtensionShim
         }
         Exact(MarkerFile,key);
         var worker=GenericWorker(marker,layout);
+        // A round-two package with both a popup and a panel used only its
+        // popup path. Keep its installed bytes/receipt binding valid; explicit
+        // local reimport is required before enabling its new panel capability.
+        if(layout.Popup.Length>0&&layout.Panel!=null)
+        {
+            var old=GenericWorker(marker,layout with {Panel=null});
+            if(File.ReadAllBytes(GenericPath(folder,ScriptFile)).AsSpan().SequenceEqual(Encoding.UTF8.GetBytes(old)))worker=old;
+        }
         Exact(ScriptFile,worker);
         Exact(layout.Wrapper,GenericWrapper(layout));
+        if(layout.ActionOnly)Exact(ActionBridgePath,ActionBridgeHtml);
         ApplyGenericManifest(manifest,layout);
         Exact("manifest.json",manifest.ToJsonString());
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(worker)));
     }
 
-    internal static string PopupScript(string marker,string source,long after,string nonce,InstalledControlledExtension package)
+    internal static string PopupScript(string marker,string source,long after,string nonce,InstalledControlledExtension package,string? requestedPath=null)
     {
         string original=PopupScript(marker,source,after,nonce);
         if(package.PackageId==ControlledExtensionStore.PackageId)return original;
-        var popupAddress=ControlledExtensionPages.Address(package.ExpectedExtensionId,package.PopupPath);
+        var popupAddress=ControlledExtensionPages.Address(package.ExpectedExtensionId,requestedPath??ActionViewPath(package));
         original=original.Replace("location.protocol !== 'chrome-extension:' || location.pathname !== '/popup.html'",
             "location.href !== "+JsonSerializer.Serialize(popupAddress),StringComparison.Ordinal);
 

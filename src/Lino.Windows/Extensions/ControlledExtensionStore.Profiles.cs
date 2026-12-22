@@ -76,14 +76,13 @@ public sealed partial class ControlledExtensionStore
                     return found;
                 }
                 var installed = ReadInventory(await profile.GetBrowserExtensionsAsync());
-                foreach (var id in bindings.Keys.ToArray())
+                foreach (var id in bindings.Keys)
                 {
                     if (desired.Contains(id)) continue;
-                    if (installed.TryGetValue(id, out var current)) await current.RemoveAsync();
-                    if ((await profile.GetBrowserExtensionsAsync()).Any(x => x.Id == id))
-                        throw new InvalidOperationException("A disabled extension was not removed.");
-                    File.Delete(BindingFileFor(profilePath, id));
-                    bindings.Remove(id);
+                    // Native disable preserves extension-local storage and login.
+                    // Only the explicit cleanup API removes a bound registration.
+                    if (installed.TryGetValue(id, out var current) && current.IsEnabled)
+                        await current.EnableAsync(false);
                 }
                 foreach (var id in desired)
                 {
@@ -115,7 +114,7 @@ public sealed partial class ControlledExtensionStore
                     if (!current.IsEnabled) await current.EnableAsync(true);
                 }
                 var confirmed = ReadInventory(await profile.GetBrowserExtensionsAsync());
-                if (!desired.SetEquals(confirmed.Keys) || confirmed.Values.Any(e => !e.IsEnabled))
+                if (!desired.SetEquals(confirmed.Values.Where(e => e.IsEnabled).Select(e => e.Id)))
                     throw new InvalidOperationException("WebView2 did not confirm requested extensions.");
                 return desired.ToDictionary(id => packages[id].PackageId, id => id, StringComparer.Ordinal);
             }
@@ -123,6 +122,82 @@ public sealed partial class ControlledExtensionStore
         }
         catch (Exception e) when (IsMalformedInput(e))
         { throw new InvalidDataException("Invalid controlled extension or profile data.", e); }
+        finally { ProfileGate.Release(); }
+    }
+
+    static string NativeIdForPackage(string packageId)
+    {
+        if (packageId == PackageId) return NativeId;
+        if (!IsNativeId(packageId) || packageId == NativeId || IsBuiltInId(packageId))
+            throw new ArgumentException("Invalid extension package ID.");
+        return packageId;
+    }
+
+    public bool HasPackageBinding(string userDataFolder, string packageId) => CheckedUntrustedInput(() =>
+    {
+        if (!Directory.Exists(BindingsFolder)) return false;
+        RejectReparse(BindingsFolder);
+        var id = NativeIdForPackage(packageId);
+        var rootPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(userDataFolder));
+        var prefix = rootPath + Path.DirectorySeparatorChar;
+        return Directory.EnumerateFiles(BindingsFolder, "*.json").Select(ReadBinding)
+            .Any(b => b.NativeId == id && (StringComparer.OrdinalIgnoreCase.Equals(b.ProfilePath,rootPath) ||
+                b.ProfilePath.StartsWith(prefix,StringComparison.OrdinalIgnoreCase)));
+    });
+
+    public bool HasPackageBinding(string packageId) => CheckedUntrustedInput(() =>
+    {
+        if (!Directory.Exists(BindingsFolder)) return false;
+        RejectReparse(BindingsFolder);
+        var id = NativeIdForPackage(packageId);
+        return Directory.EnumerateFiles(BindingsFolder, "*.json").Select(ReadBinding).Any(b => b.NativeId == id);
+    });
+
+    /// <summary>Explicitly delete a previously disabled extension's native registration and profile-local data.</summary>
+    public async Task RemoveDisabledProfileExtensionAsync(CoreWebView2Profile profile,string packageId,
+        CancellationToken cancellationToken = default)
+    {
+        if(profile.IsInPrivateModeEnabled)throw new InvalidOperationException("Private profiles cannot host managed user extensions.");
+        string target=NativeIdForPackage(packageId);
+        await ProfileGate.WaitAsync(cancellationToken);
+        try
+        {
+            await PackageGate.WaitAsync(cancellationToken);
+            try
+            {
+                var path=ProfilePath(profile);
+                var bindings=ReadProfileBindings(path);
+                foreach(var binding in bindings.Values)
+                {
+                    var package=GetInstalledExtension(binding.NativeId==NativeId?PackageId:binding.NativeId)
+                        ?? throw new InvalidDataException("Bound extension package is missing.");
+                    if(binding.OriginalSha256!=package.Sha256||binding.AdaptedSha256!=package.AdaptedSha256||
+                        binding.NativeId!=package.ExpectedExtensionId)
+                        throw new InvalidDataException("Profile ownership does not match the verified package.");
+                }
+                var inventory=await profile.GetBrowserExtensionsAsync();
+                var seen=new HashSet<string>(StringComparer.Ordinal);
+                CoreWebView2BrowserExtension? current=null;
+                foreach(var extension in inventory)
+                {
+                    if(!seen.Add(extension.Id))throw new InvalidOperationException("Duplicate native extension ID.");
+                    if(extension.IsEnabled&&((extension.Id=="dgiklkfkllikcanfonkcabmbdfmgleag"&&extension.Name=="Microsoft Clipboard Extension")||
+                        (extension.Id=="mhjfbmdgcfjbbpaeojofohoefgiehjai"&&extension.Name=="Microsoft Edge PDF Viewer")))continue;
+                    if(!bindings.ContainsKey(extension.Id))throw new InvalidOperationException("Unknown or unbound extension in this profile.");
+                    if(extension.Id==target)current=extension;
+                }
+                if(current?.IsEnabled==true)
+                    throw new InvalidOperationException("Disable this extension before removing its profile data.");
+                cancellationToken.ThrowIfCancellationRequested();
+                if(current!=null)await current.RemoveAsync();
+                if((await profile.GetBrowserExtensionsAsync()).Any(e=>e.Id==target))
+                    throw new InvalidOperationException("Native extension removal was not confirmed.");
+                if(bindings.ContainsKey(target))File.Delete(BindingFileFor(path,target));
+            }
+            finally { PackageGate.Release(); }
+        }
+        catch(Exception e) when (IsMalformedInput(e))
+        { throw new InvalidDataException("Invalid extension profile ownership data.",e); }
         finally { ProfileGate.Release(); }
     }
 }

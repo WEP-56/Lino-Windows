@@ -14,6 +14,8 @@ public sealed record ExtensionInstallPreview(string Name, string Version, string
 {
     public IReadOnlyList<string> AdapterPermissions { get; init; } = [];
     public bool UsesActionReceipt { get; init; }
+    public string? SidePanelPath { get; init; }
+    public bool HasAction { get; init; }
 }
 
 public sealed partial class ControlledExtensionStore
@@ -24,7 +26,7 @@ public sealed partial class ControlledExtensionStore
     string GenericRoot => Path.Combine(root, "generic");
     sealed record ManifestFacts(string Name, string Version, string NativeId, string Key,
         IReadOnlyList<string> Permissions, IReadOnlyList<string> HostPermissions, string? IconPath,
-        string? OptionsPath, string PopupPath, int DnrRules, byte[] Bytes);
+        string? OptionsPath, string PopupPath, int DnrRules, byte[] Bytes, string? SidePanelPath, bool HasAction);
     sealed record GenericRecord(string NativeId, string SourceFingerprint, string AdaptedFingerprint, string ManagedKey, bool UsesReceipt);
 
     public async Task<ExtensionInstallPreview> PreviewInstallAsync(string source, CancellationToken cancellationToken = default)
@@ -46,7 +48,7 @@ public sealed partial class ControlledExtensionStore
                 return new ExtensionInstallPreview(facts.Name, facts.Version, pinned ? PackageId : existing?.PackageId ?? facts.NativeId,
                     pinned ? NativeId : existing?.ExpectedExtensionId ?? facts.NativeId, facts.Permissions.Concat(added).Distinct(StringComparer.Ordinal).ToArray(),
                     facts.HostPermissions, fingerprint, facts.IconPath, facts.OptionsPath, facts.PopupPath, 3)
-                    { AdapterPermissions = added, UsesActionReceipt = receipt };
+                    { AdapterPermissions = added, UsesActionReceipt = receipt, SidePanelPath = facts.SidePanelPath, HasAction = facts.HasAction };
             }
             finally { if (Directory.Exists(stage)) DeleteStage(stage, root); }
         }), cancellationToken).ConfigureAwait(false); }
@@ -148,7 +150,7 @@ public sealed partial class ControlledExtensionStore
 
     static InstalledControlledExtension DescribeInstalled(InstalledControlledExtension result, ManifestFacts facts) =>
         result with { Name = facts.Name, Permissions = facts.Permissions, HostPermissions = facts.HostPermissions,
-            IconPath = facts.IconPath, OptionsPath = facts.OptionsPath, ManifestVersion = 3 };
+            IconPath = facts.IconPath, OptionsPath = facts.OptionsPath, ManifestVersion = 3, SidePanelPath = facts.SidePanelPath, HasAction = facts.HasAction };
 
     string CreateGenericStage()
     {
@@ -212,7 +214,7 @@ public sealed partial class ControlledExtensionStore
             throw new InvalidDataException("The consented source extension has changed.");
         if (facts.Key.Length != 0 && facts.Key != record.ManagedKey) throw new InvalidDataException("Extension key changed.");
         var manifest = ManifestWithKey(facts.Bytes, record.ManagedKey, facts.Key);
-        if (record.UsesReceipt != ControlledExtensionShim.CanPrepareGeneric(manifest)) throw new InvalidDataException("Extension adapter configuration changed.");
+        if (record.UsesReceipt && !ControlledExtensionShim.CanPrepareGeneric(manifest)) throw new InvalidDataException("Extension adapter configuration changed.");
         string workerHash = "";
         if (record.UsesReceipt) workerHash = ControlledExtensionShim.VerifyGeneric(adapted, manifest);
         else if (!ReadBounded(Path.Combine(adapted, "manifest.json"), ManifestLimit).AsSpan().SequenceEqual(manifest))

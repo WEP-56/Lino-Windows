@@ -23,6 +23,7 @@ Lino Browser for Windows 是 [Lino Browser](https://github.com/the-lino/LinoBrow
 
 - 下载：[最新正式版](https://github.com/WEP-56/Lino-Windows/releases/latest)
 - 当前版本：`0.1.15`
+- 扩展测试版：[v0.1.16 Preview](https://github.com/WEP-56/Lino-Windows/releases/tag/v0.1.16) · [扩展使用与兼容说明](docs/CONTROLLED-EXTENSIONS.md)
 - 升级提示：此版本不自动迁移旧版收藏和书签，请在升级前另存需要的网址。
 - 平台：Windows 11 x64
 - 原项目：[the-lino/LinoBrowser](https://github.com/the-lino/LinoBrowser)（macOS）

@@ -20,9 +20,10 @@ internal static class ExtensionPopupHost
 
     internal static async Task<bool> ShowVerifiedAsync(Window owner, Grid host, FrameworkElement? anchor, WebView2 page, CoreWebView2 target,
         InstalledControlledExtension package,string marker,string source,long after,Func<bool> current,
-        CancellationToken lifetime, Action<string> stage, string? commandName, Action<string> openTab)
+        CancellationToken lifetime, Action<string> stage, string? commandName, Action<string> openTab,
+        string? requestedPath=null,bool sidePanel=false,Action<Action?>? registerClose=null)
     {
-        string id=package.ExpectedExtensionId,path=package.PopupPath;
+        string id=package.ExpectedExtensionId,path=requestedPath??ControlledExtensionShim.ActionViewPath(package);
         if (!current() || id.Length != 32 || id.Any(c => c < 'a' || c > 'p') ||
             !package.UsesActionReceipt || string.IsNullOrWhiteSpace(path) || target.Profile.IsInPrivateModeEnabled)
         { stage("popup.target-invalid"); return false; }
@@ -49,7 +50,7 @@ internal static class ExtensionPopupHost
             view.Width = Math.Max(0, host.ActualWidth - 16);
             view.Height = Math.Min(contentHeight, Math.Max(0, host.ActualHeight - 16));
         }
-        Resize(null, null);
+        if(!sidePanel)Resize(null, null);
         var closed = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
         bool generic=package.PackageId!=ControlledExtensionStore.PackageId;
         CoreWebView2? popupCore=null;
@@ -77,28 +78,38 @@ internal static class ExtensionPopupHost
             e.Handled = true;
             Dismiss(sender, e);
         }
-        void RequestTab(string url)
+        void RequestTab(string url,bool nativeUserInitiated=false)
         {
-            if (view.IsEnabled && !Ended() && current() && ControlledExtensionPages.IsTabTarget(url,package))
+            if (view.IsEnabled && !Ended() && current() &&
+                (ControlledExtensionPages.IsTabTarget(url,package) ||
+                 nativeUserInitiated && ControlledExtensionPages.OwnedDocumentAddress(url,package)!=null))
                 ClosePopup(url);
         }
         using var cancellation = lifetime.Register(() => ClosePopup());
         int verifiedTab = -1;
         var command = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var proof = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        host.SizeChanged += Resize;
+        ExtensionSidePanelHost? panelHost=null;
+        if(!sidePanel)host.SizeChanged += Resize;
         owner.Deactivated += Dismiss;
-        owner.PreviewMouseDown += Outside;
+        if(!sidePanel)owner.PreviewMouseDown += Outside;
         owner.PreviewKeyDown += Escape;
         page.IsVisibleChanged += VisibilityChanged;
         void VisibilityChanged(object sender, DependencyPropertyChangedEventArgs e) { if (!page.IsVisible) ClosePopup(); }
-        page.GotFocus += Dismiss;
+        if(!sidePanel)page.GotFocus += Dismiss;
         target.SourceChanged += Dismiss;
         target.NavigationStarting += Dismiss;
         try
         {
             stage("popup.show");
-            host.Children.Add(view);
+            if(sidePanel)
+            {
+                panelHost=new ExtensionSidePanelHost(host,view,package,()=>ClosePopup());
+
+                stage("sidepanel.show");
+            }
+            else host.Children.Add(view);
+            registerClose?.Invoke(()=>ClosePopup());
             var options = target.Environment.CreateCoreWebView2ControllerOptions();
             options.ProfileName = target.Profile.ProfileName;
             options.IsInPrivateModeEnabled = false;
@@ -108,7 +119,7 @@ internal static class ExtensionPopupHost
             var core = view.CoreWebView2; popupCore=core;
             if (!StringComparer.OrdinalIgnoreCase.Equals(core.Environment.UserDataFolder,target.Environment.UserDataFolder) ||
                 !StringComparer.OrdinalIgnoreCase.Equals(core.Profile.ProfilePath,target.Profile.ProfilePath) ||
-                core.Profile.ProfileName != target.Profile.ProfileName || core.Profile.IsInPrivateModeEnabled)
+                core.Profile.ProfileName != target.Profile.ProfileName || core.Profile.IsInPrivateModeEnabled || core.BrowserProcessId!=target.BrowserProcessId)
                 { stage("popup.profile-mismatch"); return false; }
             stage("popup.profile-verified");
             core.Settings.AreDefaultContextMenusEnabled = false;
@@ -119,7 +130,7 @@ internal static class ExtensionPopupHost
             core.NewWindowRequested += (_, e) =>
             {
                 e.Handled = true;
-                if (e.IsUserInitiated && core.Source == address) RequestTab(e.Uri);
+                if (e.IsUserInitiated && core.Source == address) RequestTab(e.Uri,nativeUserInitiated:true);
             };
             core.NavigationStarting += (_, e) =>
             {
@@ -148,10 +159,10 @@ internal static class ExtensionPopupHost
                         ClosePopup();
                         return;
                     }
-                    if (kind == "lino-popup-size" && message.GetProperty("height").TryGetInt32(out var height))
+                    if (!sidePanel && kind == "lino-popup-size" && message.GetProperty("height").TryGetInt32(out var height))
                     {
                         contentHeight = Math.Clamp(height, 260, view.MaxHeight);
-                        Resize(null, null);
+                        if(!sidePanel)Resize(null, null);
                     }
                     if (kind == "lino-open-tab" && message.GetProperty("url").GetString() is { } url)
                         RequestTab(url);
@@ -164,7 +175,7 @@ internal static class ExtensionPopupHost
                 }
                 catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException) { }
             };
-            await core.AddScriptToExecuteOnDocumentCreatedAsync(ControlledExtensionShim.PopupScript(marker,source,after,nonce,package))
+            await core.AddScriptToExecuteOnDocumentCreatedAsync(ControlledExtensionShim.PopupScript(marker,source,after,nonce,package,path))
                 .WaitAsync(TimeSpan.FromSeconds(3), lifetime);
             if (Ended() || !current()) { stage("popup.closed-or-target-changed"); return false; }
             stage("popup.navigate");
@@ -184,7 +195,8 @@ internal static class ExtensionPopupHost
                 return sent;
             }
             const uint noMoveSizeOrActivate = 0x0002 | 0x0001 | 0x0010;
-            if (!SetWindowPos(view.Handle, IntPtr.Zero, 0, 0, 0, 0, noMoveSizeOrActivate)) return false;
+            if (!sidePanel && !SetWindowPos(view.Handle, IntPtr.Zero, 0, 0, 0, 0, noMoveSizeOrActivate)) return false;
+            if(sidePanel)stage("sidepanel.verified");
             stage("popup.verified");
             view.IsEnabled = true;
             SendAdmission(true);
@@ -201,17 +213,24 @@ internal static class ExtensionPopupHost
             owner.PreviewKeyDown -= Escape;
             page.IsVisibleChanged -= VisibilityChanged;
             page.GotFocus -= Dismiss;
-            if (!lifetime.IsCancellationRequested)
-            {
-                target.SourceChanged -= Dismiss;
-                target.NavigationStarting -= Dismiss;
-            }
+            // Cancellation is also used for hot disable; the original page can
+            // still be alive, so never skip native unsubscription on that basis.
+            try { target.SourceChanged -= Dismiss; }
+            catch(Exception e) when(e is COMException or InvalidOperationException) { }
+            try { target.NavigationStarting -= Dismiss; }
+            catch(Exception e) when(e is COMException or InvalidOperationException) { }
             // Let native input and WebMessageReceived callbacks unwind before
             // destroying the focused child controller.
-            if (!owner.Dispatcher.HasShutdownStarted && !lifetime.IsCancellationRequested)
+            if (!owner.Dispatcher.HasShutdownStarted&&!owner.Dispatcher.HasShutdownFinished)
                 await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Background);
             if (view.IsKeyboardFocusWithin && current()) page.Focus();
-            host.Children.Remove(view);
+            registerClose?.Invoke(null);
+            if(sidePanel)
+            {
+                panelHost?.Dispose();
+                stage("sidepanel.disposed");
+            }
+            else host.Children.Remove(view);
             view.Dispose();
             stage("popup.disposed");
         }

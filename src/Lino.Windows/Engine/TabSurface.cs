@@ -188,7 +188,8 @@ public sealed partial class TabSurface : ContentControl, IDisposable
             throw new InvalidOperationException("A tab cannot share a renderer across Spaces.");
         if (page == null)
         {
-            page = new Page(spaceId, tabId, IsEphemeralSpace?.Invoke(spaceId) == true) { PendingUrl = url, OptionsPackageId = OptionsPackageForSpace(spaceId,url)?.PackageId };
+            page = new Page(spaceId, tabId, IsEphemeralSpace?.Invoke(spaceId) == true) { PendingUrl = url };
+            BindExtensionDocument(page,url);
             ApplyWebsiteLayout(page);
             pages.Add(tabId, page);
             host.Children.Add(page.View);
@@ -309,6 +310,11 @@ public sealed partial class TabSurface : ContentControl, IDisposable
             if (page.Closed || page.NativeInvalid || IsSpaceRendererBlocked?.Invoke(page.SpaceId)==true) return;
             ApplyAutofillSettings(page,core);
             ApplyTrackingLevel(page,core);
+            if (!managedOnly && !page.PrivateMode && extensionModes.GetValueOrDefault(page.SpaceId)==SpaceExtensionMode.ControlledUser)
+            {
+                await InstallExtensionContextGuardAsync(page,core);
+                if(page.Closed || page.NativeInvalid)return;
+            }
             Wire(page, core);
             SetVisibility(page, selected == page);
             await LayoutWebsiteBeforeNavigationAsync(page);
@@ -353,22 +359,18 @@ public sealed partial class TabSurface : ContentControl, IDisposable
         bool pendingCleanup=ControlledExtensions?.HasProfileBinding(folder)==true;
         bool cleanupOpen=cleanupEnvironments.ContainsKey(folder);
         if(protect && (pendingCleanup || cleanupOpen))
-            throw new InvalidOperationException("Disable the user extension, restart and open this Space to remove it, then restart with WebRTC protection enabled.");
+            throw new InvalidOperationException("Disable user extensions and explicitly remove their registered copies in this Space, then restart with WebRTC protection enabled.");
+        // Once a normal Space has opened a user-extension-capable native
+        // environment, retain that capability across every window until exit.
+        // Disabling the last extension changes inventory, not COM options.
         var requested = protect ? SpaceExtensionMode.WebRtcGuard :
-            user ? SpaceExtensionMode.ControlledUser :
-            pendingCleanup || cleanupOpen ? SpaceExtensionMode.RemoveUser : SpaceExtensionMode.Disabled;
+            user || pendingCleanup || cleanupOpen ? SpaceExtensionMode.ControlledUser : SpaceExtensionMode.Disabled;
         if (extensionModes.TryGetValue(spaceId,out var prior) && prior!=requested)
             throw new InvalidOperationException("Extension settings changed. Restart Lino before opening this Space.");
         if(requested==SpaceExtensionMode.ControlledUser)
         {
             if(ControlledExtensions is not { } store || requestedPackages.Any(id=>store.GetInstalledExtension(id)==null))
                 throw new InvalidOperationException("The selected extension must be installed and verified before this Space can open.");
-            WebRtcProfileExtension.RequireCompatibleConfiguration(userExtensions:true);
-        }
-        if(requested==SpaceExtensionMode.RemoveUser)
-        {
-            if(ControlledExtensions==null)
-                throw new InvalidOperationException("The extension store is unavailable for profile cleanup.");
             WebRtcProfileExtension.RequireCompatibleConfiguration(userExtensions:true);
             cleanupEnvironments.TryAdd(folder,0);
         }

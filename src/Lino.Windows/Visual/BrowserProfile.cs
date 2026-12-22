@@ -86,7 +86,7 @@ internal sealed partial class BrowserProfile : IDisposable
     internal bool IsSpaceRendererBlocked(Guid spaceId)
     {
         save.Dispatcher.VerifyAccess();
-        return disposed || rendererLeases.Contains(spaceId) || IsManagedSpaceReserved(spaceId);
+        return disposed || rendererLeases.Contains(spaceId) || ExtensionLifecycleFailed(spaceId) || IsManagedSpaceReserved(spaceId);
     }
 
     internal bool IsManagedSpaceReserved(Guid spaceId)

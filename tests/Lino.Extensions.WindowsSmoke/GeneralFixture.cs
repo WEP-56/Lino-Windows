@@ -47,8 +47,9 @@ internal static partial class Program
         var directory = Path.Combine(root, "generic-unpacked");
         Directory.CreateDirectory(directory);
         File.WriteAllText(Path.Combine(directory, "manifest.json"), """
-            {"manifest_version":3,"name":"Lino generic local fixture","version":"1.0.0","permissions":["storage"],"host_permissions":["http://127.0.0.1/*"],"content_scripts":[{"matches":["http://127.0.0.1/*"],"js":["content.js"]}]}
+            {"manifest_version":3,"name":"Lino generic local fixture","version":"1.0.0","permissions":["storage"],"options_page":"seed.html","host_permissions":["http://127.0.0.1/*"],"content_scripts":[{"matches":["http://127.0.0.1/*"],"js":["content.js"]}]}
             """);
+        File.WriteAllText(Path.Combine(directory,"seed.html"),"<html><body>synthetic storage</body></html>");
         var content = Path.Combine(directory, "content.js");
         File.WriteAllText(content, "document.documentElement.dataset.linoGeneric='original';");
         var dirPreview = await store.PreviewInstallAsync(directory, token);
@@ -109,22 +110,43 @@ internal static partial class Program
             bool refused=false; try { await store.UninstallAsync(extra.PackageId,token); } catch(InvalidOperationException) { refused=true; }
             Require(refused,"Bound package uninstall was not refused");
 
-            // Reconcile removes only the disabled package; the other two stay loaded.
+            await Navigate(a,"chrome-extension://"+extra.ExpectedExtensionId+"/seed.html",token);
+            await a.ExecuteScriptAsync("chrome.storage.local.set({linoHotMarker:'preserved'}).then(()=>document.body.dataset.seed='ok')").WaitAsync(Wait,token);
+            await Eventually(async()=>await Eval(a,"document.body.dataset.seed||''",token)=="ok",token,"Native seed storage failed");
+            await Navigate(a,origin.Url+"generic-before-disable",token);
+            // Reconcile disables only the selected package, preserving its registration/storage.
             var remaining=await store.ReconcileProfileAsync(a.Profile,new[]{immersive.PackageId,extra.PackageId},token);
             Require(!remaining.ContainsKey(dark.PackageId) && remaining.Count==2,
                 "Disabling one generic extension affected other packages");
             inventory=await UserInventory(a.Profile);
-            Require(inventory.Count==2 && inventory.All(e=>e.IsEnabled && e.Id!=dark.ExpectedExtensionId),
-                "Disabled Dark Reader still native registered");
+            Require(inventory.Count==3 && inventory.Count(e=>e.IsEnabled)==2 && !inventory.Single(e=>e.Id==dark.ExpectedExtensionId).IsEnabled,
+                "Disabled Dark Reader should remain natively registered but disabled");
             await Navigate(a,origin.Url+"generic-disabled",token);
             Require(!await DarkReaderStyled(a,token),"Disabled Dark Reader still darkened a new document");
             await Eventually(async()=>await Eval(a,"document.documentElement.dataset.linoGeneric||''",token)=="original",token,"Other package stopped injecting");
             Pass("generic per-profile disable/removal leaves unrelated extensions active");
             Require((await store.ReconcileProfileAsync(a.Profile,Array.Empty<string>(),token)).Count==0 &&
-                !store.HasProfileBinding(a.Profile),"Removing all packages left a binding");
+                store.HasProfileBinding(a.Profile),"Disabling all packages should preserve registrations and data");
             inventory=await UserInventory(a.Profile);
-            Require(inventory.Count==0,"Native inventory not empty after generic removal");
-            Pass("native multi-package cleanup clears exact bindings");
+            Require(inventory.Count==3 && inventory.All(e=>!e.IsEnabled),"Disabled native inventory should preserve registrations");
+            Require((await store.ReconcileProfileAsync(a.Profile,new[]{extra.PackageId},token)).Count==1,"Hot re-enable failed");
+            await Navigate(a,"chrome-extension://"+extra.ExpectedExtensionId+"/seed.html",token);
+            await a.ExecuteScriptAsync("chrome.storage.local.get('linoHotMarker').then(v=>document.body.dataset.seed=v.linoHotMarker||'empty')").WaitAsync(Wait,token);
+            await Eventually(async()=>await Eval(a,"document.body.dataset.seed||''",token)=="preserved",token,"Extension-local storage was lost during hot disable/re-enable");
+            await Navigate(a,origin.Url+"generic-after-reenable",token);
+            Require((await store.ReconcileProfileAsync(b.Profile,new[]{extra.PackageId},token)).Count==1,"Second native profile could not activate package");
+            await Navigate(b,"chrome-extension://"+extra.ExpectedExtensionId+"/seed.html",token);
+            await b.ExecuteScriptAsync("chrome.storage.local.get('linoHotMarker').then(v=>document.body.dataset.seed=v.linoHotMarker||'empty')").WaitAsync(Wait,token);
+            await Eventually(async()=>await Eval(b,"document.body.dataset.seed||''",token)=="empty",token,"Extension-local storage crossed Spaces");
+            await Navigate(b,origin.Url+"generic-before-b-cleanup",token);
+            _=await store.ReconcileProfileAsync(b.Profile,Array.Empty<string>(),token);
+            await store.RemoveDisabledProfileExtensionAsync(b.Profile,extra.PackageId,token);
+            Pass("native hot disable/re-enable keeps extension storage and separate profile isolation");
+            _=await store.ReconcileProfileAsync(a.Profile,Array.Empty<string>(),token);
+            foreach(var packageId in ids)await store.RemoveDisabledProfileExtensionAsync(a.Profile,packageId,token);
+            inventory=await UserInventory(a.Profile);
+            Require(inventory.Count==0 && !store.HasProfileBinding(a.Profile),"Explicit native cleanup did not clear exact registrations");
+            Pass("explicit native multi-package cleanup clears exact bindings");
             await store.UninstallAsync(extra.PackageId,token);
             Require(store.GetInstalledExtension(extra.PackageId)==null && store.GetInstalledExtensions().Count==2,"Uninstall did not remove only the selected unbound package");
             Pass("generic uninstall blocks bound profiles and removes only explicitly selected unbound package");

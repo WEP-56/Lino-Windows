@@ -19,6 +19,8 @@ public sealed record InstalledControlledExtension(string PackageId, string Versi
     public IReadOnlyList<string> AdapterPermissions { get; init; } = [];
     public string? IconPath { get; init; }
     public string? OptionsPath { get; init; }
+    public string? SidePanelPath { get; init; }
+    public bool HasAction { get; init; }
     public int ManifestVersion { get; init; } = 3;
     public bool UsesActionReceipt { get; init; }
     public IReadOnlyDictionary<string, string> Commands { get; init; } = new Dictionary<string, string>();

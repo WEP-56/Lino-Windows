@@ -144,7 +144,9 @@
      <DockPanel LastChildFill="True"><StackPanel x:Name="FindActions" DockPanel.Dock="Right" Orientation="Horizontal"/><TextBox x:Name="FindText" MinHeight="32"/></DockPanel>
     </Border>
     <Grid x:Name="Viewport" Grid.Row="1" ClipToBounds="True">
+     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
      <engine:TabSurface x:Name="Surface" Visibility="Collapsed"/>
+     <Grid x:Name="ExtensionSidePanel" Grid.Column="1" Width="340" Visibility="Collapsed" ClipToBounds="True"/>
      <ScrollViewer x:Name="Home" Focusable="True" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Background="{DynamicResource LinoSurfaceCanvas}">
       <Grid>
        <StackPanel x:Name="Hero" HorizontalAlignment="Center" VerticalAlignment="Top" Margin="16,120,16,0"

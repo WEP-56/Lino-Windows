@@ -70,12 +70,21 @@ public sealed partial class ControlledExtensionStore
                 hostPermissions.AddRange(ReadStrings(script, "matches").Select(v => "content script: " + v));
         string popup = "";
         string? icon = null;
-        if (m.TryGetProperty("action", out var action))
+        bool hasAction = m.TryGetProperty("action", out var action);
+        if (hasAction)
         {
             if (action.TryGetProperty("default_popup", out var p)) popup = ValidateResource(folder, p.GetString()) ?? "";
             if (action.TryGetProperty("default_icon", out var i)) icon = ChooseIcon(folder, i);
         }
         if (icon == null && m.TryGetProperty("icons", out var icons)) icon = ChooseIcon(folder, icons);
+        string? sidePanel = null;
+        if (m.TryGetProperty("side_panel", out var panel))
+        {
+            if(panel.ValueKind != JsonValueKind.Object) throw new InvalidDataException("Invalid side panel declaration.");
+            sidePanel=ValidateResource(folder,panel.GetProperty("default_path").GetString())
+                ?? throw new InvalidDataException("A default side panel requires a local manifest path.");
+            if(!permissions.Contains("sidePanel",StringComparer.Ordinal)) throw new InvalidDataException("A side panel requires the declared sidePanel permission.");
+        }
         string? options = null;
         if (m.TryGetProperty("options_ui", out var o) && o.TryGetProperty("page", out var page)) options = ValidateResource(folder, page.GetString());
         else if (m.TryGetProperty("options_page", out var op)) options = ValidateResource(folder, op.GetString());
@@ -89,7 +98,7 @@ public sealed partial class ControlledExtensionStore
             foreach (var rule in rules.EnumerateArray())
                 _ = ValidateResource(folder, rule.GetProperty("path").GetString()) ?? throw new InvalidDataException("Invalid static extension ruleset path.");
         }
-        return new(name, version, id, key, permissions, hostPermissions.Distinct(StringComparer.Ordinal).ToArray(), icon, options, popup, dnr, bytes);
+        return new(name, version, id, key, permissions, hostPermissions.Distinct(StringComparer.Ordinal).ToArray(), icon, options, popup, dnr, bytes, sidePanel, hasAction);
     }
 
     static void CheckJsonProperties(JsonElement value)
