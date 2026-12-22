@@ -13,6 +13,8 @@ internal static partial class LibraryWindows
 {
     private static void RenderControlledExtensions(ToolWindow w,StackPanel panel,MainWindow owner)
     {
+        var expanded=panel.Tag as HashSet<string>??new HashSet<string>(StringComparer.Ordinal);
+        panel.Tag=expanded;
         panel.Children.Clear();
         void Hint(string text)
         {
@@ -21,7 +23,7 @@ internal static partial class LibraryWindows
         }
         void Heading(string title)
         {
-            var label=Label(title,16,true);label.Margin=new Thickness(0,12,0,8);
+            var label=Label(title,13,true);label.Margin=new Thickness(0,12,0,8);
             AutomationProperties.SetHeadingLevel(label,AutomationHeadingLevel.Level2);panel.Children.Add(label);
         }
         var heading=new StackPanel();
@@ -81,10 +83,10 @@ internal static partial class LibraryWindows
             var details=new StackPanel();
             var titleRow=new StackPanel{Orientation=Orientation.Horizontal};
             if(MainWindow.ExtensionIcon(package) is { } bitmap)titleRow.Children.Add(new Image{Source=bitmap,Width=20,Height=20,Margin=new Thickness(0,0,8,0)});
-            titleRow.Children.Add(Label(name,15,true));
+            titleRow.Children.Add(Label(name,13,true));
             details.Children.Add(titleRow);
             details.Children.Add(Label($"{package.Version} · Manifest V{package.ManifestVersion}",12,muted:true));
-            details.Children.Add(Label(package.ExpectedExtensionId,11,muted:true));
+
             var modes=new List<string>();
             if(package.PopupPath.Length>0)modes.Add(L("Popup","弹窗"));
             if(package.SidePanelPath is {Length:>0})modes.Add(L("Default side panel","默认侧边栏"));
@@ -93,11 +95,11 @@ internal static partial class LibraryWindows
 
             var pin=new CheckBox{Content=L("Pin to toolbar","固定到工具栏"),IsChecked=owner.IsExtensionPinned(package.PackageId)};
             pin.Click+=(_,_)=>owner.SetExtensionPinned(package.PackageId,pin.IsChecked==true);
-            var actions=new StackPanel{Orientation=Orientation.Vertical};
+            var actions=new StackPanel{Orientation=Orientation.Horizontal};
             actions.Children.Add(pin);
             if(owner.CanOpenExtensionOptions(package))
-                actions.Children.Add(Button(L("Options","选项"),()=>{w.Close();owner.OpenExtensionOptions(package);}));
-            var remove=Button(L("Uninstall…","卸载…"),()=>{});
+                actions.Children.Add(CompactAction("›",L("Options","选项"),()=>{w.Close();owner.OpenExtensionOptions(package);}));
+            var remove=CompactAction("−",L("Uninstall…","卸载…"),()=>{});
             bool CanRemove(){try{return owner.CanRemoveExtension(package.PackageId);}catch(Exception ex) when(MainWindow.ExtensionFailure(ex)){return false;}}
             remove.IsEnabled=CanRemove();
             if(!remove.IsEnabled)remove.ToolTip=L("Disable and remove the native copies from all Spaces first.","请先禁用并移除所有空间的原生副本。");
@@ -116,6 +118,7 @@ internal static partial class LibraryWindows
             actions.Children.Add(remove);
             panel.Children.Add(SettingsCard(details,actions));
             var section=new StackPanel{Margin=new Thickness(10,0,0,12)};
+            section.Children.Add(Label(package.ExpectedExtensionId,11,muted:true));
             var permissionText=Label(L("Permissions","权限")+": "+DescribePermissions(package.Permissions.Concat(package.HostPermissions).Concat(package.AdapterPermissions)),12,muted:true);
             permissionText.TextWrapping=TextWrapping.Wrap;
             section.Children.Add(permissionText);
@@ -156,12 +159,14 @@ internal static partial class LibraryWindows
             {
                 bool wanted=BrowserControlledExtensions.IsEnabled(space.Preferences,package.PackageId);
                 bool active=owner.IsExtensionActiveSinceStartup(space.Id,package.PackageId);
-                bool blocked=BrowserWebRtcPolicy.IsEnabled(space.Preferences);
+                bool protectedSpace=BrowserWebRtcPolicy.IsEnabled(space.Preferences);
+                bool blocked=protectedSpace&&!Lino.Windows.Privacy.WebRtcProfileExtension.IsCompatible(package);
                 bool binding=false, bindingUnknown=false;
                 try{binding=owner.HasExtensionProfileBinding(space.Id,package.PackageId);}
                 catch(Exception ex) when(MainWindow.ExtensionFailure(ex)){bindingUnknown=true;}
                 var text=new StackPanel();text.Children.Add(Label(space.Name,13,true));
-                if(blocked)text.Children.Add(Label(L("WebRTC protection is enabled","已开启 WebRTC 保护"),12,muted:true));
+                if(blocked)text.Children.Add(Label(L("Incompatible with this Space WebRTC policy","与该空间的 WebRTC 保护策略不兼容"),12,muted:true));
+                else if(protectedSpace)text.Children.Add(Label(L("WebRTC protection on; changes require restart.","WebRTC 保护已开启，更改需重启。"),12,muted:true));
                 if(wanted!=active)text.Children.Add(Label(L("Restart required","等待重启"),12,muted:true));
                 else if(active)text.Children.Add(Label(L("Enabled","已启用"),12,muted:true));
                 else if(bindingUnknown)text.Children.Add(Label(L("Could not verify native profile binding","无法验证原生配置绑定"),12,muted:true));
@@ -215,7 +220,10 @@ internal static partial class LibraryWindows
                 }
                 section.Children.Add(SettingsCard(text,controls,"Sidebar"));
             }
-            panel.Children.Add(section);
+            var disclosure=new Expander{Header=L("Space access, permissions & shortcuts","空间访问、权限与快捷键"),Content=section,IsExpanded=expanded.Contains(package.PackageId),Margin=new Thickness(12,0,0,10)};
+            disclosure.Expanded+=(_,_)=>expanded.Add(package.PackageId);
+            disclosure.Collapsed+=(_,_)=>expanded.Remove(package.PackageId);
+            panel.Children.Add(disclosure);
         }
         Hint(L("Enable and disable take effect immediately in extension-ready profiles; other Spaces may require a restart. Disabling keeps extension data. To restore WebRTC protection, disable extensions, explicitly remove each native copy in that Space, then restart before enabling protection. Private, temporary and managed windows remain isolated.",
             "已就绪的扩展配置可立即启停，其他空间可能需要重启。禁用会保留扩展数据。恢复 WebRTC 保护前请禁用扩展，明确移除该空间的全部原生副本，再重启后开启保护。隐私、临时及托管窗口保持隔离。"));

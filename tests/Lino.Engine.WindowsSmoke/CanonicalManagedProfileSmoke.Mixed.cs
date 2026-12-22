@@ -265,8 +265,9 @@ internal static partial class CanonicalManagedProfileSmoke
                     var more=((StackPanel)owner.FindName("ToolbarActions")).Children.OfType<Button>().Single();more.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     await Until(()=>(popup=PresentationSource.CurrentSources.Cast<PresentationSource>().Select(source=>source.RootVisual).OfType<Visual>()
                         .SelectMany(VisualTree).OfType<ContextMenu>().SingleOrDefault(item=>item.IsOpen && ReferenceEquals(item.PlacementTarget,more))) is not null);
-                    var submenu=popup!.Items.OfType<MenuItem>().Single(item=>Equals(item.Header,MainWindow.L("Reserve a saved HTTP/VLESS pair","预留已保存 HTTP/VLESS 双跳链")));
-                    var selected=submenu.Items.OfType<MenuItem>().Single(item=>Equals(item.Header,name));invoke=()=>selected.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+                    var submenu=NativeMenuTree.Items(popup!).Single(item=>Equals(item.Header,MainWindow.L("Reserve a saved HTTP/VLESS pair","预留已保存 HTTP/VLESS 双跳链")));
+                    var selected=submenu.Items.OfType<MenuItem>().Single(item=>Equals(item.Header,name));
+                    NativeMenuTree.Reveal(popup!,selected);invoke=()=>selected.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
                 }
                 else
                 {

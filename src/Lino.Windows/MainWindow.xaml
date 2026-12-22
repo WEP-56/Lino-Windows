@@ -25,6 +25,8 @@
                 IsHitTestVisible="False" Visibility="Collapsed"/>
     </StackPanel>
    </Grid>
+   <StackPanel x:Name="CaptionSidebarToggleSlot" HorizontalAlignment="Left" VerticalAlignment="Center"
+               Orientation="Horizontal" Margin="6,0,0,0" shell:WindowChrome.IsHitTestVisibleInChrome="True"/>
    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,2,0,0"
                shell:WindowChrome.IsHitTestVisibleInChrome="True">
     <Button x:Name="CaptionMinimizeButton" Style="{StaticResource WindowCaptionButton}" Width="46" Height="32">
@@ -68,48 +70,16 @@
       <Grid x:Name="AddressCommandGroup" Margin="6,0" MaxWidth="780" HorizontalAlignment="Stretch">
        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
        <StackPanel x:Name="NavButtons" Grid.Column="0" Margin="0,0,6,0" Orientation="Horizontal" shell:WindowChrome.IsHitTestVisibleInChrome="True"/>
-       <Border x:Name="AddressWell" Grid.Column="1" Margin="0,3" CornerRadius="16" MaxWidth="620"
-                shell:WindowChrome.IsHitTestVisibleInChrome="True">
-        <Border.Style>
-         <Style TargetType="Border">
-          <Setter Property="Background" Value="{DynamicResource LinoSurfaceInset}"/>
-          <Setter Property="BorderThickness" Value="1"/>
-          <Setter Property="BorderBrush" Value="{DynamicResource LinoCardStroke}"/>
-          <Style.Triggers>
-           <Trigger Property="IsMouseOver" Value="True">
-            <Setter Property="Background" Value="{DynamicResource LinoStateHover}"/>
-           </Trigger>
-           <Trigger Property="IsKeyboardFocusWithin" Value="True">
-            <Setter Property="Background" Value="{DynamicResource LinoSurfaceCard}"/>
-            <Setter Property="BorderBrush" Value="{DynamicResource LinoAccent}"/>
-           </Trigger>
-           <DataTrigger Binding="{Binding Visibility, ElementName=AddressEdit}" Value="Visible">
-            <Setter Property="Background" Value="Transparent"/>
-            <Setter Property="BorderThickness" Value="0"/>
-           </DataTrigger>
-          </Style.Triggers>
-         </Style>
-        </Border.Style>
+       <Border x:Name="AddressWell" Grid.Column="1" Margin="0,3" CornerRadius="16" MaxWidth="620" Style="{StaticResource AddressRecess}" shell:WindowChrome.IsHitTestVisibleInChrome="True">
         <Grid>
          <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-         <Button x:Name="AddressDisplay" Style="{StaticResource ChromeButton}" Padding="11,0,4,0"
-                 MinHeight="0" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Center"
-                 FocusVisualStyle="{x:Null}">
-          <Button.Template>
-           <ControlTemplate TargetType="Button">
-            <Border Background="Transparent" Padding="{TemplateBinding Padding}">
-             <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
-                               VerticalAlignment="{TemplateBinding VerticalContentAlignment}"/>
-            </Border>
-           </ControlTemplate>
-          </Button.Template>
-         </Button>
+         <Button x:Name="AddressDisplay" Style="{StaticResource AddressFieldButton}" Padding="11,0,4,0" MinHeight="0"/>
          <Button x:Name="AddressCopy" Style="{StaticResource ChromeButton}" Grid.Column="1" Width="24" Height="24" MinHeight="0" Padding="0"
                  Margin="0,0,4,0" VerticalAlignment="Center" Visibility="Collapsed"/>
          <TextBox x:Name="AddressEdit" Grid.ColumnSpan="2" Visibility="Collapsed" MinHeight="0" MinWidth="0"
-                  Padding="11,5" VerticalContentAlignment="Center"
-                  Background="{DynamicResource LinoSurfaceCard}" Foreground="{DynamicResource LinoTextPrimary}"
-                  BorderBrush="{DynamicResource LinoCardStroke}"/>
+                  Padding="11,3" VerticalContentAlignment="Center" Background="Transparent"
+                  Foreground="{DynamicResource LinoTextPrimary}" CaretBrush="{DynamicResource LinoAccent}"
+                  BorderThickness="0" FocusVisualStyle="{x:Null}"/>
         </Grid>
        </Border>
        <StackPanel Grid.Column="2" x:Name="ToolbarActions" Margin="4,0,0,0" Orientation="Horizontal"
@@ -121,23 +91,8 @@
   <!-- The shadow is its own decoration; never apply a WPF effect to the WebView2 HWND. -->
   <Border x:Name="PageSeam" Grid.Column="{Binding Path=(Grid.Column), ElementName=Card}" Margin="{Binding Margin, ElementName=Card}"
           IsHitTestVisible="False" Background="{DynamicResource LinoSurfaceCanvas}" CornerRadius="{Binding CornerRadius, ElementName=Card}" Effect="{DynamicResource LinoWorkspaceShadow}"/>
-  <Border x:Name="Card" Grid.Column="2" Margin="5,45,5,5" Background="{DynamicResource LinoSurfaceCanvas}">
-   <Border.Style>
-    <Style TargetType="Border">
-     <Setter Property="CornerRadius" Value="{StaticResource LinoRadiusCard}"/>
-     <Style.Triggers>
-      <!-- Native HWND airspace stays square: no binary GDI clipping at the antialiased frame. -->
-      <DataTrigger Binding="{Binding Visibility, ElementName=Surface}" Value="Visible">
-       <Setter Property="CornerRadius" Value="0"/>
-      </DataTrigger>
-      <!-- The independent seam is hidden for fullscreen and high contrast. -->
-      <DataTrigger Binding="{Binding Visibility, ElementName=PageSeam}" Value="Collapsed">
-       <Setter Property="CornerRadius" Value="0"/>
-      </DataTrigger>
-     </Style.Triggers>
-    </Style>
-   </Border.Style>
-   <Grid x:Name="ContentGrid" ClipToBounds="True" engine:WorkspaceClip.Radius="{Binding CornerRadius.TopLeft, ElementName=Card}">
+  <Border x:Name="Card" Grid.Column="2" Margin="5,45,5,5" CornerRadius="0" Background="{DynamicResource LinoSurfaceCanvas}">
+   <Grid x:Name="ContentGrid" ClipToBounds="True">
     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
     <Border x:Name="FindBar" Background="{DynamicResource LinoSurfaceRaised}" Visibility="Collapsed" Padding="8,4"
             BorderBrush="{DynamicResource LinoSeparator}" BorderThickness="0,0,0,1">
@@ -148,17 +103,26 @@
      <engine:TabSurface x:Name="Surface" Visibility="Collapsed"/>
      <Grid x:Name="ExtensionSidePanel" Grid.Column="1" Width="340" Visibility="Collapsed" ClipToBounds="True"/>
      <ScrollViewer x:Name="Home" Focusable="True" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Background="{DynamicResource LinoSurfaceCanvas}">
-      <Grid>
-       <StackPanel x:Name="Hero" HorizontalAlignment="Center" VerticalAlignment="Top" Margin="16,120,16,0"
-                   TextOptions.TextFormattingMode="Ideal" IsHitTestVisible="False">
-        <Path x:Name="Mark" Width="32" Height="32" Stretch="Uniform" Fill="{DynamicResource LinoAccent}" HorizontalAlignment="Center"/>
-        <TextBlock x:Name="HomeTitle" Margin="0,12,0,0" Foreground="{DynamicResource LinoTextPrimary}"
-                   FontFamily="Segoe UI Variable Display, Microsoft YaHei UI, Segoe UI" FontSize="{StaticResource LinoTitle}" FontWeight="SemiBold"
-                   TextAlignment="Center" TextWrapping="Wrap" HorizontalAlignment="Center"/>
-       </StackPanel>
-       <ContentControl x:Name="HomeLauncherHost" Panel.ZIndex="2" VerticalAlignment="Top" Margin="24,216,24,0" HorizontalAlignment="Center"
+      <Grid x:Name="NewTabCanvas">
+       <Grid x:Name="Hero" HorizontalAlignment="Center" VerticalAlignment="Top" IsHitTestVisible="False">
+        <Path x:Name="Mark" Visibility="Collapsed"/>
+        <TextBlock x:Name="HomeTitle" Foreground="{DynamicResource LinoTextPrimary}"
+          FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="120" FontWeight="SemiBold"
+          VerticalAlignment="Bottom" HorizontalAlignment="Left" TextOptions.TextFormattingMode="Ideal"/>
+        <StackPanel x:Name="HomeCalendar" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,0,17">
+         <TextBlock x:Name="HomeDate" FontSize="16" Foreground="{DynamicResource LinoTextSecondary}" TextAlignment="Right"/>
+         <TextBlock x:Name="HomeRegion" FontSize="12" Margin="0,5,0,0" Foreground="{DynamicResource LinoTextSecondary}" TextAlignment="Right"/>
+        </StackPanel>
+       </Grid>
+       <ContentControl x:Name="HomeLauncherHost" Panel.ZIndex="2" VerticalAlignment="Top" HorizontalAlignment="Center"
                        HorizontalContentAlignment="Stretch" Focusable="False"/>
-       <WrapPanel x:Name="ShortcutTiles" MaxWidth="520" Margin="16,280,16,16" HorizontalAlignment="Center" VerticalAlignment="Top"/>
+       <UniformGrid x:Name="ShortcutTiles" Columns="4" HorizontalAlignment="Center" VerticalAlignment="Top"/>
+       <Button x:Name="HomeEditButton" Panel.ZIndex="3" Width="40" Height="40" HorizontalAlignment="Right" VerticalAlignment="Top"
+               Margin="12" Style="{StaticResource ChromeButton}"/>
+       <Border x:Name="HomeEditBar" Panel.ZIndex="3" Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Bottom"
+               Margin="12,24" Padding="8" CornerRadius="8" BorderThickness="1" BorderBrush="{DynamicResource LinoCardStroke}" Background="{DynamicResource LinoSurfaceFlyout}">
+        <WrapPanel x:Name="HomeEditActions" HorizontalAlignment="Center"/>
+       </Border>
       </Grid>
      </ScrollViewer>
      <Border x:Name="ErrorBox" Visibility="Collapsed" Background="{DynamicResource LinoSurfaceCanvas}">

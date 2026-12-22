@@ -16,7 +16,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  RELEASE_VERSION: '0.1.16'
+  RELEASE_VERSION: '0.1.17'
   VELOPACK_VERSION: '1.2.161'
 
 jobs:
@@ -211,13 +211,14 @@ jobs:
           - Requires **Windows 11 x64** and the **Microsoft Edge WebView2 Evergreen Runtime**. .NET is included.
           - Run **Setup.exe**, choose or edit an installation folder, then select Install. Existing installations keep their registered location; uninstall and reinstall to move the application. Portable is unchanged: extract **Portable.zip** and run **LinoBrowser.exe**; it still uses the normal per-user browser data folder.
           - This release does **not** check for or apply automatic updates.
-          ### New in 0.1.16
-          - Local Manifest V3 extension imports from built ZIP archives or unpacked directories, with explicit permission review, per-Space consent, an extensions menu, pinned toolbar actions and shortcut conflict checks.
-          - Verified runtime compatibility for Immersive Translate 1.36.5, Dark Reader 4.9.137 and Stylus 2.4.20, including genuine popups, CSS injection and Stylus Manage.
-          - Native action-only extensions, real extension context menus, static Side Panel and hot enable/disable on already extension-ready ordinary Spaces while retaining extension storage.
-          - Extensions are not bundled. See the [extension guide](https://github.com/WEP-56/Lino-Windows/blob/v0.1.16/docs/CONTROLLED-EXTENSIONS.md) for verified official packages, import steps, permission boundaries and limitations.
+          ### New in 0.1.17
+          - A real native New Tab page with a clock, date, local search and editable shortcuts. Ctrl+T creates a normal tab; entering a URL or submitting a search navigates that same tab without an extra WebView on the start page. Independent light/dark appearance, subtle blue-gray tint, and square page seams retain the existing shadow.
+          - A configured Space website time zone, or a previously resolved opted-in fixed-proxy exit zone, can appear naturally beside the date. The start page performs no IP or favicon network probes and does not claim verified location from a manual setting.
+          - Recessed address fields, a stable upper-left sidebar switch, balanced expanded/collapsed toolbars, and opaque address suggestion surfaces. Settings and menus are reorganized toward upstream macOS conventions; compact saved proxy nodes, chains, bypass and subscription management.
+          - Native privacy hardening: extension coexistence with the verified WebRTC guard for admitted packages, reduced network prediction, native time-zone coverage of cross-site iframe targets, and strict fixed-route runtime configuration admission. See the [privacy evidence](https://github.com/WEP-56/Lino-Windows/blob/v0.1.17/docs/reference/PRIVACY-PARITY-2026-12-22.md) and [extension guide](https://github.com/WEP-56/Lino-Windows/blob/v0.1.17/docs/CONTROLLED-EXTENSIONS.md).
+          - The existing local Manifest V3 extension imports, per-Space consent, actions, static side panel and verified Immersive Translate, Dark Reader and Stylus compatibility remain available. No third-party extensions are bundled.
 
-          **Preview limitations:** First enabling extensions for a previously extension-disabled environment can require a restart. Existing injected scripts may require a page reload after disabling. Private and managed Spaces do not admit user extensions; strict WebRTC protection is mutually exclusive. Dynamic Side Panel APIs, arbitrary Chrome API compatibility, store installation and automatic or in-place extension updates are not implemented.
+          **Preview limitations:** First enabling extensions or protected profile changes can require a restart; injected scripts can require a page reload. Private, temporary and managed Spaces do not admit user extensions. Protected Spaces reject conflicting permissions and unknown native registrations. Network prediction policy does not block document-initiated DNS prefetch/preconnect. Full fingerprint masking, arbitrary Chrome API compatibility, dynamic side panel APIs, extension store installation and automatic/in-place extension updates are not implemented.
 
           - Use the matching **Source code** archive linked on this tag for the GPL-3.0 corresponding source. `SHA256SUMS.txt` records the two downloads' checksums; it is not a publisher signature.
           NOTES

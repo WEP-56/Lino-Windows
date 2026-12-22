@@ -38,14 +38,20 @@ public partial class MainWindow
         addressIndex=-1;
         if(addressPopup is null)
         {
-            var surface=new Border{Child=list};
-            surface.SetResourceReference(FrameworkElement.StyleProperty,"LinoAnchoredPopupSurface");
-            surface.SetBinding(WidthProperty,new System.Windows.Data.Binding(nameof(ActualWidth)){Source=AddressEdit});
+            var scroll=new ScrollViewer{Content=list,MaxHeight=312,Focusable=false,
+                VerticalScrollBarVisibility=ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled};
+            var surface=new Border{Child=scroll,CornerRadius=new CornerRadius(0),
+                Padding=new Thickness(4),BorderThickness=new Thickness(1),SnapsToDevicePixels=true};
+            // Separate HWND: paint its entire rectangular client area with an opaque brush.
+            surface.Background=(Brush)FindResource("LinoSurfaceFlyout");
+            surface.SetResourceReference(Border.BorderBrushProperty,"LinoCardStroke");
+            surface.SetBinding(WidthProperty,new System.Windows.Data.Binding(nameof(ActualWidth)){Source=AddressWell});
             surface.MinWidth=170;
             addressPopup=new Popup{
-                Placement=PlacementMode.Custom,PlacementTarget=AddressEdit,Child=surface,
+                Placement=PlacementMode.Custom,PlacementTarget=AddressWell,Child=surface,
                 CustomPopupPlacementCallback=LinoPopupChrome.Lead,
-                AllowsTransparency=true,StaysOpen=true
+                AllowsTransparency=false,StaysOpen=true,PopupAnimation=PopupAnimation.None
             };
         }
         foreach(var r in matches)
@@ -61,7 +67,7 @@ public partial class MainWindow
         if(key==Key.Enter&&addressIndex>=0){SubmitInlineAddress(addressRows[addressIndex].Url);return true;}
         if(key is not (Key.Up or Key.Down))return false;
         addressIndex=key==Key.Down?(addressIndex+1)%addressRows.Count:addressIndex<=0?addressRows.Count-1:addressIndex-1;
-        for(int i=0;i<addressRows.Count;i++)PaintSuggestion(addressRows[i].Row,i==addressIndex);
+        for(int i=0;i<addressRows.Count;i++)PaintSuggestion(addressRows[i].Row,i==addressIndex,scrollIntoView:i==addressIndex);
         return true;
     }
     private sealed record SuggestionRow(Button Button,Border Indicator);

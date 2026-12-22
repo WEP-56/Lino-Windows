@@ -127,6 +127,15 @@ public partial class MainWindow
             focusProxy:true,applyFixedRoute:TryApplyFixedSpaceRouteAsync)) ProfileChanged();
     }
 
+    // The toolbar's quick route choice reuses the same transaction, validation
+    // and explicit Apply now / Save and quit confirmation as the full editor.
+    private void OpenSpaceProxySelection(SpaceState target,Guid? selected,bool system)
+    {
+        if(privateMode || SharedManagedSpaceLatched || !ReferenceEquals(Space,target))return;
+        if(Privacy.SpacePrivacyDialog.Edit(this,target,settings.SavedProxies,SpaceSettingsTargets,SaveNamedProxies,RequiresSpaceProxyRestart,
+            focusProxy:true,applyFixedRoute:TryApplyFixedSpaceRouteAsync,routeOnly:true,selectedRoute:selected,selectSystem:system))ProfileChanged();
+    }
+
     // Experimental reserve and recovery require an explicit restart.
     private static readonly bool ManagedNormalSpaceMenuEnabled=true;
     private bool managedIntentConfirmationOpen;

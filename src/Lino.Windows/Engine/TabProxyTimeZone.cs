@@ -30,10 +30,10 @@ public sealed partial class TabSurface
         if(LanguageForResolvedProxyZone?.Invoke(spaceId,zone) is {} language)options.Language=language;
     }
 
-    private Task ApplyPreparedTimeZoneAsync(CoreWebView2 core,string spaceId,string requested,CancellationToken token)
+    private Task ApplyPreparedTimeZoneAsync(CoreWebView2 core,string spaceId,string requested,CancellationToken token,Action targetFailure)
     {
         string zone=ResolvePreparedTimeZone(spaceId,requested);
-        return WebsiteTimeDisplay.ApplyAsync(core,zone,token,requested==BrowserTimeDisplay.FollowProxyExit);
+        return WebsiteTimeDisplay.ApplyAsync(core,zone,token,requested==BrowserTimeDisplay.FollowProxyExit,targetFailure);
     }
 
     private string ResolvePreparedTimeZone(string spaceId,string requested)

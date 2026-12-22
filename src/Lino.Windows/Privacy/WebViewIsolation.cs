@@ -13,19 +13,21 @@ internal static class WebViewIsolation
         var executable = Path.GetFileName(Environment.ProcessPath) ?? "LinoBrowser.exe";
         const string userData = "UserDataFolder", arguments = "AdditionalBrowserArguments";
         foreach (var hive in new[] { RegistryHive.CurrentUser, RegistryHive.LocalMachine })
+        foreach (var view in new[] { RegistryView.Registry32, RegistryView.Registry64 })
         {
-            using var root = RegistryKey.OpenBaseKey(hive, RegistryView.Default);
+            using var root = RegistryKey.OpenBaseKey(hive, view);
             bool Has(string property)
             {
                 using var key = root.OpenSubKey(@"SOFTWARE\Policies\Microsoft\Edge\WebView2\" + property);
-                return key?.GetValue(executable) is string { Length: >0 } || key?.GetValue("*") is string { Length: >0 };
+                return key?.GetValue(executable) != null || key?.GetValue("*") != null;
             }
             if (Has(userData)) throw new InvalidOperationException("A WebView2 policy overrides Space storage. Lino cannot start an isolated tab.");
-            if (fixedProxy && Has(arguments)) throw new InvalidOperationException("A WebView2 policy overrides browser options. Lino will not open this Space with an unverified proxy route.");
+            if (fixedProxy && (Has(arguments)||Has("BrowserExecutableFolder")||Has("ReleaseChannelPreference"))) throw new InvalidOperationException("A WebView2 policy overrides browser options. Lino will not open this Space with an unverified proxy route.");
         }
         if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WEBVIEW2_USER_DATA_FOLDER")))
             throw new InvalidOperationException("WEBVIEW2_USER_DATA_FOLDER overrides Space storage. Lino cannot start an isolated tab.");
-        if (fixedProxy && !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS")))
-            throw new InvalidOperationException("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS overrides browser options. Lino will not open this Space with an unverified proxy route.");
+        if (fixedProxy && new[]{"ADDITIONAL_BROWSER_ARGUMENTS","BROWSER_EXECUTABLE_FOLDER","RELEASE_CHANNEL_PREFERENCE"}
+            .Any(name=>!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WEBVIEW2_"+name))))
+            throw new InvalidOperationException("A WebView2 runtime environment override conflicts with fixed-route browser options. Lino will not open this Space with an unverified proxy route.");
     }
 }

@@ -198,7 +198,8 @@ public partial class MainWindow
         ShellGrid.Margin=new Thickness(0,stacked?CaptionBand:0,0,0);
         bool overlay=PopupCaptionInset>0;
         Splitter.Margin=new Thickness(0,PopupCaptionInset,0,0);
-        ToolbarDock.Margin=new Thickness(0,0,!stacked&&!railOnRight?CaptionControlReserve:0,0);
+        double toggleReserve=DockedAddressVisible&&(!EffectiveSidebar||settings.SidebarRight)&&!HasManagedPersistentLatch?40:0;
+        ToolbarDock.Margin=new Thickness(toggleReserve,0,!stacked&&!railOnRight?CaptionControlReserve:0,0);
         UpdateAddressCapsuleInsets();
         double cardTop=fullscreen?0:DockedAddressVisible?CaptionBand:PopupCaptionInset;
         // A narrow material gutter and separate shadow differentiate the workspace.
@@ -221,6 +222,7 @@ public partial class MainWindow
         if(!privateMode)sharedAppearance=settings.Theme;
         LinoTheme.Apply(sharedAppearance??settings.Theme);
         ApplyFrameAppearance(LinoTheme.IsDark);
+        if(Home!=null)ApplyHomePalette();
     }
     private void ApplyFrameAppearance(bool dark)
     {

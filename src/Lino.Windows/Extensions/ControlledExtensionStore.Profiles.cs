@@ -1,5 +1,6 @@
 using System.IO;
 using Microsoft.Web.WebView2.Core;
+using Lino.Windows.Privacy;
 
 namespace Lino.Windows.Extensions;
 
@@ -27,7 +28,15 @@ public sealed partial class ControlledExtensionStore
 
     /// <summary>Reconcile precisely the requested local packages before an ordinary profile navigates.</summary>
     public async Task<IReadOnlyDictionary<string, string>> ReconcileProfileAsync(CoreWebView2Profile profile,
-        IReadOnlyCollection<string> enabledPackageIds, CancellationToken cancellationToken = default)
+        IReadOnlyCollection<string> enabledPackageIds, CancellationToken cancellationToken = default) =>
+        (await ReconcileProfileCoreAsync(profile,enabledPackageIds,false,cancellationToken)).Enabled;
+
+    internal async Task<(IReadOnlyDictionary<string,string> Enabled,IReadOnlyDictionary<string,bool> Inventory)> ReconcileProtectedProfileAsync(
+        CoreWebView2Profile profile,IReadOnlyCollection<string> enabledPackageIds,CancellationToken cancellationToken) =>
+        await ReconcileProfileCoreAsync(profile,enabledPackageIds,true,cancellationToken);
+
+    async Task<(IReadOnlyDictionary<string,string> Enabled,IReadOnlyDictionary<string,bool> Inventory)> ReconcileProfileCoreAsync(
+        CoreWebView2Profile profile,IReadOnlyCollection<string> enabledPackageIds,bool protectWebRtc,CancellationToken cancellationToken)
     {
         if (profile.IsInPrivateModeEnabled) throw new InvalidOperationException("Private profiles cannot host managed user extensions.");
         await ProfileGate.WaitAsync(cancellationToken);
@@ -59,6 +68,9 @@ public sealed partial class ControlledExtensionStore
                         throw new InvalidDataException("The extension registration does not match the verified package.");
                 }
 
+                if(protectWebRtc && packages.Values.Any(p=>!WebRtcProfileExtension.IsCompatible(p)))
+                    throw new InvalidOperationException("A requested or registered extension can change browser privacy policy. Disable and explicitly remove its copy before enabling WebRTC protection.");
+
                 cancellationToken.ThrowIfCancellationRequested();
                 Dictionary<string, CoreWebView2BrowserExtension> ReadInventory(IReadOnlyList<CoreWebView2BrowserExtension> inventory)
                 {
@@ -69,13 +81,23 @@ public sealed partial class ControlledExtensionStore
                         if (!seen.Add(item.Id)) throw new InvalidOperationException("Duplicate native extension ID.");
                         if (item.IsEnabled && ((item.Id == "dgiklkfkllikcanfonkcabmbdfmgleag" && item.Name == "Microsoft Clipboard Extension")
                             || (item.Id == "mhjfbmdgcfjbbpaeojofohoefgiehjai" && item.Name == "Microsoft Edge PDF Viewer"))) continue;
+                        if(item.Id==WebRtcProfileExtension.Id&&item.Name==WebRtcProfileExtension.Name&&(!protectWebRtc||item.IsEnabled))continue;
                         if (!packages.ContainsKey(item.Id)) throw new InvalidOperationException("An unknown extension exists in this profile.");
                         if (!bindings.ContainsKey(item.Id)) throw new InvalidOperationException("An unbound extension with a managed ID exists in this profile.");
                         found.Add(item.Id, item);
                     }
                     return found;
                 }
-                var installed = ReadInventory(await profile.GetBrowserExtensionsAsync());
+                var initial=await profile.GetBrowserExtensionsAsync();
+                var installed = ReadInventory(initial);
+                if(!protectWebRtc && initial.FirstOrDefault(e=>e.Id==WebRtcProfileExtension.Id) is { } previousGuard)
+                {
+                    // The ordinary environment was explicitly opened without
+                    // protection; remove only the known built-in registration.
+                    await previousGuard.RemoveAsync();
+                    if((await profile.GetBrowserExtensionsAsync()).Any(e=>e.Id==WebRtcProfileExtension.Id))
+                        throw new InvalidOperationException("The disabled WebRTC guard could not be retired.");
+                }
                 foreach (var id in bindings.Keys)
                 {
                     if (desired.Contains(id)) continue;
@@ -113,16 +135,39 @@ public sealed partial class ControlledExtensionStore
                     }
                     if (!current.IsEnabled) await current.EnableAsync(true);
                 }
-                var confirmed = ReadInventory(await profile.GetBrowserExtensionsAsync());
+                var finalInventory=await profile.GetBrowserExtensionsAsync();
+                if(!protectWebRtc&&finalInventory.Any(e=>e.Id==WebRtcProfileExtension.Id))
+                    throw new InvalidOperationException("WebRTC policy unexpectedly remained active in an ordinary profile.");
+                var confirmed = ReadInventory(finalInventory);
                 if (!desired.SetEquals(confirmed.Values.Where(e => e.IsEnabled).Select(e => e.Id)))
                     throw new InvalidOperationException("WebView2 did not confirm requested extensions.");
-                return desired.ToDictionary(id => packages[id].PackageId, id => id, StringComparer.Ordinal);
+                return (desired.ToDictionary(id => packages[id].PackageId, id => id, StringComparer.Ordinal),
+                    confirmed.ToDictionary(pair=>pair.Key,pair=>pair.Value.IsEnabled,StringComparer.Ordinal));
             }
             finally { PackageGate.Release(); }
         }
         catch (Exception e) when (IsMalformedInput(e))
         { throw new InvalidDataException("Invalid controlled extension or profile data.", e); }
         finally { ProfileGate.Release(); }
+    }
+
+    internal bool CanProtectWebRtc(string userDataFolder,IReadOnlyCollection<string> requestedPackageIds)
+    {
+        var rootPath=Path.TrimEndingDirectorySeparator(Path.GetFullPath(userDataFolder));
+        var prefix=rootPath+Path.DirectorySeparatorChar;
+        var ids=new HashSet<string>(requestedPackageIds,StringComparer.Ordinal);
+        if(Directory.Exists(BindingsFolder))
+        {
+            RejectReparse(BindingsFolder);
+            foreach(var file in Directory.EnumerateFiles(BindingsFolder,"*.json"))
+            {
+                var binding=ReadBinding(file);
+                if(binding.ProfilePath.StartsWith(prefix,StringComparison.OrdinalIgnoreCase)||
+                    StringComparer.OrdinalIgnoreCase.Equals(binding.ProfilePath,rootPath))
+                    ids.Add(binding.NativeId==NativeId?PackageId:binding.NativeId);
+            }
+        }
+        return ids.All(id=>GetInstalledExtension(id) is { } package&&WebRtcProfileExtension.IsCompatible(package));
     }
 
     static string NativeIdForPackage(string packageId)
@@ -155,7 +200,7 @@ public sealed partial class ControlledExtensionStore
 
     /// <summary>Explicitly delete a previously disabled extension's native registration and profile-local data.</summary>
     public async Task RemoveDisabledProfileExtensionAsync(CoreWebView2Profile profile,string packageId,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,bool allowWebRtcGuard=false)
     {
         if(profile.IsInPrivateModeEnabled)throw new InvalidOperationException("Private profiles cannot host managed user extensions.");
         string target=NativeIdForPackage(packageId);
@@ -183,6 +228,7 @@ public sealed partial class ControlledExtensionStore
                     if(!seen.Add(extension.Id))throw new InvalidOperationException("Duplicate native extension ID.");
                     if(extension.IsEnabled&&((extension.Id=="dgiklkfkllikcanfonkcabmbdfmgleag"&&extension.Name=="Microsoft Clipboard Extension")||
                         (extension.Id=="mhjfbmdgcfjbbpaeojofohoefgiehjai"&&extension.Name=="Microsoft Edge PDF Viewer")))continue;
+                    if(allowWebRtcGuard&&extension.Id==WebRtcProfileExtension.Id&&extension.Name==WebRtcProfileExtension.Name&&extension.IsEnabled)continue;
                     if(!bindings.ContainsKey(extension.Id))throw new InvalidOperationException("Unknown or unbound extension in this profile.");
                     if(extension.Id==target)current=extension;
                 }

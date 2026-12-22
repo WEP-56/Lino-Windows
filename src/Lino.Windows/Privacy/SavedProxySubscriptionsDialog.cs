@@ -28,12 +28,12 @@ internal static class SavedProxySubscriptionsDialog
         ToolWindowAppearance.Apply(dialog);
         var body=new StackPanel();
         dialog.Content=ToolWindow.DialogContent(body);
-        body.Children.Add(ToolWindow.Label(title,24,true));
+        body.Children.Add(ToolWindow.Label(title,19,true));
         var hint=ToolWindow.Label(L("URLs are protected by this Windows account. Refresh only when requested; add unique supported endpoints to the ordinary draft, never replace existing nodes or routes. Removing a source does not remove its imported proxies.",
             "订阅网址由当前 Windows 账户加密保护，仅在明确请求时刷新。刷新只将不重复的受支持地址加入普通目录草稿，不替换现有地址或线路。删除订阅源不会删除已导入的代理。"),12,muted:true);
         hint.TextWrapping=TextWrapping.Wrap;
         body.Children.Add(hint);
-        var list=new ListBox {Height=160,DisplayMemberPath=nameof(ProxySubscriptionSource.Name),Margin=new Thickness(0,8,0,4)};
+        var list=ToolWindow.CompactList(160);list.DisplayMemberPath=nameof(ProxySubscriptionSource.Name);list.Margin=new Thickness(0,8,0,4);
         AutomationProperties.SetAutomationId(list,"SavedSubscriptionList");
         body.Children.Add(list);
         var notice=ToolWindow.Label("",12);
@@ -43,16 +43,16 @@ internal static class SavedProxySubscriptionsDialog
         body.Children.Add(actions);
         IReadOnlyList<SavedProxyProfile>? result=null;
         var add=ToolWindow.Button(L("Add source…","添加订阅源…"),()=>{});
-        var edit=ToolWindow.Button(L("Replace source…","更改订阅源…"),()=>{});
-        var remove=ToolWindow.Button(L("Remove source","移除订阅源"),()=>{});
-        var refresh=ToolWindow.Button(L("Refresh selected source…","刷新所选订阅源…"),()=>{});
+        var edit=ToolWindow.CompactAction("✎",L("Replace source…","更改订阅源…"),()=>{});
+        var remove=ToolWindow.CompactAction("−",L("Remove source","移除订阅源"),()=>{});
+        var refresh=ToolWindow.CompactAction("↻",L("Refresh selected source…","刷新所选订阅源…"),()=>{});
         AutomationProperties.SetAutomationId(add,"SavedSubscriptionAdd");
         AutomationProperties.SetAutomationId(edit,"SavedSubscriptionEdit");
         AutomationProperties.SetAutomationId(remove,"SavedSubscriptionRemove");
         AutomationProperties.SetAutomationId(refresh,"SavedSubscriptionRefresh");
         actions.Children.Add(add);actions.Children.Add(edit);actions.Children.Add(remove);actions.Children.Add(refresh);
 
-        var buttons=new WrapPanel {Margin=new Thickness(0,10,0,0)};
+        var buttons=new WrapPanel {HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,10,0,0)};
         var cancel=ToolWindow.Button(L("Cancel","取消"),()=>dialog.DialogResult=false);
         cancel.IsCancel=true;cancel.IsDefault=true;
         var save=ToolWindow.Button(L("Save sources","保存订阅源"),()=>{
@@ -150,7 +150,7 @@ internal static class SavedProxySubscriptionsDialog
         ToolWindowAppearance.Apply(dialog);
         var body=new StackPanel();
         dialog.Content=ToolWindow.DialogContent(body);
-        body.Children.Add(ToolWindow.Label(title,24,true));
+        body.Children.Add(ToolWindow.Label(title,19,true));
         var hint=ToolWindow.Label(L("Use a visible label and a public HTTPS subscription URL. The URL will be encrypted on this Windows account. Editing requires entering the URL again; it is never revealed here or fetched by Save.",
             "输入可见名称和公网 HTTPS 订阅网址。网址由当前 Windows 账户加密。修改时需要重新输入网址，不会显示原网址，也不会在保存时获取。"),12,muted:true);
         hint.TextWrapping=TextWrapping.Wrap;

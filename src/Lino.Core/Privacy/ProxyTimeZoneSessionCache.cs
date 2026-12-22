@@ -6,6 +6,9 @@ namespace Lino.Core.Privacy;
 internal sealed class ProxyTimeZoneSessionCache
 {
     private readonly Dictionary<Guid,(string Endpoint,Task<string> Attempt)> entries=[];
+    internal string? TryGet(Guid spaceId,string endpoint) =>
+        entries.TryGetValue(spaceId,out var value)&&value.Endpoint==endpoint&&value.Attempt.IsCompletedSuccessfully
+            ?value.Attempt.Result:null;
     internal Task<string> Resolve(Guid spaceId,string endpoint,Func<string,Task<string>> probe)
     {
         if(entries.TryGetValue(spaceId,out var prior)&&prior.Endpoint==endpoint)return prior.Attempt;

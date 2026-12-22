@@ -73,9 +73,10 @@ internal static partial class CanonicalManagedProfileSmoke
                 .OfType<ContextMenu>().SingleOrDefault(item=>item.IsOpen && ReferenceEquals(item.PlacementTarget,more))) is not null,token);
             try
             {
-                var submenu=popup!.Items.OfType<MenuItem>().Single(item=>Equals(item.Header,
+                var submenu=NativeMenuTree.Items(popup!).Single(item=>Equals(item.Header,
                     MainWindow.L("Reserve a saved two-hop proxy (experimental)","预留已保存的双跳代理（实验性）")));
                 var choice=submenu.Items.OfType<MenuItem>().Single(item=>Equals(item.Header,chain.Name));
+                NativeMenuTree.Reveal(popup!,choice);
                 nint hwnd=new WindowInteropHelper(window).Handle;
                 var before=ReadState();
                 Console.WriteLine($"Reserve menu before click: {before}");

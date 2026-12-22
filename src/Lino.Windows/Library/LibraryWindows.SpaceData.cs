@@ -48,7 +48,7 @@ internal static partial class LibraryWindows
         var manage=ToolWindow.Button(L("Manage camera and microphone choices…","管理相机和麦克风权限…"),
             ()=>OpenMediaPermissions(dialog,owner,target));
         manage.HorizontalAlignment=HorizontalAlignment.Left;
-        panel.Children.Add(manage);
+        manage.Content="›";manage.Width=34;panel.Children.Add(ToolWindow.SettingsCard(ToolWindow.Label(L("Manage camera and microphone choices","管理摄像头和麦克风权限")),manage));
         var caption=L("Reset camera and microphone permissions…","重置相机和麦克风权限…");
         var button=new Button { Content=caption, HorizontalAlignment=HorizontalAlignment.Left, Margin=new Thickness(0,2,0,0) };
         button.Click+=async (_,_)=>{
@@ -70,7 +70,7 @@ internal static partial class LibraryWindows
             }
             finally { button.IsEnabled=true; }
         };
-        panel.Children.Add(button);
+        button.Content="›";button.Width=34;AutomationProperties.SetName(button,caption);panel.Children.Add(ToolWindow.SettingsCard(ToolWindow.Label(caption),button));
     }
 
     private static void OpenMediaPermissions(Window parent, MainWindow owner, SpaceState target)
@@ -219,6 +219,6 @@ internal static partial class LibraryWindows
             }
             finally { button.IsEnabled=true; }
         };
-        panel.Children.Add(button);
+        button.Content="›";button.Width=34;AutomationProperties.SetName(button,caption);panel.Children.Add(ToolWindow.SettingsCard(ToolWindow.Label(caption),button));
     }
 }

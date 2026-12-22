@@ -134,15 +134,15 @@ internal static partial class Program
             var pc=await Open(p,"private");
             Require(pc.Profile.IsInPrivateModeEnabled && !store.HasProfileBinding(folder(p)),"Private Space accepted user extension");
             Pass("product disabled Space and private admission isolated");
-            bool rejected=false;
-            try
-            {
-                bool ok=await surface.ShowAsync(blocked,"webRtcAndExtension",null).WaitAsync(Wait,token);
-                rejected=!ok||states.GetValueOrDefault("webRtcAndExtension")?.Error!=null;
-            }
-            catch(InvalidOperationException){rejected=true;}
-            Require(rejected&&!Directory.Exists(folder(blocked)),"WebRTC + user extension combination was not refused before profile creation");
-            Pass("product WebRTC privacy conflict guard");
+            var protectedCore=await Open(blocked,"webRtcAndExtension");
+            var protectedInventory=await protectedCore.Profile.GetBrowserExtensionsAsync();
+            Require(protectedInventory.Any(e=>e.Id==package.ExpectedExtensionId&&e.IsEnabled)&&
+                protectedInventory.Any(e=>e.Id=="clkfkoajmdlphmkleladnmmibefpalih"&&e.IsEnabled),
+                "Protected Space did not admit both verified official extension and built-in guard.");
+            await Navigate(protectedCore,origin.Url+"protected-product",token);
+            Require(await Eval(protectedCore,"(localStorage.getItem('product')||'')+'|'+document.cookie",token)=="|",
+                "Protected extension Space inherited site storage.");
+            Pass("product WebRTC guard and verified official user extension coexist in separate profile");
             bool refused=false;
             try
             {

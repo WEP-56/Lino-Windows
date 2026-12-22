@@ -14,10 +14,10 @@ internal static partial class Program
     private const string InvalidZone = "Lino/Invalid_Zone_Not_Real";
 
     [STAThread]
-    private static int Main()
+    private static int Main(string[] args)
     {
-        if (Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true" ||
-            Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT") != "github-hosted" ||
+        if ((args is not ["--targets"] && (Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true" ||
+            Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT") != "github-hosted")) ||
             !Environment.UserInteractive)
         {
             Console.WriteLine("UNSUPPORTED: requires a disposable interactive GitHub-hosted Windows runner.");
@@ -31,7 +31,7 @@ internal static partial class Program
         }
 
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
-        var window = new Window { Title = "Lino synthetic time display", Width = 560, Height = 320 };
+        var window = new Window { Title = "Lino synthetic time display", Width = 560, Height = 320, ShowActivated=false };
         var panel = new Grid();
         window.Content = panel;
         window.Loaded += async (_, _) =>
@@ -40,6 +40,12 @@ internal static partial class Program
             int result = 1;
             try
             {
+                if(args is ["--targets"])
+                {
+                    await CheckTargetTimezonesAsync(panel,deadline.Token);
+                    result=0;
+                    return;
+                }
                 await RunAsync(panel, deadline.Token);
                 panel.Children.Clear();
                 await CheckOrdinarySpacesAsync(panel, deadline.Token);

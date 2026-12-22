@@ -23,7 +23,7 @@ Lino Browser for Windows 是 [Lino Browser](https://github.com/the-lino/LinoBrow
 
 - 下载：[最新正式版](https://github.com/WEP-56/Lino-Windows/releases/latest)
 - 当前版本：`0.1.15`
-- 扩展测试版：[v0.1.16 Preview](https://github.com/WEP-56/Lino-Windows/releases/tag/v0.1.16) · [扩展使用与兼容说明](docs/CONTROLLED-EXTENSIONS.md)
+- 最新预览版：[v0.1.17 Preview](https://github.com/WEP-56/Lino-Windows/releases/tag/v0.1.17) · [扩展使用与兼容说明](docs/CONTROLLED-EXTENSIONS.md) · [新版新标签页](docs/reference/HOME-LAUNCHER.md)
 - 升级提示：此版本不自动迁移旧版收藏和书签，请在升级前另存需要的网址。
 - 平台：Windows 11 x64
 - 原项目：[the-lino/LinoBrowser](https://github.com/the-lino/LinoBrowser)（macOS）
@@ -59,12 +59,12 @@ Lino Browser for Windows 是 [Lino Browser](https://github.com/the-lino/LinoBrow
 ## 亮点
 
 - **原生 Windows 界面**：Fluent 控件、深浅主题、系统窗口管理与可固定或浮出的侧边栏；可使用紧凑的居中地址栏。
-- **浏览空间（Space）**：隔离 Cookie 与网站存储；支持独立的标签、收藏、固定标签、主页快捷方式和浏览偏好。
+- **浏览空间（Space）**：隔离 Cookie 与网站存储；支持独立的标签、收藏、固定标签和浏览偏好。
 - **代理与网络**：按 Space 选择固定代理，管理命名节点、域名直连例外、订阅导入及手动刷新；可按需获取验证过的 sing-box，使用受支持的 VLESS、VMess、Shadowsocks、Trojan、Hysteria2、HTTP/SOCKS5 路由和部分双跳组合。
 - **隐私与广告过滤**：独立的网站语言与时区设置、固定代理出口时区选项、可选的 WebRTC 防泄漏、网络规则、元素隐藏及有限的内置 Scriptlets。
 - **AI Agent 接口**：本机 `lino-agent` CLI 与 stdio MCP 服务。经用户授权后读取当前页面的有限可见内容，执行受支持的点击、填写、选择、滚动与导航操作，连接可撤销。
 - **标签管理与性能**：跨应用链接拖入侧栏/地址栏、标签排序、分离与合并（同一配置与 Space）；自动休眠后台标签，悬停显示网页预览及相关浏览器进程的真实内存占用。
-- **浏览与数据管理**：搜索引擎自定义、地址建议、快速启动器、书签、历史记录、导入、页内查找及下载管理。
+- **浏览与数据管理**：搜索引擎自定义、地址建议、原生新标签页（预览版）、快捷方式、书签、历史记录、导入、页内查找及下载管理。
 - **密码与媒体**：WebView2 保存/自动填充、按 Space 隔离的本地密码库；媒体卡片、悬浮播放器、受支持站点的媒体控制及原生视频画中画。
 
 Windows 版使用 Chromium 而非 macOS 版的 WebKit。完整设备指纹模拟、部分代理组合与 Scriptlets、实体认证器/Windows Hello 的完整验证、真实透明菜单及签名自动更新仍未全部对齐。详见 [功能对齐与验证范围](docs/reference/WINDOWS-PARITY-STATUS.md)。

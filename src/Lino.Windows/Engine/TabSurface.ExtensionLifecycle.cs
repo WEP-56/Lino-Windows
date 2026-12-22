@@ -11,13 +11,17 @@ public sealed partial class TabSurface
     // Caller holds the shared BrowserProfile renderer lease. Every live
     // ordinary controller for this Space must agree on one native profile/PID.
     // No environment is created merely to perform a settings operation.
-    internal bool TryGetExtensionLifecycleTarget(string spaceId,out ExtensionLifecycleTarget? target)
+    internal bool TryGetExtensionLifecycleTarget(string spaceId,out ExtensionLifecycleTarget? target) =>
+        TryGetExtensionLifecycleTargetCore(spaceId,out target,false);
+    internal bool TryGetExtensionLifecycleTargetForCleanup(string spaceId,out ExtensionLifecycleTarget? target) =>
+        TryGetExtensionLifecycleTargetCore(spaceId,out target,true);
+    bool TryGetExtensionLifecycleTargetCore(string spaceId,out ExtensionLifecycleTarget? target,bool protectedCleanup)
     {
         VerifyAccess();
         target=null;
         if(disposed||managedOnly||IsEphemeralSpace?.Invoke(spaceId)==true||HasPendingNativeWork(spaceId))return false;
         if(!extensionModes.TryGetValue(spaceId,out var mode))return true;
-        if(mode!=SpaceExtensionMode.ControlledUser)return false;
+        if(mode!=SpaceExtensionMode.ControlledUser&&!(protectedCleanup&&mode==SpaceExtensionMode.WebRtcGuard))return false;
         var expected=NormalizedPath(SpaceProfileFolder(spaceId));
         foreach(var page in pages.Values.Where(p=>p.SpaceId==spaceId&&!p.PrivateMode&&!p.Closed))
         {

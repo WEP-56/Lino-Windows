@@ -252,13 +252,22 @@ public sealed partial class TabSurface : ContentControl, IDisposable
             }
             if (!managedOnly && !page.PrivateMode && TimeDisplayZoneForSpace?.Invoke(page.SpaceId) is { } zone)
             {
-                var apply = ApplyPreparedTimeZoneAsync(core,page.SpaceId,zone,page.Lifetime.Token);
+                var apply = ApplyPreparedTimeZoneAsync(core,page.SpaceId,zone,page.Lifetime.Token,()=>{
+                    if(page.Closed||page.NativeInvalid)return;
+                    page.NativeInvalid=true;page.Loading=false;
+                    page.Error="Lino could not verify the selected time zone in a child frame. Choose Follow system or reopen the Space.";
+                    try{page.View.Dispose();}catch(COMException){}
+                    Emit(page);
+                });
                 TrackNativeWork(page.SpaceId, apply);
                 await apply;
                 if (page.Closed || IsSpaceRendererBlocked?.Invoke(page.SpaceId)==true) return;
             }
+            var mode=extensionModes.GetValueOrDefault(page.SpaceId);
+            IReadOnlyDictionary<string,bool>? approvedProtectedInventory=null;
             if (!managedOnly && !page.PrivateMode &&
-                (extensionModes.GetValueOrDefault(page.SpaceId) is SpaceExtensionMode.ControlledUser or SpaceExtensionMode.RemoveUser))
+                (mode is SpaceExtensionMode.ControlledUser or SpaceExtensionMode.RemoveUser ||
+                 mode==SpaceExtensionMode.WebRtcGuard&&ControlledExtensions!=null))
             {
                 var store=ControlledExtensions ??
                     throw new InvalidOperationException("The selected extension package store is unavailable.");
@@ -266,18 +275,30 @@ public sealed partial class TabSurface : ContentControl, IDisposable
                 // navigating to a user URL, or exposing the extension action.
                 try
                 {
-                    IReadOnlyCollection<string> enabled=extensionModes[page.SpaceId]==SpaceExtensionMode.ControlledUser
+                    IReadOnlyCollection<string> enabled=mode!=SpaceExtensionMode.RemoveUser
                         ? ExtensionPackageIdsForSpace(page.SpaceId) : [];
-                    var reconcile=store.ReconcileProfileAsync(core.Profile,enabled,CancellationToken.None);
-                    TrackNativeWork(page.SpaceId,reconcile);
-                    page.ControlledExtensionIds=await reconcile.WaitAsync(page.Lifetime.Token);
+                    if(mode==SpaceExtensionMode.WebRtcGuard)
+                    {
+                        var reconcile=store.ReconcileProtectedProfileAsync(core.Profile,enabled,CancellationToken.None);
+                        TrackNativeWork(page.SpaceId,reconcile);
+                        var verified=await reconcile.WaitAsync(page.Lifetime.Token);
+                        page.ControlledExtensionIds=verified.Enabled;
+                        approvedProtectedInventory=verified.Inventory;
+                    }
+                    else
+                    {
+                        var reconcile=store.ReconcileProfileAsync(core.Profile,enabled,CancellationToken.None);
+                        TrackNativeWork(page.SpaceId,reconcile);
+                        page.ControlledExtensionIds=await reconcile.WaitAsync(page.Lifetime.Token);
+                    }
                     if (page.Closed || IsSpaceRendererBlocked?.Invoke(page.SpaceId)==true) return;
                     if (!page.ControlledExtensionIds.Keys.ToHashSet(StringComparer.Ordinal).SetEquals(enabled))
                         throw new InvalidOperationException("The selected extensions were not verified.");
                 }
                 catch when (!page.Closed)
                 {
-                    page.View.Dispose();
+                    if(mode==SpaceExtensionMode.WebRtcGuard)WebRtcPolicyVerificationFailed?.Invoke(page.SpaceId);
+                    else page.View.Dispose();
                     throw;
                 }
             }
@@ -287,9 +308,16 @@ public sealed partial class TabSurface : ContentControl, IDisposable
             {
                 if(managedOnly)throw new InvalidOperationException("The selected WebRTC restriction is only available in ordinary Spaces.");
                 var guard=WebRtcProfileExtension.VerifyAsync(core,host,ProfileRoot,
-                    work=>TrackNativeWork(page.SpaceId,work),page.Lifetime.Token);
+                    work=>TrackNativeWork(page.SpaceId,work),page.Lifetime.Token,approvedProtectedInventory);
                 TrackNativeWork(page.SpaceId,guard);
-                await guard.WaitAsync(page.Lifetime.Token);
+                try { await guard.WaitAsync(page.Lifetime.Token); }
+                catch when(!page.Closed)
+                {
+                    // A failed policy proof revokes every renderer in the same
+                    // Space, not only the newly initializing tab.
+                    WebRtcPolicyVerificationFailed?.Invoke(page.SpaceId);
+                    throw;
+                }
                 if(page.Closed || IsSpaceRendererBlocked?.Invoke(page.SpaceId)==true)return;
             }
             if (DenyLocalFontAccessForSpace?.Invoke(page.SpaceId)==true)
@@ -310,7 +338,8 @@ public sealed partial class TabSurface : ContentControl, IDisposable
             if (page.Closed || page.NativeInvalid || IsSpaceRendererBlocked?.Invoke(page.SpaceId)==true) return;
             ApplyAutofillSettings(page,core);
             ApplyTrackingLevel(page,core);
-            if (!managedOnly && !page.PrivateMode && extensionModes.GetValueOrDefault(page.SpaceId)==SpaceExtensionMode.ControlledUser)
+            if (!managedOnly && !page.PrivateMode &&
+                (mode is SpaceExtensionMode.ControlledUser or SpaceExtensionMode.WebRtcGuard))
             {
                 await InstallExtensionContextGuardAsync(page,core);
                 if(page.Closed || page.NativeInvalid)return;
@@ -353,13 +382,12 @@ public sealed partial class TabSurface : ContentControl, IDisposable
             return SpaceExtensionMode.Disabled;
         bool protect=RestrictNonProxiedWebRtcForSpace?.Invoke(spaceId)==true;
         var requestedPackages=ExtensionPackageIdsForSpace(spaceId); bool user=requestedPackages.Count>0;
-        if (protect && user)
-            throw new InvalidOperationException("User extensions are unavailable with WebRTC protection. Use an ordinary Space without that setting.");
         string folder=NormalizedPath(SpaceProfileFolder(spaceId));
         bool pendingCleanup=ControlledExtensions?.HasProfileBinding(folder)==true;
         bool cleanupOpen=cleanupEnvironments.ContainsKey(folder);
-        if(protect && (pendingCleanup || cleanupOpen))
-            throw new InvalidOperationException("Disable user extensions and explicitly remove their registered copies in this Space, then restart with WebRTC protection enabled.");
+        if(protect && (user||pendingCleanup) &&
+            (ControlledExtensions is not { } guardedStore||!guardedStore.CanProtectWebRtc(folder,requestedPackages)))
+            throw new InvalidOperationException("WebRTC protection conflicts with an extension that can change browser policy. Disable and explicitly remove incompatible copies, then restart Lino.");
         // Once a normal Space has opened a user-extension-capable native
         // environment, retain that capability across every window until exit.
         // Disabling the last extension changes inventory, not COM options.

@@ -52,5 +52,35 @@
    </ControlTemplate.Triggers>
   </ControlTemplate></Setter.Value></Setter>
  </Style>
+ <Style TargetType="Border" x:Key="AddressRecess">
+  <Setter Property="Background" Value="{DynamicResource LinoAddressRecessFill}"/>
+  <Setter Property="BorderThickness" Value="1"/>
+  <Setter Property="BorderBrush" Value="{DynamicResource LinoAddressRecessEdge}"/>
+  <Setter Property="SnapsToDevicePixels" Value="True"/>
+  <Style.Triggers>
+   <Trigger Property="IsMouseOver" Value="True">
+    <Setter Property="Background" Value="{DynamicResource LinoAddressRecessHover}"/>
+   </Trigger>
+   <Trigger Property="IsKeyboardFocusWithin" Value="True">
+    <Setter Property="Background" Value="{DynamicResource LinoAddressRecessFocus}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource LinoFocus}"/>
+   </Trigger>
+  </Style.Triggers>
+ </Style>
+ <Style TargetType="Button" x:Key="AddressFieldButton" BasedOn="{StaticResource ChromeButton}">
+  <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+  <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+  <Setter Property="VerticalContentAlignment" Value="Center"/>
+  <Setter Property="Template">
+   <Setter.Value>
+    <ControlTemplate TargetType="Button">
+     <Border Background="Transparent" Padding="{TemplateBinding Padding}">
+      <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                        VerticalAlignment="{TemplateBinding VerticalContentAlignment}"/>
+     </Border>
+    </ControlTemplate>
+   </Setter.Value>
+  </Setter>
+ </Style>
  <Style TargetType="TextBox" x:Key="PlainEntry"><Setter Property="BorderThickness" Value="0"/><Setter Property="Padding" Value="0,2"/><Setter Property="Background" Value="Transparent"/><Setter Property="Foreground" Value="{DynamicResource Ink}"/><Setter Property="CaretBrush" Value="{DynamicResource Accent}"/><Setter Property="VerticalContentAlignment" Value="Center"/><Setter Property="FocusVisualStyle" Value="{DynamicResource DefaultControlFocusVisualStyle}"/></Style>
 </ResourceDictionary>

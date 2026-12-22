@@ -29,12 +29,12 @@ internal static class SavedManagedProxyNodesDialog
         ToolWindowAppearance.Apply(dialog);
         var body=new StackPanel();
         dialog.Content=ToolWindow.DialogContent(body);
-        body.Children.Add(ToolWindow.Label(title,24,true));
+        body.Children.Add(ToolWindow.Label(title,19,true));
         var hint=ToolWindow.Label(L("Credentials and optional private CA are encrypted for this Windows account. Use these nodes through an explicitly selected Managed Temporary Space or frozen ordinary Space reservation. Replacing a node never rebinds an active connection; existing ordinary reservations require explicit recovery.",
             "凭据和可选私有 CA 由当前 Windows 账户加密。用于明确选择的托管临时空间或冻结的普通空间预留。替换节点不会改绑任何现有连接；既有普通预留须明确恢复。"),12,muted:true);
         hint.TextWrapping=TextWrapping.Wrap;
         body.Children.Add(hint);
-        var list=new ListBox {DisplayMemberPath=nameof(Row.Label),Height=180,Margin=new Thickness(0,8,0,4)};
+        var list=ToolWindow.CompactList(180);list.DisplayMemberPath=nameof(Row.Label);list.Margin=new Thickness(0,8,0,4);
         AutomationProperties.SetAutomationId(list,"SavedManagedNodeList");
         body.Children.Add(list);
         var notice=ToolWindow.Label("",12);
@@ -42,14 +42,14 @@ internal static class SavedManagedProxyNodesDialog
         body.Children.Add(notice);
         var actions=new WrapPanel();
         var add=ToolWindow.Button(L("Add protected node…","添加受保护节点…"),()=>{});
-        var edit=ToolWindow.Button(L("Replace node…","替换节点…"),()=>{});
-        var remove=ToolWindow.Button(L("Remove node","移除节点"),()=>{});
+        var edit=ToolWindow.CompactAction("✎",L("Replace node…","替换节点…"),()=>{});
+        var remove=ToolWindow.CompactAction("−",L("Remove node","移除节点"),()=>{});
         AutomationProperties.SetAutomationId(add,"SavedManagedNodeAdd");
         AutomationProperties.SetAutomationId(edit,"SavedManagedNodeEdit");
         AutomationProperties.SetAutomationId(remove,"SavedManagedNodeRemove");
         actions.Children.Add(add);actions.Children.Add(edit);actions.Children.Add(remove);
         body.Children.Add(actions);
-        var buttons=new WrapPanel {Margin=new Thickness(0,10,0,0)};
+        var buttons=new WrapPanel {HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,10,0,0)};
         var cancel=ToolWindow.Button(L("Cancel","取消"),()=>dialog.DialogResult=false);
         cancel.IsCancel=true;cancel.IsDefault=true;
         var save=ToolWindow.Button(L("Save nodes","保存节点"),()=>{
@@ -136,10 +136,10 @@ internal static class SavedManagedProxyNodesDialog
         ToolWindowAppearance.Apply(dialog);
         var body=new StackPanel();
         dialog.Content=ToolWindow.DialogContent(body);
-        body.Children.Add(ToolWindow.Label(title,24,true));
+        body.Children.Add(ToolWindow.Label(title,19,true));
         body.Children.Add(ToolWindow.Label(L("Only the explicitly selected node is opened for this temporary window.",
             "仅为本次临时窗口解密明确选中的节点。"),12,muted:true));
-        var list=new ListBox {ItemsSource=choices,DisplayMemberPath=nameof(Row.Label),Height=180,Margin=new Thickness(0,8,0,4)};
+        var list=ToolWindow.CompactList(180);list.ItemsSource=choices;list.DisplayMemberPath=nameof(Row.Label);list.Margin=new Thickness(0,8,0,4);
         AutomationProperties.SetAutomationId(list,"SavedManagedLaunchList");
         body.Children.Add(list);
         var notice=ToolWindow.Label("",12);
@@ -186,7 +186,7 @@ internal static class SavedManagedProxyNodesDialog
         ToolWindowAppearance.Apply(dialog);
         var body=new StackPanel();
         dialog.Content=ToolWindow.DialogContent(body);
-        body.Children.Add(ToolWindow.Label(title,24,true));
+        body.Children.Add(ToolWindow.Label(title,19,true));
         var hint=ToolWindow.Label(L("The name is visible. Enter the endpoint and its credentials on the next screen; replacing a node requires entering them again.",
             "名称可见。下一页输入代理地址和凭据，替换节点需重新输入。"),12,muted:true);
         hint.TextWrapping=TextWrapping.Wrap;body.Children.Add(hint);

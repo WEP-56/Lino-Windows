@@ -21,9 +21,9 @@ static partial class Program
     [STAThread]
     static int Main(string[] args)
     {
-        if (args is not ([] or ["--workspace-corners"] or ["--content-fullscreen"] or ["--find-in-page"] or ["--agent-find"] or ["--agent-find",_] or ["--agent-page"] or ["--agent-page",_] or [PasswordPolicySwitch] or ["--favorites-tree"] or ["--settings-menu"]))
+        if (args is not ([] or ["--workspace-corners"] or ["--content-fullscreen"] or ["--find-in-page"] or ["--agent-find"] or ["--agent-find",_] or ["--agent-page"] or ["--agent-page",_] or [PasswordPolicySwitch] or ["--favorites-tree"] or ["--settings-menu"] or ["--proxy-catalog"] or ["--address-layout"] or ["--new-tab"]))
         {
-            Console.Error.WriteLine("Expected no arguments, --workspace-corners, --content-fullscreen, --find-in-page, --agent-find [path to lino-agent.exe], --agent-page [path to lino-agent.exe], --password-policy, --favorites-tree, or --settings-menu.");
+            Console.Error.WriteLine("Expected no arguments, --workspace-corners, --content-fullscreen, --find-in-page, --agent-find [path to lino-agent.exe], --agent-page [path to lino-agent.exe], --password-policy, --favorites-tree, --settings-menu, --proxy-catalog, or --address-layout.");
             return 2;
         }
 
@@ -68,7 +68,7 @@ static partial class Program
                 }
                 // The private constructor uses an in-memory session and a unique temp profile.
                 // Use it with no site open; layout tests require no sites, microphones, or media.
-                if(agentFind || agentPage) {
+                if(args is ["--new-tab"]) { (window,fixtureProfile,fixtureDirectory)=CreateNewTabFixtureWindow(); } else if(agentFind || agentPage) {
                     (window,fixtureProfile,fixtureDirectory)=CreateAgentFixtureWindow();
                 } else window = (MainWindow)typeof(MainWindow).GetConstructor(
                     BindingFlags.NonPublic | BindingFlags.Instance, null,
@@ -79,6 +79,14 @@ static partial class Program
                 window.Closed += (_,_) => closed = true;
                 window.Show();
                 if (args.Length==0) await Run(window).WaitAsync(TimeSpan.FromSeconds(30));
+                else if(args is ["--proxy-catalog"])await ProxySubscriptionImportFixture.RunAsync(window).WaitAsync(TimeSpan.FromSeconds(60));
+                else if(args is ["--new-tab"]) { await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ApplicationIdle); await VerifyLaunchers(window,HwndSource.FromHwnd(new WindowInteropHelper(window).Handle)!).WaitAsync(TimeSpan.FromSeconds(45)); }
+                else if(args is ["--address-layout"])
+                {
+                    await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+                    var addressSource=HwndSource.FromHwnd(new WindowInteropHelper(window).Handle)!;
+                    await VerifyFloatingAddress(window,addressSource).WaitAsync(TimeSpan.FromSeconds(35));
+                }
                 else if(agentFind)await RunAgentFind(window,args.ElementAtOrDefault(1)).WaitAsync(TimeSpan.FromSeconds(210));
                 else if(agentPage)await RunAgentPage(window,args.ElementAtOrDefault(1)).WaitAsync(TimeSpan.FromSeconds(240));
                 else if(args[0]=="--workspace-corners")await RunWorkspaceCorners(window).WaitAsync(TimeSpan.FromSeconds(130));
@@ -403,7 +411,7 @@ static partial class Program
         var dpi=VisualTreeHelper.GetDpi(w).DpiScaleX;
         if(dock.ActualWidth>=660)
         {
-            double center=dock.PointToScreen(new Point((dock.ActualWidth+dock.Margin.Right)/2,0)).X;
+            double center=dock.PointToScreen(new Point((dock.ActualWidth+dock.Margin.Right-dock.Margin.Left)/2,0)).X;
             Check(Math.Abs(Center(commandGroup).X-center)<3*dpi,"wide capsule and menu center as one group around the caption reserve");
         }
 
@@ -414,8 +422,14 @@ static partial class Program
         var navIcons=navigation.Children.OfType<Button>().Take(4).ToArray();
         double navGap=well.PointToScreen(default).X-navigation.PointToScreen(new Point(navigation.ActualWidth,0)).X;
         Check(navGap>=0&&navGap<=8*dpi,"navigation ends immediately before the address capsule");
-        Check(navIcons.Length==4 && navIcons.All(button=>button.Content is FrameworkElement { Width:20, Height:20 }),
+        Check(navIcons.Length==3 && navIcons.All(button=>button.Content is FrameworkElement { Width:20, Height:20 }),
             "refresh keeps the same vector viewport as navigation buttons after rendering a tab");
+        var captionToggle=(Button)Field("sidebarToggle");
+        Check(ReferenceEquals(captionToggle.Parent,Find<StackPanel>(w,"CaptionSidebarToggleSlot"))&&
+            captionToggle.IsVisible&&Hit(source.Handle,Center(captionToggle))==1,
+            "collapsed sidebar keeps a real client toggle in the fixed upper-left caption");
+        Check(captionToggle.PointToScreen(default).X-w.PointToScreen(default).X<14*dpi,
+            "collapsed toggle begins near the window's left edge");
         Check(Hit(source.Handle,Center(display))==1 && Hit(source.Handle,Center(copy))==1,
             "visible address controls in the permanent dock are not native caption drag targets");
         var captionTargets=CaptionTargets(w);
@@ -470,13 +484,35 @@ static partial class Program
         Call("EditAddress");
         Check(editor.Text==b.Url&&!copy.IsVisible,"Ctrl+L path still edits the full address and hides the read-only copy button");
         w.UpdateLayout();
-        Check(well.BorderThickness==new Thickness(0)&&editor.BorderThickness.Left>0&&
+        Check(well.BorderThickness==new Thickness(1)&&editor.BorderThickness==new Thickness(0)&&
             Equals(editor.GetValue(Border.CornerRadiusProperty),new CornerRadius(16))&&
             editor.Template.FindName("PART_ContentHost",editor) is ScrollViewer&&
             Math.Abs(well.ActualWidth-capsuleWidth)<1,"editing preserves one capsule boundary and a live native text host");
         KeyDown(w,source,Key.Escape);
         // The editor also handles Escape on its own routed path. This fixture
         // only tests the resulting actual controls, never the system clipboard.
+        Call("EndAddressEdit");
+        // Preserve the hidden-sidebar design, then test the actual expanded lane.
+        var toggleBeforeExpand=captionToggle.PointToScreen(default);
+        settings.ShowToolbar=true;settings.ShowSidebar=true;Call("ApplyPreferences");Call("Render");w.UpdateLayout();
+        Check(ReferenceEquals(captionToggle.Parent,Find<StackPanel>(w,"CaptionSidebarToggleSlot"))&&
+            (captionToggle.PointToScreen(default)-toggleBeforeExpand).Length<1&&
+            Find<StackPanel>(w,"RailHeaderLeft").Margin.Left>=32&&
+            Hit(source.Handle,Center(captionToggle))==1,
+            "expanding the sidebar keeps the original toggle at the same physical point and offsets the Space label");
+        Check(well.ActualWidth<=561&&well.MaxWidth==560,"expanded sidebar caps the address field at 560 device-independent pixels");
+        double visibleCenter=dock.PointToScreen(new Point(dock.ActualWidth/2,0)).X;
+        Check(Math.Abs(Center(commandGroup).X-visibleCenter)<3*VisualTreeHelper.GetDpi(w).DpiScaleX,
+            "expanded toolbar centers inside the usable content lane before caption controls");
+        ((BrowserStore)Field("store")).RecordVisit(space.Id,"https://history-fixture.invalid/","History fixture");
+        Call("EditAddress");editor.Text="";
+        Call("RefreshAddressSuggestions");
+        var popup=Field("addressPopup") as System.Windows.Controls.Primitives.Popup;
+        Check(popup is { IsOpen:true,Child:Border }&&ReferenceEquals(popup.PlacementTarget,well),
+            "real history flyout is anchored to the outside address well");
+        var popupBorder=(Border)popup!.Child;
+        Check(popupBorder.Background is SolidColorBrush opaque&&opaque.Color.A==255&&popupBorder.BorderThickness.Left==1,
+            "real history suggestions have an opaque flyout surface and distinct edge");
         Call("EndAddressEdit");
         settings.ShowToolbar=false;settings.ShowSidebar=true;Call("ApplyPreferences");Call("Render");w.UpdateLayout();
         Check(CurrentText((Button)Field("compactAddressField"))=="example.invalid / Fixture address B" &&
@@ -494,56 +530,99 @@ static partial class Program
     {
         const BindingFlags internals=BindingFlags.NonPublic|BindingFlags.Instance;
         object? Field(string name)=>typeof(MainWindow).GetField(name,internals)!.GetValue(w);
-        object? Call(string name)=>typeof(MainWindow).GetMethod(name,internals,null,Type.EmptyTypes,null)!.Invoke(w,null);
-        var home=Find<ContentControl>(w,"HomeLauncherHost");
-        var card=(Border)home.Content;
-        var editor=Descendant<TextBox>(card)??throw new InvalidOperationException("Missing real Home text field.");
-        // The Fluent TextBox now contains its own internal ScrollViewer. Test
-        // the launcher-owned results pane, not the text editor's template part.
-        var results=(card.Child as Panel)?.Children.OfType<ScrollViewer>().SingleOrDefault()
-            ??throw new InvalidOperationException("Missing launcher results host.");
-        Check(editor.IsVisible&&!results.IsVisible&&Field("launcher")==null,"Home displays the embedded editor with no modal scrim");
-        Call("OpenLauncher");
-        await Until(()=>editor.IsKeyboardFocusWithin,"New Tab/focus action targets the existing Home editor");
-        Check(ReferenceEquals(PresentationSource.FromVisual(editor),source),"the Home editor stays in the browser HWND");
-        editor.Text="fixture search";
-        await Until(()=>results.IsVisible,"typing into Home shows the shared launcher results in place");
-        KeyDown(w,source,Key.Escape);
-        await Until(()=>editor.IsVisible&&!editor.IsKeyboardFocusWithin&&!results.IsVisible&&editor.Text=="",
-            "Escape clears the active Home search and leaves its original editor mounted");
-
-        Call("OpenLauncher");
-        await Until(()=>editor.IsKeyboardFocusWithin,"the same Home editor can be reopened");
-        editor.Text="Google";
-        editor.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,source,Environment.TickCount,Key.Tab)
-        {RoutedEvent=Keyboard.PreviewKeyDownEvent});
-        Check(editor.Text==""&&AutomationProperties.GetName(editor).Contains("Google",StringComparison.Ordinal),
-            "home launcher supports Tab-selected engine aliases without creating a second text box");
-        Find<Button>(w,"CaptionMinimizeButton").Focus();
-        await Until(()=>!editor.IsKeyboardFocusWithin&&!results.IsVisible&&!AutomationProperties.GetName(editor).Contains("Google",StringComparison.Ordinal),
-            "leaving Home focus collapses suggestions and clears the engine capsule");
-
-        // No live site or renderer is needed for this airspace and interaction test.
+        object? Call(string name,params object[] args)=>typeof(MainWindow).GetMethod(name,internals,null,args.Select(x=>x.GetType()).ToArray(),null)!.Invoke(w,args);
+        var settings=(BrowserSettings)Field("settings")!;
         var session=(BrowserSession)Field("session")!;
         var cursor=(WindowSessions.View)Field("cursor")!;
         var profile=Field("profile")!;
         var windows=(WindowSessions)profile.GetType().GetProperty("Windows",internals)!.GetValue(profile)!;
         var space=session.Spaces.Single(s=>s.Id==cursor.SpaceId);
-        var tab=new TabState {Title="Launcher fixture",Url="https://example.invalid/launcher"};
-        space.Tabs.Add(tab);windows.Select(cursor,space.Id,tab.Id);
-        Call("Render");w.UpdateLayout();
+        var home=Find<ContentControl>(w,"HomeLauncherHost");
+        var card=(Border)home.Content;
+        var editor=Descendant<TextBox>(card)??throw new InvalidOperationException("Missing real Home text field.");
+        var results=(card.Child as Panel)?.Children.OfType<Border>().Select(b=>b.Child).OfType<ScrollViewer>().SingleOrDefault()
+            ??throw new InvalidOperationException("Missing launcher results host.");
+        var surface=Find<TabSurface>(w,"Surface");
+        Check(editor.IsVisible&&!results.IsVisible&&Field("launcher")==null,"Home shows native search and no modal");
+        Check(Find<TextBlock>(w,"HomeTitle").Text.Length==5,"Home renders a live HH:mm clock");
+        w.Activate();
         Call("OpenLauncher");
-        await Until(()=>Field("launcher") is System.Windows.Controls.Primitives.Popup { IsOpen:true },
-            "New Tab over an active page opens the real shaded modal");
-        var popup=(System.Windows.Controls.Primitives.Popup)Field("launcher")!;
-        var modalEditor=Descendant<TextBox>(popup.Child)??throw new InvalidOperationException("Missing modal editor.");
-        Check(PresentationSource.FromVisual(modalEditor)!=source&&ReferenceEquals(home.Content,card),
-            "active-page popup is a separate HWND and does not replace the embedded Home control");
-        await Until(()=>modalEditor.IsKeyboardFocusWithin,"active-page launcher puts keyboard focus inside its separate popup");
+        await Until(()=>editor.IsKeyboardFocusWithin,"New Tab focuses the native search");
+        var first=space.Tabs.Single(t=>t.Id==cursor.SelectedTab(space.Id));
+        Check(first.Url=="lino://newtab"&&!surface.IsVisible&&Field("launcher")==null,
+            "New Tab is a real selected tab with no WebView or popup");
+        Check(ReferenceEquals(PresentationSource.FromVisual(editor),source),"Home editor stays inside the browser HWND");
+        editor.Text="fixture search";
+        await Until(()=>results.IsVisible,"typing shows local launcher results");
+        var resultFace=(Border)results.Parent;
+        Check(resultFace.Background is SolidColorBrush {Color.A:255}&&resultFace.Opacity==1,"suggestions have fully opaque backing independent of the ScrollViewer template");
         KeyDown(w,source,Key.Escape);
-        await Until(()=>Field("launcher")==null,"Escape closes active-page modal without changing the tab");
-        Check(cursor.SelectedTab(space.Id)==tab.Id,"dismissing launcher leaves the active tab unchanged");
-        windows.Select(cursor,space.Id,null);space.Tabs.Clear();Call("Render");
+        await Until(()=>editor.IsVisible&&!editor.IsKeyboardFocusWithin&&!results.IsVisible&&editor.Text=="","Escape clears search");
+        Call("OpenLauncher");
+        await Until(()=>editor.IsKeyboardFocusWithin,"New Tab opens a second native tab");
+        var second=space.Tabs.Single(t=>t.Id==cursor.SelectedTab(space.Id));
+        Check(first.Id!=second.Id&&space.Tabs.Count==2&&Field("launcher")==null,"two native new tabs are independently closable");
+        editor.Text="Google";
+        editor.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,source,Environment.TickCount,Key.Tab)
+        {RoutedEvent=Keyboard.PreviewKeyDownEvent});
+        Check(editor.Text==""&&AutomationProperties.GetName(editor).Contains("Google",StringComparison.Ordinal),"engine alias resolves");
+        if(!(bool)Field("privateMode")!)
+        {
+            Check(settings.HomeShortcuts.Count==8&&Find<System.Windows.Controls.Primitives.UniformGrid>(w,"ShortcutTiles").Children.Count==8,"eight editable source-design shortcuts");
+            space.Preferences[Lino.Core.Privacy.BrowserTimeDisplay.Preference]="Asia/Tokyo";
+            Call("UpdateHomeClock");
+            Check(Find<TextBlock>(w,"HomeRegion").Text.Contains("Tokyo"),"region follows the selected Space website timezone");
+            space.Preferences.Remove(Lino.Core.Privacy.BrowserTimeDisplay.Preference);
+            Call("UpdateHomeClock");
+            Check(!Find<TextBlock>(w,"HomeRegion").IsVisible,"no invented region for system default");
+            Call("SetHomeEditing",true);
+            Check(Find<Border>(w,"HomeEditBar").IsVisible,"native edit controls open");
+            var shortcut=settings.HomeShortcuts[0];
+            Call("MoveHomeShortcut",shortcut,2);
+            Check(settings.HomeShortcuts[2]==shortcut,"shortcut order updates the real settings");
+            Call("SetHomeEditing",false);
+            settings.HomeTheme="Dark";Call("ApplyHomePalette");
+            Check(Luma(Solid(Find<ScrollViewer>(w,"Home").Background,"new tab dark surface"))<.14,"new tab own theme works");
+            VerifyHomePixels(w,dark:true);
+            settings.HomeTheme="Light";Call("ApplyHomePalette");VerifyHomePixels(w,dark:false);
+            settings.HomeTheme="System";Call("ApplyHomePalette");
+        }
+        using var fixture=new ContentFullscreenFixture();
+        TabPageState? loaded=null;
+        surface.PageChanged+=p=>{if(p.TabId==second.Id.ToString()&&!p.IsLoading&&p.Url.StartsWith(fixture.Origin))loaded=p;};
+        Call("FocusHomeSearch");editor.Text=fixture.Origin+"/next";
+        editor.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,source,Environment.TickCount,Key.Enter){RoutedEvent=Keyboard.PreviewKeyDownEvent});
+        await Until(()=>loaded!=null&&surface.IsVisible,"local HTTP navigation from the native search",attempts:250);
+        Check(cursor.SelectedTab(space.Id)==second.Id&&space.Tabs.Count==2&&second.Url.StartsWith(fixture.Origin),"navigation replaces the selected native tab rather than adding another");
+        Call("OpenLauncher");
+        await Until(()=>editor.IsKeyboardFocusWithin&&!surface.IsVisible,"New Tab over a real webpage selects the native page without a popup");
+        var third=space.Tabs.Single(t=>t.Id==cursor.SelectedTab(space.Id));
+        Check(third.Url=="lino://newtab"&&space.Tabs.Count==3,"third new tab owns separate ID");
+        Call("CloseTab",third);
+        await Until(()=>cursor.SelectedTab(space.Id)!=third.Id,"closing a native tab selects a previous tab");
+        Call("CloseTab",second);Call("CloseTab",first);
+        await Until(()=>space.Tabs.Count==0&&editor.IsVisible,"closed tabs return to the native empty-space page");
+    }
+    static void VerifyHomePixels(MainWindow w,bool dark)
+    {
+        if(SystemParameters.HighContrast)return;
+        w.UpdateLayout();
+        var root=Find<Border>(w,"Card");
+        var content=Find<Grid>(w,"ContentGrid");
+        Check(root.CornerRadius==new CornerRadius(0)&&content.Clip==null,"new tab and native pages use one square workspace");
+        var frame=Find<Grid>(w,"BrowserFrame");
+        var bounds=root.TransformToAncestor(frame).TransformBounds(new Rect(new Point(),root.RenderSize));
+        int width=(int)Math.Ceiling(frame.ActualWidth),height=(int)Math.Ceiling(frame.ActualHeight);
+        int left=(int)Math.Ceiling(bounds.Left)+1,right=(int)Math.Floor(bounds.Right)-2;
+        int top=(int)Math.Ceiling(bounds.Top)+1,bottom=(int)Math.Floor(bounds.Bottom)-2;
+        var bitmap=new System.Windows.Media.Imaging.RenderTargetBitmap(width,height,96,96,PixelFormats.Pbgra32);
+        bitmap.Render(frame);
+        foreach(var (x,y) in new[]{(left,top),(right,top),(left,(top+bottom)/2),(right,(top+bottom)/2),(left,bottom),(right,bottom)})
+        {
+            byte[] pixel=new byte[4];bitmap.CopyPixels(new Int32Rect(x,y,1,1),pixel,4,0);
+            Check(pixel[3]==255 && (dark?pixel[0]<48&&pixel[1]<48&&pixel[2]<48:pixel[0]>225&&pixel[1]>225&&pixel[2]>225),
+                (dark?"dark":"light")+$" gradient visible pixel stays in prototype palette ({x},{y}: B={pixel[0]},G={pixel[1]},R={pixel[2]},A={pixel[3]})");
+        }
     }
 
     static T? Descendant<T>(DependencyObject root) where T:DependencyObject
@@ -572,7 +651,7 @@ static partial class Program
         var workspace=Find<Border>(w,"Card");
         var seam=Find<Border>(w,"PageSeam");
         double inset=SystemParameters.HighContrast?0:5;
-        Check(workspace.BorderThickness==new Thickness(0)&&workspace.CornerRadius==new CornerRadius(SystemParameters.HighContrast?0:8)&&seam.CornerRadius==workspace.CornerRadius&&
+        Check(workspace.BorderThickness==new Thickness(0)&&workspace.CornerRadius==new CornerRadius(0)&&seam.CornerRadius==workspace.CornerRadius&&
             workspace.Margin.Left==inset&&workspace.Margin.Right==inset&&workspace.Margin.Bottom==inset&&
             !seam.IsHitTestVisible&&workspace.Effect is null&&
             seam.Visibility==(SystemParameters.HighContrast?Visibility.Collapsed:Visibility.Visible),

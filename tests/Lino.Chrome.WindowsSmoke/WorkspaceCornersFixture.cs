@@ -54,8 +54,8 @@ static partial class Program
                 "high contrast keeps square workspace and suppresses cosmetic shadow");
             return;
         }
-        Check(card.CornerRadius==new CornerRadius(8) && content.Clip is RectangleGeometry{RadiusX:8,RadiusY:8},
-            "opaque Home and parent frame use the shared 8-DIP radius");
+        Check(card.CornerRadius==new CornerRadius(0) && content.Clip==null,
+            "opaque Home and parent frame retain the same square workspace");
         window.Activate();
         open.Invoke(window,[fixture.Origin+"/workspace-corners"]);
         await Until(()=>Ready("Workspace corners ready")&&Visible()!=null,"native WebView2 page loaded",attempts:450);
@@ -111,10 +111,10 @@ static partial class Program
         var next=session.Spaces.SelectMany(s=>s.Tabs).Single(t=>t.Id==Guid.Parse(state.Values.Single(p=>p.Title=="Workspace corners next").TabId));
         close.Invoke(window,[next]);close.Invoke(window,[original]);
         await Until(()=>Find<ScrollViewer>(window,"Home").IsVisible&&!surface.IsVisible &&
-            card.CornerRadius==new CornerRadius(8)&&seam.CornerRadius==card.CornerRadius &&
-            content.Clip is RectangleGeometry{RadiusX:8,RadiusY:8},"WPF-only Home returns to genuine rounded geometry");
+            card.CornerRadius==new CornerRadius(0)&&seam.CornerRadius==card.CornerRadius &&
+            content.Clip==null,"WPF-only Home returns to the same square geometry");
         Check(seam.Effect!=null&&!seam.IsHitTestVisible&&card.Effect==null,"original shadow remains independent on Home");
-        Console.WriteLine("PASS square native workspace without custom HRGN, owned compositor pixels and all-corner hit testing, independent shadow, Find junction, resize, frame/document fullscreen, both tab identities and return to rounded WPF-only Home.");
+        Console.WriteLine("PASS square native workspace without custom HRGN, owned compositor pixels and all-corner hit testing, independent shadow, Find junction, resize, frame/document fullscreen, both tab identities and return to square WPF-only Home.");
     }
 
     private static bool CorrectRegion(nint hwnd)

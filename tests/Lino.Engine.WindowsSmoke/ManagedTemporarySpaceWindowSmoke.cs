@@ -294,7 +294,7 @@ internal static partial class ManagedTemporarySpaceWindowSmoke
             for (int i=0; i<40 && (popup=Menu()) is null; i++) await Task.Delay(40,token);
             if (popup is null) throw new InvalidOperationException("The actual toolbar More popup did not appear.");
             string title=MainWindow.L("Managed Temporary Space (experimental)","托管临时空间（实验性）");
-            if (popup.Items.OfType<MenuItem>().Any(item=>Equals(item.Header,title))!=expected)
+            if (NativeMenuTree.Items(popup).Any(item=>Equals(item.Header,title))!=expected)
                 throw new InvalidOperationException("Managed menu exposure did not match the normal/private window boundary.");
             Console.WriteLine($"PASS real toolbar More popup: experimental managed entry visible={expected}");
         }

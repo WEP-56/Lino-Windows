@@ -178,7 +178,9 @@ static partial class Program
         {
             if (window?.IsLoaded == true) window.Close();
             profile?.Dispose();
-            try { Directory.Delete(dir, recursive: true); } catch (IOException) { }
+            try { Directory.Delete(dir, recursive: true); }
+            catch (IOException) { Console.WriteLine("Disposable favorites profile still in use by WebView2."); }
+            catch (UnauthorizedAccessException) { Console.WriteLine("Disposable favorites profile still in use by WebView2."); }
         }
     }
 }

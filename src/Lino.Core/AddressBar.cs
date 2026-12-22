@@ -8,6 +8,7 @@ public static partial class AddressBar
         ["Google"] = "https://www.google.com/search?q=",
         ["DuckDuckGo"] = "https://duckduckgo.com/?q=",
         ["Bing"] = "https://www.bing.com/search?q=",
+        ["Baidu"] = "https://www.baidu.com/s?wd=",
         ["Kagi"] = "https://kagi.com/search?q=",
         ["YouTube"] = "https://www.youtube.com/results?search_query=",
         ["ChatGPT"] = "https://chatgpt.com/?q=",

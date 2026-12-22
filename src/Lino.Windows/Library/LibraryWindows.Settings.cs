@@ -19,12 +19,23 @@ internal static partial class LibraryWindows
         string general=L("General","通用"), spaces=L("Spaces","空间"), shortcuts=L("Shortcuts","快捷键"), search=L("Search","搜索");
         var tabs=new Dictionary<string,Action>();
         var selectedSpace=space;
+        Func<bool>? proxyDraftDirty=null;
+        bool DiscardProxyDraft()
+        {
+            if(proxyDraftDirty?.Invoke()==true &&
+                MessageBox.Show(w,L("Discard unsaved proxy edits?","放弃未保存的代理修改？"),
+                    L("Unsaved changes","未保存的修改"),MessageBoxButton.YesNo,MessageBoxImage.Question,
+                    MessageBoxResult.No)!=MessageBoxResult.Yes)return false;
+            proxyDraftDirty=null;return true;
+        }
+        w.Closing+=(_,e)=>{if(!DiscardProxyDraft())e.Cancel=true;};
         void Save() => owner.SaveLibraryPreferences(broadcast:true);
         void SaveSpace() { onSaved(); }
         void Section(string key,string name,string icon,Action render)
         {
             void Select()
             {
+                if(!DiscardProxyDraft())return;
                 if(settings.SettingsSection!=key){settings.SettingsSection=key;owner.SaveLibraryPreferences(broadcast:false);}
                 render();
             }
@@ -40,8 +51,8 @@ internal static partial class LibraryWindows
         }
         void Heading(StackPanel list,string name)
         {
-            var t=Label(name,16,true); t.Margin=new Thickness(0,list.Children.Count==0 ? 0 : 22,0,8);
-            AutomationProperties.SetHeadingLevel(t,AutomationHeadingLevel.Level2); list.Children.Add(t);
+            var t=Label(name,13,true); t.Margin=new Thickness(0,list.Children.Count==0 ? 0 : 20,0,6);
+            AutomationProperties.SetHeadingLevel(t,AutomationHeadingLevel.Level2); if(list.Children.Count>0){var divider=new Border{Height=1,Margin=new Thickness(0,7,0,0)};divider.SetResourceReference(Border.BackgroundProperty,"LinoSeparator");list.Children.Add(divider);} list.Children.Add(t);
         }
         void Hint(StackPanel list,string description)
         {
@@ -207,12 +218,14 @@ internal static partial class LibraryWindows
             p.Children.Add(SettingsCard(explanation,toggle,"Lock"));
             Hint(p,L("Turning off local access stops the listener. Any settings you pasted into your MCP client stay there.",
                 "关闭本机访问会停止监听。已粘贴到 MCP 客户端的配置不会被移除。"));
-            p.Children.Add(SettingsCard(focusExplanation,focus,"Sidebar"));
-            p.Children.Add(SettingsCard(findExplanation,find,"Search"));
-            p.Children.Add(SettingsCard(closeExplanation,close,"Close"));
-            p.Children.Add(SettingsCard(blankExplanation,blank,"Add"));
-            p.Children.Add(SettingsCard(draftExplanation,draft,"Link"));
-            p.Children.Add(SettingsCard(pageExplanation,pageActions,"Search"));
+            var permissions=new StackPanel();
+            permissions.Children.Add(SettingsCard(focusExplanation,focus,"Sidebar"));
+            permissions.Children.Add(SettingsCard(findExplanation,find,"Search"));
+            permissions.Children.Add(SettingsCard(closeExplanation,close,"Close"));
+            permissions.Children.Add(SettingsCard(blankExplanation,blank,"Add"));
+            permissions.Children.Add(SettingsCard(draftExplanation,draft,"Link"));
+            permissions.Children.Add(SettingsCard(pageExplanation,pageActions,"Search"));
+            p.Children.Add(new Expander{Header=L("Available actions","可请求的操作"),Content=permissions,Margin=new Thickness(0,6,0,5)});
             Heading(p,L("Agent workspace","Agent 工作空间"));
             var currentChoice=new AgentWorkspaceChoice(null,L("Current normal Space","当前普通空间"));
             var workspaceChoices=new List<AgentWorkspaceChoice>{currentChoice};
@@ -332,15 +345,15 @@ internal static partial class LibraryWindows
                         if(value==inherit)target.Preferences.Remove(key);else target.Preferences[key]=value;
                         SaveSpace();
                     };
-                    detail.Children.Add(SettingsCard(FormField(label,pick)));
+                    pick.MaxWidth=180;detail.Children.Add(SettingsCard(Label(label,13),pick));
                 }
                 PickSpaceEngine(false);PickSpaceEngine(true);
-                Heading(detail,L("Environment and privacy","环境与隐私"));
+                Heading(detail,L("Network proxy and isolation","网络代理与独立隔离环境"));
                 Hint(detail,Pref(target,BrowserPrivacy.Ads,true)?L("Ad request blocking is on.","广告请求拦截已启用。"):L("Ad request blocking is off.","广告请求拦截未启用。"));
                 var edit=Button(L("Privacy and connection settings…","隐私与连接设置…"),()=>{
                     if(Lino.Windows.Privacy.SpacePrivacyDialog.Edit(w,target,settings.SavedProxies,owner.SpaceSettingsTargets,owner.SaveNamedProxies,owner.RequiresSpaceProxyRestart)){SaveSpace();RenderDetail(target);}
                 });
-                edit.HorizontalAlignment=HorizontalAlignment.Left;detail.Children.Add(SettingsCard(edit));
+                edit.Content="›";edit.Width=34;edit.MinHeight=28;detail.Children.Add(SettingsCard(Label(L("Privacy and connection settings","隐私与连接设置"),13),edit));
                 Heading(detail,L("Clear data","清除数据"));
                 Hint(detail,L("These actions only affect the selected Space.","这些操作只影响选中的空间。"));
                 var history=Button(L("Clear history…","清除历史记录…"),()=>{
@@ -349,7 +362,7 @@ internal static partial class LibraryWindows
                     store.ClearHistory(target.Id);
                     MessageBox.Show(w,L("Browsing history cleared.","浏览历史已清除。"),L("History","历史记录"));
                 });
-                history.HorizontalAlignment=HorizontalAlignment.Left;detail.Children.Add(history);
+                history.HorizontalAlignment=HorizontalAlignment.Left;history.Content="›";history.Width=34;detail.Children.Add(SettingsCard(Label(L("Clear history","清除历史记录"),13),history));
                 AddClearProfileButton(detail,w,owner,target,L("Clear cookies…","清除 Cookie…"),CoreWebView2BrowsingDataKinds.Cookies,
                     L($"Clear cookies in {target.Name}? Sites may sign you out.",$"清除 {target.Name} 的 Cookie？该空间的网站可能会退出登录。"));
                 AddClearProfileButton(detail,w,owner,target,L("Clear cache…","清除缓存…"),CoreWebView2BrowsingDataKinds.DiskCache,
@@ -357,8 +370,10 @@ internal static partial class LibraryWindows
                 AddClearProfileButton(detail,w,owner,target,L("Clear website storage…","清除网站存储…"),CoreWebView2BrowsingDataKinds.AllDomStorage,
                     L($"Clear websites' local data in {target.Name}, including offline data? Cookies and the network cache are kept, but some sites may still sign you out.",
                       $"清除 {target.Name} 中网站在本机保存的数据（包括离线数据）？Cookie 和网络缓存会保留，但部分网站仍可能退出登录。"));
-                AddClearHostCookies(detail,w,owner,target);
-                AddResetMediaPermissionButton(detail,w,owner,target);
+                var advancedData=new StackPanel();
+                AddClearHostCookies(advancedData,w,owner,target);
+                AddResetMediaPermissionButton(advancedData,w,owner,target);
+                detail.Children.Add(new Expander{Header=L("Website-specific data and permissions","网站数据与权限"),Content=advancedData,Margin=new Thickness(0,8,0,4)});
                 view.ScrollToHome();
             }
             foreach(var candidate in owner.SpaceSettingsTargets)
@@ -403,25 +418,60 @@ internal static partial class LibraryWindows
         }
         Section("general",general,"Settings",General); Section("spaces",spaces,"Sidebar",Spaces);
         var proxies=L("Proxies","代理");
-        Section("proxies",proxies,"Globe",()=>{
-            var p=Open(proxies,L("Manage the shared catalog. Each Space keeps its own proxy route.",
-                "集中管理代理配置；每个空间仍单独选择代理路由。"));
-            var manage=Button(L("Manage saved proxies…","管理已保存的代理…"),()=>
-                Lino.Windows.Privacy.ProxyProfilePicker.EditCatalog(w,()=>settings.SavedProxies,
-                    ()=>owner.SpaceSettingsTargets,()=>settings.SavedHttpChains ?? [],owner.SaveNamedProxyCatalog));
-            manage.HorizontalAlignment=HorizontalAlignment.Left;
-            p.Children.Add(SettingsCard(manage));
-            p.Children.Add(SettingsCard(Button(L("Saved subscription sources…","已保存订阅源…"),
-                ()=>owner.OpenSavedProxySubscriptions(w)),glyph:"Globe"));
-            p.Children.Add(SettingsCard(Button(L("Saved advanced proxy nodes…","已保存高级代理节点…"),
-                ()=>owner.OpenSavedManagedProxyNodes(w)),glyph:"Lock"));
-            if(owner.OffersMixedChains)p.Children.Add(SettingsCard(Button(L("Saved HTTP/VLESS pairs…","已保存 HTTP/VLESS 双跳链…"),()=>owner.OpenSavedMixedChains(w)),glyph:"Globe"));
-            var chains=Button(L("Manage saved HTTP pairs…","管理已保存的 HTTP 代理组合…"),()=>
-                Lino.Windows.Privacy.SavedHttpProxyChainDialog.Edit(w,()=>settings.SavedProxies,
-                    ()=>settings.SavedHttpChains ?? [],owner.SaveNamedHttpPairs));
-            chains.HorizontalAlignment=HorizontalAlignment.Left;
-            p.Children.Add(SettingsCard(chains));
-        });
+        string proxyPane="nodes";
+        void Proxies()
+        {
+            var p=Open(proxies,L("Manage proxy nodes. Enable them for each Space in Space settings or the browser menu.",
+                "管理代理节点，在空间设置或右上角菜单中按空间启用。"));
+            var segment=new StackPanel{Orientation=Orientation.Horizontal,Margin=new Thickness(0,0,0,10)};
+            foreach(var choice in new[]{(Key:"nodes",Title:L("Nodes","节点")),(Key:"chains",Title:L("Chains","链式")),(Key:"bypass",Title:L("Bypass","绕过"))})
+            {
+                var key=choice.Key;
+                var command=Button(choice.Title,()=>{if(proxyPane==key||!DiscardProxyDraft())return;proxyPane=key;Proxies();});
+                command.Padding=new Thickness(14,3,14,3);command.MinHeight=28;
+                command.Margin=new Thickness(0,0,4,0);
+                if(proxyPane==key)command.SetResourceReference(Control.BackgroundProperty,"LinoStateSelected");
+                else command.Background=System.Windows.Media.Brushes.Transparent;
+                AutomationProperties.SetAutomationId(command,key switch{"nodes"=>"ProxyPaneNodes","chains"=>"ProxyPaneChains",_=>"ProxyPaneBypass"});
+                AutomationProperties.SetItemStatus(command,proxyPane==key?L("Selected","已选"):"");
+                segment.Children.Add(command);
+            }
+            p.Children.Add(segment);
+            if(proxyPane=="nodes")
+            {
+                Heading(p,L("Manual nodes","手动节点"));
+                Hint(p,L("Select a row to edit or remove it. Changes are a draft until saved. Switching panes or leaving settings asks before discarding the draft.",
+                    "选中节点即可编辑或删除；点击保存后才会应用修改。切换分组或离开设置前会确认是否放弃草稿。"));
+                Lino.Windows.Privacy.ProxyProfilePicker.RenderCatalog(w,p,()=>settings.SavedProxies,
+                    ()=>owner.SpaceSettingsTargets,()=>settings.SavedHttpChains??[],owner.SaveNamedProxyCatalog,()=>{proxyDraftDirty=null;Proxies();},dirty=>proxyDraftDirty=dirty);
+                Heading(p,L("Subscriptions","订阅"));
+                p.Children.Add(NavigationRow(L("Subscription sources","订阅源"),L("Add, refresh or remove saved sources.","添加、刷新或删除已保存的订阅。"),()=>{if(!DiscardProxyDraft())return;owner.OpenSavedProxySubscriptions(w);Proxies();},"Globe"));
+                Heading(p,L("Advanced protocols","高级协议"));
+                p.Children.Add(NavigationRow(L("Protected proxy nodes","受保护的代理节点"),L("VLESS, VMess, Shadowsocks, Trojan and Hysteria2.","VLESS、VMess、Shadowsocks、Trojan 与 Hysteria2。"),()=>{if(!DiscardProxyDraft())return;owner.OpenSavedManagedProxyNodes(w);Proxies();},"Lock"));
+            }
+            else if(proxyPane=="chains")
+            {
+                Heading(p,L("HTTP pairs","HTTP 链式代理"));
+                var pairs=settings.SavedHttpChains??[];
+                if(pairs.Count==0)Hint(p,L("No saved HTTP pairs.","未保存 HTTP 链式代理。"));
+                foreach(var pair in pairs)p.Children.Add(SettingsCard(Label(pair.Name,13,true)));
+                p.Children.Add(NavigationRow(L("Manage HTTP pairs","管理 HTTP 链式代理"),L("Choose an entry and an exit proxy.","选择入口与出口节点。"),()=>{
+                    Lino.Windows.Privacy.SavedHttpProxyChainDialog.Edit(w,()=>settings.SavedProxies,
+                        ()=>settings.SavedHttpChains??[],owner.SaveNamedHttpPairs);Proxies();
+                },"Globe"));
+                if(owner.OffersMixedChains)p.Children.Add(NavigationRow(L("HTTP/VLESS pairs","HTTP/VLESS 链式代理"),L("Advanced protected route.","受保护的高级路由。"),()=>{owner.OpenSavedMixedChains(w);Proxies();},"Lock"));
+            }
+            else
+            {
+                Heading(p,L("Direct exceptions","直连例外"));
+                Hint(p,L("Direct exceptions belong to a fixed-route Space, not the shared proxy catalog. A listed domain connects directly and may expose your network address.",
+                    "直连例外只属于使用固定路由的空间。列出的域名将直连，可能暴露网络地址。"));
+                p.Children.Add(NavigationRow(L("Space privacy and connection settings","空间的隐私与连接设置"),selectedSpace.Name,()=>{
+                    tabs["spaces"]();
+                },"Sidebar"));
+            }
+        }
+        Section("proxies",proxies,"Globe",Proxies);
         var passwords=L("Passwords","密码");
         Section("passwords",passwords,"Lock",()=>{
             var p=Open(passwords,L("Manage the current Space’s native browser password and form settings.","管理当前空间的浏览器密码和表单设置。"));
@@ -435,13 +485,16 @@ internal static partial class LibraryWindows
             Hint(p,L("Changes apply on the next navigation. Turning off password saving does not remove saved passwords or stop their suggestions.","更改在下次导航时生效。关闭密码保存不会删除已保存的密码，也不会停止推荐这些密码。"));
             Hint(p,L("Import and manually reveal entries in the separate local vault. It is not the browser password manager.",
                 "可以在独立的本地保管库中导入并手动显示密码；它与浏览器密码管理独立。"));
-            p.Children.Add(SettingsCard(Button(L("Open local password vault…","打开本地密码保管库…"),()=>owner.OpenLocalPasswordVault(w,space)),glyph:"Lock"));
+            p.Children.Add(NavigationRow(L("Local password vault","本地密码保管库"),L("Separate from the native browser password store.","与浏览器原生密码存储独立。"),()=>owner.OpenLocalPasswordVault(w,space),"Lock"));
+            Heading(p,L("Clear browser data","清除浏览器数据"));
             AddClearProfileButton(p,w,owner,space,L("Clear browser-saved passwords…","清除浏览器已保存的密码…"),CoreWebView2BrowsingDataKinds.PasswordAutosave,
                 L($"Permanently delete browser-saved passwords in {space.Name}? This does not delete local vault entries, passkeys or your website accounts.", $"永久删除 {space.Name} 中由浏览器保存的密码？这不会删除本地保管库记录、通行密钥或网站账户。"));
             AddClearProfileButton(p,w,owner,space,L("Clear saved form data…","清除已保存的表单数据…"),CoreWebView2BrowsingDataKinds.GeneralAutofill,
                 L($"Permanently delete saved form data in {space.Name}, including addresses and payment details? Passwords and other Spaces are unaffected.", $"永久删除 {space.Name} 中已保存的表单数据（包括地址和付款信息）？不会影响密码或其他空间。"));
         });
-        Section("extensions",L("Extensions","扩展"),"Globe",()=>RenderControlledExtensions(w,Open(L("Extensions","扩展"),L("Install local extensions and manage Space access.","安装本地扩展并管理空间访问权限。")),owner));Section("shortcuts",shortcuts,"\uE765",Shortcuts);Section("search",search,"Search",Search);Section("agent",L("Agent","Agent"),"\uE7F4",Agent);
+        Section("shortcuts",shortcuts,"\uE765",Shortcuts);Section("search",search,"Search",Search);
+        Section("extensions",L("Extensions","扩展"),"Globe",()=>RenderControlledExtensions(w,Open(L("Extensions","扩展"),L("Install local extensions and manage Space access.","安装本地扩展并管理空间访问权限。")),owner));
+        Section("agent",L("Agent","Agent"),"\uE7F4",Agent);
         tabs.GetValueOrDefault(settings.SettingsSection??"general",tabs["general"])();w.ShowDialog();
     }
 }

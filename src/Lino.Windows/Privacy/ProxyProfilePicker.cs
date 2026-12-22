@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using Lino.Core;
 using Lino.Core.Privacy;
 using static Lino.Windows.MainWindow;
@@ -10,10 +11,10 @@ namespace Lino.Windows.Privacy;
 /// <summary>Edits a draft of the user's named HTTP(S)/SOCKS endpoints; no credential fields.</summary>
 internal sealed class ProxyProfilePicker
 {
-    private sealed record Option(string Label,Guid? Id,bool System = false);
+    private sealed record Option(string Label,Guid? Id,bool System = false,string Endpoint = "");
     private readonly Window owner;
     private readonly bool catalogOnly;
-    private readonly ComboBox options;
+    private readonly Selector options;
     private readonly TextBox endpoint;
     private readonly TextBlock routeSummary;
     private readonly Guid? initialProfile;
@@ -31,50 +32,104 @@ internal sealed class ProxyProfilePicker
     public IReadOnlyList<SavedProxyProfile> Profiles => draft;
 
     public ProxyProfilePicker(Window owner,Panel panel,IReadOnlyDictionary<string,string> prefs,IReadOnlyList<SavedProxyProfile> existing,IReadOnlyList<SpaceState> spaces,bool catalogOnly=false,
-        IReadOnlyList<SavedHttpProxyChain>? existingPairs=null)
+        IReadOnlyList<SavedHttpProxyChain>? existingPairs=null,bool quickRouteOnly=false)
     {
         this.owner = owner; this.spaces = spaces; this.catalogOnly=catalogOnly; draft = [..existing];
         pairDraft=[..(existingPairs ?? [])];
-        options = new ComboBox { DisplayMemberPath = nameof(Option.Label), MinHeight = 30, Margin = new Thickness(0,6,0,4) };
+        options = catalogOnly
+            ? ToolWindow.CompactList(300)
+            : new ComboBox { DisplayMemberPath=nameof(Option.Label),MinHeight=30,Margin=new Thickness(0,6,0,4) };
+        if(catalogOnly && options is ListBox list)
+        {
+            AutomationProperties.SetAutomationId(list,"ProxyCatalogList");
+            list.Margin=new Thickness(0,4,0,6);
+            var item=new FrameworkElementFactory(typeof(StackPanel));
+            item.SetValue(FrameworkElement.MarginProperty,new Thickness(0));
+            var title=new FrameworkElementFactory(typeof(TextBlock));
+            title.SetValue(TextBlock.FontSizeProperty,13.0);
+            title.SetValue(TextBlock.FontWeightProperty,FontWeights.SemiBold);
+            title.SetBinding(TextBlock.TextProperty,new System.Windows.Data.Binding(nameof(Option.Label)));
+            item.AppendChild(title);
+            var address=new FrameworkElementFactory(typeof(TextBlock));
+            address.SetValue(TextBlock.FontSizeProperty,11.0);
+            address.SetValue(TextBlock.TextWrappingProperty,TextWrapping.Wrap);
+            address.SetValue(UIElement.OpacityProperty,.72);
+            address.SetBinding(TextBlock.TextProperty,new System.Windows.Data.Binding(nameof(Option.Endpoint)));
+            item.AppendChild(address);
+            list.ItemTemplate=new DataTemplate(typeof(Option)){VisualTree=item};
+            list.MouseDoubleClick+=(_,_)=>{if(Selected is { } current)Edit(current);};
+        }
         AutomationProperties.SetName(options,catalogOnly?L("Saved proxy catalog","已保存的代理"):L("Proxy route","代理路由"));
         panel.Children.Add(options);
         endpoint = ToolWindow.Entry(L("Browser proxy endpoint","浏览器代理地址"),prefs.GetValueOrDefault(ProxyEndpoint.Preference) ?? "");
         panel.Children.Add(endpoint);
         routeSummary=ToolWindow.Label("",12,muted:true);panel.Children.Add(routeSummary);
-        var row = new WrapPanel { Margin = new Thickness(0,4,0,0) };
-        var add = ToolWindow.Button(L("Add saved proxy…","添加代理配置…"),()=>Edit(null)); row.Children.Add(add);
-        var import=ToolWindow.Button(L("Paste endpoints…","粘贴导入代理…"),Import);
+        var row = new WrapPanel { Margin=new Thickness(0,3,0,5) };
+        var add = ToolWindow.Button(L("+ New node","+ 新建节点"),()=>Edit(null));
+        var import=ToolWindow.Button(L("Bulk import…","批量导入…"),Import);
         AutomationProperties.SetAutomationId(import,"ProxyCatalogImport");
-        row.Children.Add(import);
         if(catalogOnly)
         {
-            var remote=ToolWindow.Button(L("Fetch HTTPS subscription…","读取 HTTPS 订阅…"),()=>
+            var menu=new ContextMenu { Placement=PlacementMode.Bottom };
+            MenuItem Command(string caption,Action action,string? automationId=null)
+            {
+                var item=new MenuItem{Header=caption};
+                if(automationId!=null)AutomationProperties.SetAutomationId(item,automationId);
+                item.Click+=(_,_)=>action();
+                menu.Items.Add(item);
+                return item;
+            }
+            Command(L("New node","新建节点"),()=>Edit(null));
+            Command(L("Bulk import…","批量导入…"),Import,"ProxyCatalogImport");
+            Command(L("Fetch subscription…","获取订阅…"),()=>
             {
                 var added=RemoteProxySubscriptionDialog.Choose(owner,draft);
                 if(added is null) return;
                 var previous=Current;
                 draft.AddRange(added);
                 Populate(previous?.Id,previous==system);
+            },"ProxyRemoteSubscription");
+            var addMenu=ToolWindow.Button(L("+ Add ▾","+ 添加 ▾"),()=>{
+                menu.IsOpen=true;
             });
-            AutomationProperties.SetAutomationId(remote,"ProxyRemoteSubscription");
-            row.Children.Add(remote);
+            AutomationProperties.SetAutomationId(addMenu,"ProxyCatalogAdd");
+            addMenu.ContextMenu=menu;menu.PlacementTarget=addMenu;
+            row.Children.Add(addMenu);
         }
-        edit = ToolWindow.Button(L("Edit saved proxy…","编辑代理配置…"),()=> { if (Selected is { } current) Edit(current); }); row.Children.Add(edit);
-        remove = ToolWindow.Button(L("Remove saved proxy","移除代理配置"),Remove); row.Children.Add(remove);
-        testReachability=ToolWindow.Button(L("Check TCP reachability","测试 TCP 连通性"),async()=>await CheckReachabilityAsync());
-        testReachability.ToolTip=L("Connects only to this proxy address. Does not send traffic through it.",
-            "只连接当前代理地址，不通过它访问任何网站。");
-        if (!catalogOnly) row.Children.Add(testReachability);
-        foreach(var button in row.Children.OfType<Button>())
+        else { row.Children.Add(add); row.Children.Add(import); }
+        edit=ToolWindow.CompactAction("✎",L("Edit node…","编辑节点…"),()=>{if(Selected is { } current)Edit(current);});
+        remove=ToolWindow.CompactAction("−",L("Remove node","移除节点"),Remove);
+        row.Children.Add(edit); row.Children.Add(remove);
+        if(quickRouteOnly){add.Visibility=import.Visibility=edit.Visibility=remove.Visibility=Visibility.Collapsed;}
+        if(catalogOnly)
         {
-            button.SetResourceReference(Control.BackgroundProperty,"LinoSurfaceInset");
-            button.Margin=new Thickness(0,3,6,2);
+            var menu=new ContextMenu();
+            var editItem=new MenuItem{Header=L("Edit node…","编辑节点…")};
+            editItem.Click+=(_,_)=>{if(Selected is { } current)Edit(current);};
+            var removeItem=new MenuItem{Header=L("Remove node","移除节点")};
+            removeItem.Click+=(_,_)=>Remove();
+            menu.Items.Add(editItem); menu.Items.Add(new Separator()); menu.Items.Add(removeItem);
+            menu.Opened+=(_,_)=>editItem.IsEnabled=removeItem.IsEnabled=Selected!=null;
+            options.ContextMenu=menu;
+            options.PreviewMouseRightButtonDown+=(_,e)=>{
+                for(DependencyObject? child=e.OriginalSource as DependencyObject;child!=null;)
+                {
+                    if(child is ListBoxItem selected){selected.IsSelected=true;break;}
+                    child=child is System.Windows.Media.Visual or System.Windows.Media.Media3D.Visual3D
+                        ? System.Windows.Media.VisualTreeHelper.GetParent(child) : LogicalTreeHelper.GetParent(child);
+                }
+            };
         }
+        testReachability=ToolWindow.CompactAction("↗",L("Check TCP reachability","测试 TCP 连通性"),async()=>await CheckReachabilityAsync());
+        testReachability.ToolTip=L("Connects only to this proxy address. Does not send traffic through it.",
+            "只连接当前代理地址，不通过代理访问任何网站。");
+        if(!catalogOnly)row.Children.Add(testReachability);
+        foreach(var action in row.Children.OfType<Button>()){action.Margin=new Thickness(0,0,5,3);action.MinHeight=28;action.Padding=new Thickness(8,3,8,3);}
         panel.Children.Add(row);
         reachabilityStatus=ToolWindow.Label("",12,muted:true); panel.Children.Add(reachabilityStatus);
         AutomationProperties.SetLiveSetting(reachabilityStatus,AutomationLiveSetting.Polite);
         reachabilityStatus.Visibility=Visibility.Collapsed;
-        owner.Closed+=(_,_)=>reachabilityCheck?.Cancel();
+        options.Unloaded+=(_,_)=>reachabilityCheck?.Cancel();
         endpoint.TextChanged+=(_,_)=>InvalidateReachability();
         options.SelectionChanged += (_,_)=>Refresh();
         if (prefs.TryGetValue(SavedProxyProfiles.Preference,out var refText)) {
@@ -93,6 +148,45 @@ internal sealed class ProxyProfilePicker
         Func<IReadOnlyList<SavedProxyProfile>,IReadOnlyList<SavedHttpProxyChain>,bool> saveCatalog,
         IReadOnlyList<SavedProxyProfile> preview)
     {
+        string caption=L("Manage saved proxies","管理已保存的代理");
+        var dialog=new Window { Title=caption, Owner=owner, ShowInTaskbar=false, Width=590, Height=510,
+            MinHeight=360, MinWidth=440, WindowStartupLocation=WindowStartupLocation.CenterOwner };
+        ToolWindowAppearance.Apply(dialog);
+        var body=new StackPanel();
+        dialog.Content=ToolWindow.DialogContent(ToolWindow.Scroller(body));
+        body.Children.Add(ToolWindow.Label(caption,19,true));
+        var hint=ToolWindow.Label(L("Manage saved endpoints here. Choose which one a Space uses in that Space’s settings.",
+            "在这里管理已保存的代理地址；要选择某个空间使用的代理，请在该空间的设置中选择。"),12,muted:true);
+        hint.TextWrapping=TextWrapping.Wrap;
+        body.Children.Add(hint);
+        bool quit=false;
+        if(!BuildCatalogEditor(dialog,body,readCatalog,readSpaces,readPairs,saveCatalog,preview,
+            (saved,restart)=>{quit=restart;dialog.DialogResult=saved;}))
+            return;
+        if(dialog.ShowDialog()==true && quit)
+            owner.Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Send,new Action(()=>Application.Current.Shutdown()));
+    }
+
+    // Settings uses this same editor and draft transaction directly. Switching
+    // panes or cancelling discards the draft; no proxies activate automatically.
+    internal static void RenderCatalog(Window owner,Panel panel,Func<IReadOnlyList<SavedProxyProfile>> readCatalog,
+        Func<IReadOnlyList<SpaceState>> readSpaces,Func<IReadOnlyList<SavedHttpProxyChain>> readPairs,
+        Func<IReadOnlyList<SavedProxyProfile>,IReadOnlyList<SavedHttpProxyChain>,bool> saveCatalog,Action rerender,Action<Func<bool>> registerDirty)
+    {
+        BuildCatalogEditor(owner,panel,readCatalog,readSpaces,readPairs,saveCatalog,[],
+            (saved,restart)=>{
+                registerDirty(()=>false);
+                if(saved && restart)
+                    owner.Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Send,new Action(()=>Application.Current.Shutdown()));
+                else rerender();
+            },registerDirty);
+    }
+
+    private static bool BuildCatalogEditor(Window dialog,Panel body,Func<IReadOnlyList<SavedProxyProfile>> readCatalog,
+        Func<IReadOnlyList<SpaceState>> readSpaces,Func<IReadOnlyList<SavedHttpProxyChain>> readPairs,
+        Func<IReadOnlyList<SavedProxyProfile>,IReadOnlyList<SavedHttpProxyChain>,bool> saveCatalog,
+        IReadOnlyList<SavedProxyProfile> preview,Action<bool,bool> finish,Action<Func<bool>>? registerDirty=null)
+    {
         var before=readCatalog().ToArray();
         var beforePairs=readPairs().ToArray();
         var initial=before.ToList();
@@ -108,22 +202,12 @@ internal sealed class ProxyProfilePicker
         }
         catch(Exception validationError) when(validationError is FormatException or ArgumentException)
         {
-            MessageBox.Show(owner,L("The proxy catalog changed. Refresh again before adding these nodes.",
+            MessageBox.Show(dialog,L("The proxy catalog changed. Refresh again before adding these nodes.",
                 "代理目录已变化，请重新刷新后添加条目。"),L("Proxy catalog","代理目录"),MessageBoxButton.OK,MessageBoxImage.Warning);
-            return;
+            return false;
         }
-        string caption=L("Manage saved proxies","管理已保存的代理");
-        var dialog=new Window { Title=caption, Owner=owner, ShowInTaskbar=false, Width=530, Height=440,
-            MinHeight=360, MinWidth=440, WindowStartupLocation=WindowStartupLocation.CenterOwner };
-        ToolWindowAppearance.Apply(dialog);
-        var body=new StackPanel();
-        dialog.Content=ToolWindow.DialogContent(ToolWindow.Scroller(body));
-        body.Children.Add(ToolWindow.Label(caption,24,true));
-        var hint=ToolWindow.Label(L("Manage saved endpoints here. Choose which one a Space uses in that Space’s settings.",
-            "在这里管理已保存的代理地址；要选择某个空间使用的代理，请在该空间的设置中选择。"),12,muted:true);
-        hint.TextWrapping=TextWrapping.Wrap;
-        body.Children.Add(hint);
         var picker=new ProxyProfilePicker(dialog,body,new Dictionary<string,string>(),initial,readSpaces(),catalogOnly:true,existingPairs:beforePairs);
+        registerDirty?.Invoke(()=>!before.SequenceEqual(picker.Profiles)||!beforePairs.SequenceEqual(picker.pairDraft));
         if(preview.Count>0)
             body.Children.Add(ToolWindow.Label(L($"{preview.Count} refreshed endpoints are only in this draft. Save to keep them; Cancel discards them.",
                 $"{preview.Count} 个刷新后的地址仅在当前草稿中。保存后保留，取消则丢弃。"),12,muted:true));
@@ -141,20 +225,19 @@ internal sealed class ProxyProfilePicker
                 pairs:includePairs.IsChecked==true?readPairs():null)));
         exportRow.ToolTip=L("Exports saved entries only. Unsaved edits and Space routes are not exported.",
             "仅导出已保存条目，不导出未保存的修改或空间路由。");
-        body.Children.Add(exportRow);
+        body.Children.Add(new Expander{Header=L("Export saved catalog","导出已保存的目录"),Content=exportRow,Margin=new Thickness(0,8,0,4)});
         var error=ToolWindow.Label("",12,muted:true);
         error.TextWrapping=TextWrapping.Wrap;
         error.SetResourceReference(TextBlock.ForegroundProperty,"LinoDangerText");
         body.Children.Add(error);
         var buttons=new DockPanel { LastChildFill=false, Margin=new Thickness(0,10,0,0) };
-        var cancel=ToolWindow.Button(L("Cancel","取消"),()=>dialog.DialogResult=false);cancel.IsCancel=true;
+        var cancel=ToolWindow.Button(L("Cancel","取消"),()=>finish(false,false));if(dialog is not ToolWindow)cancel.IsCancel=true;
         DockPanel.SetDock(cancel,Dock.Left);buttons.Children.Add(cancel);
-        bool quit=false;
         var save=ToolWindow.Button(L("Save","保存"),()=>{
             var after=picker.Profiles.ToArray();
             var afterPairs=picker.pairDraft.ToArray();
             var importedPairs=afterPairs.Except(beforePairs).ToArray();
-            if (before.SequenceEqual(after) && importedPairs.Length==0) { dialog.DialogResult=true; return; }
+            if (before.SequenceEqual(after) && importedPairs.Length==0) { finish(true,false); return; }
             var removed=before.Select(p=>p.Id).Except(after.Select(p=>p.Id)).ToArray();
             bool ValidateLive(out bool needsRestart)
             {
@@ -209,15 +292,13 @@ internal sealed class ProxyProfilePicker
                 error.Text=L("The saved proxy list could not be updated.","代理配置未能保存。");
                 return;
             }
-            quit=stillNeedsRestart;
-            dialog.DialogResult=true;
+            finish(true,stillNeedsRestart);
         });
         save.IsDefault=true;ToolWindow.Accent(save);
         AutomationProperties.SetAutomationId(save,"ProxyCatalogSave");
         AutomationProperties.SetAutomationId(cancel,"ProxyCatalogCancel");
         DockPanel.SetDock(save,Dock.Right);buttons.Children.Add(save);body.Children.Add(buttons);
-        if (dialog.ShowDialog()==true && quit)
-            owner.Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Send,new Action(()=>Application.Current.Shutdown()));
+        return true;
     }
 
     private static void ExportCatalog(Window owner,IReadOnlyList<SavedProxyProfile> catalog,bool includeNames,bool versioned=false,IReadOnlyList<SavedHttpProxyChain>? pairs=null)
@@ -288,6 +369,8 @@ internal sealed class ProxyProfilePicker
         }
     }
 
+    internal void SelectRoute(Guid? id,bool useSystem)=>Populate(id,useSystem);
+
     internal void FocusRoute()
     {
         options.BringIntoView();
@@ -301,7 +384,7 @@ internal sealed class ProxyProfilePicker
     private void Populate(Guid? id,bool systemMode=false)
     {
         var choice = catalogOnly ? new List<Option>() : new List<Option> { system,manual };
-        choice.AddRange(draft.OrderBy(p=>p.Name,StringComparer.CurrentCultureIgnoreCase).Select(p=>new Option(L("Saved · ","已保存 · ")+p.Name,p.Id)));
+        choice.AddRange(draft.OrderBy(p=>p.Name,StringComparer.CurrentCultureIgnoreCase).Select(p=>new Option(catalogOnly?p.Name:L("Saved · ","已保存 · ")+p.Name,p.Id,Endpoint:DisplayableEndpoint(p)??L("Invalid endpoint","代理地址无效"))));
         if (!catalogOnly && id is not null && !choice.Any(c=>c.Id==id)) { choice.Add(missing); id=Guid.Empty; }
         options.ItemsSource=choice;
         options.SelectedItem=catalogOnly ? choice.FirstOrDefault(c=>c.Id==id) ?? choice.FirstOrDefault()
@@ -314,7 +397,8 @@ internal sealed class ProxyProfilePicker
         endpoint.Visibility=Current==manual ? Visibility.Visible : Visibility.Collapsed;
         var selected=Selected;
         routeSummary.Text=selected==null ? "" : DisplayableEndpoint(selected) ?? L("Invalid endpoint","代理地址无效");
-        routeSummary.Visibility=selected!=null?Visibility.Visible:Visibility.Collapsed;
+        if(catalogOnly && draft.Count==0)routeSummary.Text=L("No saved nodes. Add or import one to get started.","尚无节点，可新建或导入。");
+        routeSummary.Visibility=(!catalogOnly && selected!=null)||(catalogOnly && draft.Count==0)?Visibility.Visible:Visibility.Collapsed;
         edit.IsEnabled=remove.IsEnabled=selected!=null;
         InvalidateReachability();
     }
@@ -386,7 +470,7 @@ internal sealed class ProxyProfilePicker
         ToolWindowAppearance.Apply(dialog);
         var body=new StackPanel();
         var sheet=ToolWindow.DialogContent(body);
-        body.Children.Add(ToolWindow.Label(caption,24,true));
+        body.Children.Add(ToolWindow.Label(caption,19,true));
         var guidance=ToolWindow.Label(L("Name an HTTP, HTTPS or SOCKS5 route so you can select it again in a Space.",
             "为 HTTP、HTTPS 或 SOCKS5 路由命名，以便在空间中复用。"),12,muted:true);
         guidance.Margin=new Thickness(0,4,0,16);body.Children.Add(guidance);

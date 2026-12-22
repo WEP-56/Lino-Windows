@@ -37,11 +37,18 @@ public partial class MainWindow
     {
         // Center within this browser lane, including its reserved caption area.
         // Under space pressure, favor editing width over perfect centering.
-        double caption=ReferenceEquals(Toolbar.Parent,ToolbarDock)?ToolbarDock.Margin.Right:0;
+        double caption=ReferenceEquals(Toolbar.Parent,ToolbarDock)?Math.Max(0,ToolbarDock.Margin.Right-ToolbarDock.Margin.Left):0;
         double navigation=NavButtons.ActualWidth+NavButtons.Margin.Left+NavButtons.Margin.Right;
         double actions=ToolbarActions.ActualWidth+ToolbarActions.Margin.Left+ToolbarActions.Margin.Right;
-        if(navigation>0&&actions>0)AddressCommandGroup.MaxWidth=620+navigation+actions;
-        var (left,right)=AddressCapsuleLayout.Insets(ToolbarLayout.ActualWidth,navigation,actions,caption);
+        bool expandedSidebar=ReferenceEquals(Toolbar.Parent,ToolbarDock)&&EffectiveSidebar&&!fullscreen;
+        double maxField=AddressCapsuleLayout.MaxAddressWidth(expandedSidebar);
+        if(AddressWell.MaxWidth!=maxField)AddressWell.MaxWidth=maxField;
+        if(navigation>0&&actions>0)
+        {
+            double maxGroup=maxField+navigation+actions;
+            if(AddressCommandGroup.MaxWidth!=maxGroup)AddressCommandGroup.MaxWidth=maxGroup;
+        }
+        var (left,right)=AddressCapsuleLayout.Insets(ToolbarLayout.ActualWidth,navigation,actions,caption,expandedSidebar);
         var insets=new Thickness(left,0,right,0);
         if(AddressCommandGroup.Margin!=insets)AddressCommandGroup.Margin=insets;
     }
@@ -54,7 +61,7 @@ public partial class MainWindow
 
     private void CopyActiveAddress()
     {
-        if(Active is not {} tab)return;
+        if(Active is not {} tab||IsNewTab(tab))return;
         var (url,_)=LocalDetails(tab);
         if(string.IsNullOrWhiteSpace(url))return;
         bool copied;
@@ -74,23 +81,22 @@ public partial class MainWindow
         panel.ColumnDefinitions.Add(new ColumnDefinition());
         panel.ColumnDefinitions.Add(new ColumnDefinition{Width=GridLength.Auto});
         compactAddressField=new Button{HorizontalContentAlignment=HorizontalAlignment.Stretch,Padding=new Thickness(8,0,3,0)};
-        compactAddressField.SetResourceReference(StyleProperty,"ChromeButton");
+        compactAddressField.SetResourceReference(StyleProperty,"AddressFieldButton");
         compactAddressField.Click+=(_,_)=>OpenLauncher(edit:true);
         panel.Children.Add(compactAddressField);
         compactAddressCopy=IconButton("Link",L("Copy URL","复制网址"),CopyActiveAddress);
-        compactAddressCopy.Width=32;compactAddressCopy.Height=32;compactAddressCopy.MinHeight=0;
+        compactAddressCopy.Width=24;compactAddressCopy.Height=24;compactAddressCopy.MinHeight=0;
         compactAddressCopy.Margin=new Thickness(0,0,4,0);
         Grid.SetColumn(compactAddressCopy,1);panel.Children.Add(compactAddressCopy);
-        var well=Rounded(panel,"LinoSurfaceRaised",4);
-        well.BorderThickness=new Thickness(1);well.Margin=new Thickness(0,4,0,12);
-        well.SetResourceReference(Border.BorderBrushProperty,"LinoSeparator");
+        var well=new Border{Child=panel,CornerRadius=new CornerRadius(8),Margin=new Thickness(0,4,0,12)};
+        well.SetResourceReference(StyleProperty,"AddressRecess");
         BindLinkDrop(well);
         CompactAddressSlot.Children.Add(well);
     }
 
     private void RefreshAddressChrome(TabState? tab)
     {
-        var details=tab==null?default:LocalDetails(tab);
+        var details=IsHomePage(tab)?default:LocalDetails(tab!);
         bool showNotice=tab!=null&&addressFeedback is {} feedback&&feedback.Space==Space.Id&&feedback.Tab==tab.Id&&feedback.Url==details.Url;
         bool copied=showNotice&&addressFeedback!.Value.Copied;
         string? message=showNotice
@@ -127,11 +133,11 @@ public partial class MainWindow
         if(compactAddressField!=null)SetField(compactAddressField);
         AddressCopy.ToolTip=copyHint;
         AddressCopy.Content=Glyph(copied?"Check":"Link",14,"Secondary");
-        AddressCopy.Visibility=tab!=null&&AddressEdit.Visibility!=Visibility.Visible?Visibility.Visible:Visibility.Collapsed;
+        AddressCopy.Visibility=!IsHomePage(tab)&&AddressEdit.Visibility!=Visibility.Visible?Visibility.Visible:Visibility.Collapsed;
         if(compactAddressCopy!=null){
             compactAddressCopy.ToolTip=copyHint;
             compactAddressCopy.Content=Glyph(copied?"Check":"Link",14,"Secondary");
-            compactAddressCopy.Visibility=tab!=null?Visibility.Visible:Visibility.Collapsed;
+            compactAddressCopy.Visibility=!IsHomePage(tab)?Visibility.Visible:Visibility.Collapsed;
         }
         CaptionAddressFeedback.Text=message??"";
         CaptionAddressFeedback.Visibility=message!=null&&!AddressDisplay.IsVisible&&compactAddressField?.IsVisible!=true

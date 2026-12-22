@@ -10,7 +10,7 @@ public sealed partial class ControlledExtensionStore
 {
     static bool IsDigest(string? value) => value is { Length: 64 } && value.All(Uri.IsHexDigit);
     internal static bool IsNativeId(string? value) => value is { Length: 32 } && value.All(c => c is >= 'a' and <= 'p');
-    static bool IsBuiltInId(string id) => id is "dgiklkfkllikcanfonkcabmbdfmgleag" or "mhjfbmdgcfjbbpaeojofohoefgiehjai";
+    static bool IsBuiltInId(string id) => id is "dgiklkfkllikcanfonkcabmbdfmgleag" or "mhjfbmdgcfjbbpaeojofohoefgiehjai" or Lino.Windows.Privacy.WebRtcProfileExtension.Id;
     static void RejectReservedNativeId(string id)
     {
         if (id == NativeId || IsBuiltInId(id)) throw new InvalidDataException("This extension identity is reserved.");

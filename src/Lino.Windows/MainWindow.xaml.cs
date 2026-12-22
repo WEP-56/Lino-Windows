@@ -307,71 +307,124 @@ public partial class MainWindow : Window
                 else parent.Items.Add(item);
                 return item;
             }
-            Item("Add",L("New Tab","新建标签页"),OpenLauncher,"Ctrl+T");
             if(HasManagedPersistentLatch)
             {
+                Item("Add",L("New Tab","新建标签页"),OpenLauncher,"Ctrl+T");
                 menu.IsOpen=true;
                 return;
             }
-            Item("Tab",L("New Window","新建窗口"),NewBrowserWindow,"Ctrl+N");
-            Item("Lock",L("New Private Window","新建隐私窗口"),NewPrivateWindow,"Ctrl+Shift+N");
+            if(Active is { } currentTab)
+            {
+                var zoom=Item("Search",L("Zoom","缩放"),null);
+                zoom.StaysOpenOnClick=true;
+                var controls=new StackPanel{Orientation=Orientation.Horizontal};
+                var label=new TextBlock{MinWidth=76,VerticalAlignment=VerticalAlignment.Center,TextAlignment=TextAlignment.Center};
+                void UpdateZoom()=>label.Text=$"{Math.Round(scale.GetValueOrDefault(currentTab.Id,1)*100)}%";
+                void ChangeZoom(double delta,bool reset=false)
+                {
+                    if(Active?.Id!=currentTab.Id)return;
+                    Zoom(delta,reset);UpdateZoom();
+                }
+                var minus=ToolWindow.CompactAction("−",L("Zoom out","缩小"),()=>ChangeZoom(-.1));
+                var reset=ToolWindow.CompactAction("↺",L("Reset zoom","恢复默认缩放"),()=>ChangeZoom(0,true));
+                var plus=ToolWindow.CompactAction("+",L("Zoom in","放大"),()=>ChangeZoom(.1));
+                controls.Children.Add(minus);controls.Children.Add(label);controls.Children.Add(plus);controls.Children.Add(reset);
+                zoom.Header=controls;UpdateZoom();
+            }
             if(!privateMode)
             {
-                Item("Tab",L("New Temporary Space in a window","在新窗口创建临时空间"),NewTemporarySpace);
-                if(CanOfferManagedTemporarySpace)
-                    Item("Tab",L("Managed Temporary Space (experimental)","托管临时空间（实验性）"),NewManagedTemporarySpace);
+                var proxy=Item("Globe",L("Proxy for this Space…","此空间的代理…"),null);
+                var routeSpace=Space;
+                var prefs=routeSpace.Preferences;
+                var currentRoute=SavedProxyProfiles.EffectiveRoute(prefs,settings.SavedProxies);
+                var haveSaved=Guid.TryParse(prefs.GetValueOrDefault(SavedProxyProfiles.Preference),out var selectedId);
+                var systemSelected=!haveSaved&&!prefs.ContainsKey(ProxyEndpoint.Preference)&&!currentRoute.Broken;
+                proxy.InputGestureText=currentRoute.Broken?L("Unavailable","不可用"):systemSelected?L("System","系统"):
+                    haveSaved?settings.SavedProxies.FirstOrDefault(p=>p.Id==selectedId)?.Name??L("Unavailable","不可用"):L("Manual","手动");
+                void RouteItem(string label,Guid? id,bool useSystem,bool active)
+                {
+                    var choice=Item("Globe",label,()=>OpenSpaceProxySelection(routeSpace,id,useSystem),parent:proxy);
+                    choice.IsCheckable=true;choice.IsChecked=active;
+                }
+                RouteItem(L("Use system proxy settings","跟随系统代理"),null,true,systemSelected);
+                foreach(var node in settings.SavedProxies.OrderBy(n=>n.Name,StringComparer.CurrentCultureIgnoreCase))
+                    RouteItem(node.Name,node.Id,false,haveSaved&&selectedId==node.Id&&!currentRoute.Broken);
+                RouteItem(L("Manual endpoint…","手动代理地址…"),null,false,!haveSaved&&!systemSelected&&!currentRoute.Broken);
+                proxy.Items.Add(new Separator());
+                Item("Settings",L("Manage proxy nodes…","管理代理节点…"),()=>{
+                    settings.SettingsSection="proxies";SaveLibraryPreferences(broadcast:false);OpenSettings();
+                },parent:proxy);
+                Item("Settings",L("Privacy and connection settings…","隐私与连接设置…"),OpenSpaceProxy,parent:proxy);
+                if(!ExcludesPublicIntegrations)
+                    Item("Lock",L("Passwords","密码"),()=>{
+                        settings.SettingsSection="passwords";SaveLibraryPreferences(broadcast:false);OpenSettings();
+                    });
             }
-            Item("Reload",L("Reopen closed tab","恢复关闭的标签页"),Reopen,"Ctrl+Shift+T");
+            if(Active!=null)Item("Link",L("Copy URL","复制链接"),CopyActiveAddress,"Ctrl+Shift+C");
             menu.Items.Add(new Separator());
-            if(!privateMode)Item("History",L("History","历史记录"),()=>OpenLibrary("History"),"Ctrl+H");
-            if(!privateMode)Item("Bookmark",L("Bookmarks","书签"),()=>OpenLibrary("Bookmarks"),"Ctrl+Shift+O");
-            if(!privateMode)Item("Downloads",L("Downloads","下载"),()=>OpenLibrary("Downloads"),"Ctrl+J");
-            if(!ExcludesPublicIntegrations) Item("Globe",L("Extensions","扩展"),OpenExtensionSettings);
+            var browser=Item("Tab",L("Browser","浏览器"),null);
+            Item("Add",L("New Tab","新建标签页"),OpenLauncher,"Ctrl+T",browser);
+            Item("Tab",L("New Window","新建窗口"),NewBrowserWindow,"Ctrl+N",browser);
+            Item("Lock",L("New Private Window","新建隐私窗口"),NewPrivateWindow,"Ctrl+Shift+N",browser);
+            if(!privateMode)Item("Tab",L("New Temporary Space in a window","在新窗口创建临时空间"),NewTemporarySpace,parent:browser);
+            Item("Reload",L("Reopen closed tab","恢复关闭的标签页"),Reopen,"Ctrl+Shift+T",browser);
+            if(!privateMode)
+            {
+                browser.Items.Add(new Separator());
+                Item("History",L("History","历史记录"),()=>OpenLibrary("History"),"Ctrl+H",browser);
+                Item("Bookmark",L("Bookmarks","书签"),()=>OpenLibrary("Bookmarks"),"Ctrl+Shift+O",browser);
+                Item("Downloads",L("Downloads","下载"),()=>OpenLibrary("Downloads"),"Ctrl+J",browser);
+            }
             if(Active is {} tab)
             {
+                var page=Item("Tab",L("Page","页面"),null);
                 var (address,pageTitle)=LocalDetails(tab);
                 if(!privateMode&&IsWebUrl(address))
-                    Item("Star",L("Add page to favorites","将此页加入收藏"),()=>AddTabToFavorites(tab,null));
-                Item("Search",L("Find in page","在页面中查找"),OpenFind,"Ctrl+F");
-                Item("Link",L("Copy URL","复制网址"),CopyActiveAddress,"Ctrl+Shift+C");
+                    Item("Star",L("Add page to favorites","将此页加入收藏"),()=>AddTabToFavorites(tab,null),parent:page);
+                Item("Search",L("Find in page","在页面中查找"),OpenFind,"Ctrl+F",page);
             }
-            menu.Items.Add(new Separator());
-            Item("Sidebar",L("Toggle sidebar","显示或隐藏侧栏"),ToggleSidebar,"Ctrl+S");
+            var view=Item("Sidebar",L("View","显示"),null);
+            Item("Sidebar",L("Toggle sidebar","显示或隐藏侧栏"),ToggleSidebar,"Ctrl+S",view);
             if(!settings.ShowSidebar)
-                Item("Sidebar",L("Preview sidebar","临时打开侧栏"),ToggleFloatingRail,"Ctrl+Shift+S");
-            Item("Tab",L("Toggle toolbar","显示或隐藏工具栏"),ToggleToolbar,"Ctrl+Shift+D");
-            Item("Globe",settings.ShowFullAddress?L("Hide Full URL","隐藏完整网址"):L("Show Full URL","显示完整网址"),ToggleFullAddress);
-            Item("FullScreen",L("Full screen","全屏"),ToggleFullScreen,"F11");
+                Item("Sidebar",L("Preview sidebar","临时打开侧栏"),ToggleFloatingRail,"Ctrl+Shift+S",view);
+            Item("Tab",L("Toggle toolbar","显示或隐藏工具栏"),ToggleToolbar,"Ctrl+Shift+D",view);
+            Item("Globe",settings.ShowFullAddress?L("Hide Full URL","隐藏完整网址"):L("Show Full URL","显示完整网址"),ToggleFullAddress,parent:view);
+            Item("FullScreen",L("Full screen","全屏"),ToggleFullScreen,"F11",view);
+            if(!ExcludesPublicIntegrations)Item("Globe",L("Extensions","扩展"),OpenExtensionSettings);
             if(!privateMode)
             {
-                Item("Globe",L("Proxy for this Space…","此空间的代理…"),OpenSpaceProxy);
+                var managed=Item("Globe",L("Advanced managed routing","高级托管代理"),null);
+                if(CanOfferManagedTemporarySpace)
+                    Item("Tab",L("Managed Temporary Space (experimental)","托管临时空间（实验性）"),NewManagedTemporarySpace,parent:managed);
                 if(CanReserveManagedSpace(Space) && CurrentReservableManagedRoute(Space) is { } route)
                 {
-                    Item("Globe",L("Reserve managed proxy and quit (experimental)…","预留托管代理并退出（实验性）…"),ReserveCurrentManagedSpace);
+                    Item("Globe",L("Reserve managed proxy and quit (experimental)…","预留托管代理并退出（实验性）…"),ReserveCurrentManagedSpace,parent:managed);
                     var choices=ReservableManagedChains(route);
                     if(choices.Count!=0)
                     {
-                        var chains=Item("Globe",L("Reserve a saved two-hop proxy (experimental)","预留已保存的双跳代理（实验性）"),null);
+                        var chains=Item("Globe",L("Reserve a saved two-hop proxy (experimental)","预留已保存的双跳代理（实验性）"),null,parent:managed);
                         foreach(var choice in choices)
                             Item("Globe",choice.Chain.Name,()=>ReserveCurrentManagedSpaceChain(choice),parent:chains);
                     }
                 }
                 if(ManagedPersistentAdvancedEnabled && CanReserveManagedSpace(Space) && ManagedRecoveryRoutes().Length==0)
-                    Item("Globe",L("Add a saved ordinary recovery proxy before reserving an advanced route…","预留高级代理前，请先添加普通恢复代理…"),OpenSettings);
+                    Item("Globe",L("Add a saved ordinary recovery proxy before reserving an advanced route…","预留高级代理前，请先添加普通恢复代理…"),OpenSettings,parent:managed);
                 var advanced=ReservableAdvancedNodes(ManagedPersistentAdvancedEnabled);
                 if(advanced.Count!=0)
                 {
-                    var nodes=Item("Globe",L("Reserve a saved advanced proxy","预留已保存高级代理"),null);
+                    var nodes=Item("Globe",L("Reserve a saved advanced proxy","预留已保存高级代理"),null,parent:managed);
                     foreach(var choice in advanced)
                         Item("Globe",AdvancedNodeDisplay(choice.Node),()=>ReserveCurrentManagedAdvanced(choice,ManagedPersistentAdvancedEnabled),parent:nodes);
                 }
                 var mixed=ReservableMixedChains(ManagedPersistentMixedEnabled);
                 if(mixed.Count!=0)
                 {
-                    var pairs=Item("Globe",L("Reserve a saved HTTP/VLESS pair","预留已保存 HTTP/VLESS 双跳链"),null);
+                    var pairs=Item("Globe",L("Reserve a saved HTTP/VLESS pair","预留已保存 HTTP/VLESS 双跳链"),null,parent:managed);
                     foreach(var choice in mixed)
                         Item("Globe",choice.Chain.Name,()=>ReserveCurrentManagedMixed(choice,ManagedPersistentMixedEnabled),parent:pairs);
                 }
+                if(managed.Items.Count==0)menu.Items.Remove(managed);
+                menu.Items.Add(new Separator());
                 Item("Settings",L("Settings","设置"),OpenSettings,"Ctrl+Comma");
             }
             menu.IsOpen=true;
@@ -458,6 +511,17 @@ public partial class MainWindow : Window
         if(CaptionSidebarPreview.IsVisible)
             CaptionSidebarPreview.ToolTip=L("Preview sidebar  ·  ","临时打开侧栏  ·  ")+ShortcutBindings.Hint(settings.ShortcutOverrides,"Ctrl+Shift+S");
         RailHeaderLeft.Children.Clear();RailHeaderRight.Children.Clear();CompactAddressSlot.Children.Clear();compactAddressField=null;compactAddressCopy=null;
+        // A docked toolbar keeps the same toggle at the fixed left caption;
+        // only the Space identity appears/disappears with the sidebar.
+        bool toggleInCaption=showToolbar&&!fullscreen&&!HasManagedPersistentLatch;
+        var toggleSlot=toggleInCaption?CaptionSidebarToggleSlot:NavButtons;
+        if(!ReferenceEquals(sidebarToggle.Parent,toggleSlot))
+        {
+            if(sidebarToggle.Parent is Panel oldToggleParent)oldToggleParent.Children.Remove(sidebarToggle);
+            toggleSlot.Children.Insert(0,sidebarToggle);
+        }
+        RailHeaderLeft.Margin=new Thickness(toggleInCaption&&EffectiveSidebar&&!settings.SidebarRight?34:0,0,0,0);
+        UpdateAddressCapsuleInsets();
         var railName=new DockPanel { Margin=new Thickness(4,0,6,0),MaxWidth=settings.SidebarRight&&showToolbar?66:128 };
         if (Space.Icon!="•"){
             var icon=SpaceEmoji.Create(Space.Icon,16);icon.Margin=new Thickness(0,0,5,0);
@@ -509,14 +573,16 @@ public partial class MainWindow : Window
             b.Click+=(_,_)=>{ if(s.Id!=Space.Id)SwitchSpace(s); };
             var m=new ContextMenu();AddMenu(m,L("Edit Space","编辑空间"),()=>SpaceEditor(s));
             if(!privateMode){
-                AddMenu(m,L("Open this Space privately","在隐私窗口打开此空间"),()=>OpenSpacePrivately(s));
                 AddMenu(m,L("Duplicate Space","复制空间"),()=>DuplicateSpace(s));
+                AddMenu(m,L("Open this Space privately","在隐私窗口打开此空间"),()=>OpenSpacePrivately(s));
+                AddMenu(m,L("New Temporary Space","新建临时空间"),NewTemporarySpace);
             }
+            m.Items.Add(new Separator());
             AddMenu(m,L("Delete Space","删除空间"),()=>RemoveSpace(s),session.Spaces.Count>1); b.ContextMenu=m;
             SpaceButtons.Children.Add(b);
         }
-        Home.Visibility=active==null?Visibility.Visible:Visibility.Collapsed;
-        Surface.Visibility=active!=null&&ErrorBox.Visibility!=Visibility.Visible?Visibility.Visible:Visibility.Collapsed;
+        Home.Visibility=IsHomePage(active)?Visibility.Visible:Visibility.Collapsed;
+        Surface.Visibility=!IsHomePage(active)&&ErrorBox.Visibility!=Visibility.Visible?Visibility.Visible:Visibility.Collapsed;
         DrawShortcuts();UpdateNav();
     }
     private async Task ShowActive(bool retry=false)
@@ -548,9 +614,9 @@ public partial class MainWindow : Window
         if(videoFullscreen&&shownTab!=t?.Id)SetFrameFullscreen(false,contentOwned:true);
         if(shownTab!=t?.Id){EndAddressEdit();CloseFloatingAddress();}
         shownTab=t?.Id;CloseFind();CloseLauncher();ErrorBox.Visibility=Visibility.Collapsed;
-        if(t==null){ Surface.ClearSelection(); return; }
+        if(IsHomePage(t)){ Surface.ClearSelection(); Surface.Visibility=Visibility.Collapsed; UpdateHomeClock(); return; }
         Surface.Visibility=Visibility.Visible;
-        rendererSpaces[t.Id]=Space.Id;
+        rendererSpaces[t!.Id]=Space.Id;
         try{
             if(!await Surface.ShowAsync(Space.Id.ToString(),t.Id.ToString(),t.Url))return;
             if(ready&&Active==t){if(retry)Surface.Reload();else RefreshContentFullscreen(t.Id.ToString());}
@@ -561,7 +627,7 @@ public partial class MainWindow : Window
         UpdateExtensionAction();
         var t=Active;
         var state=t==null?null:pages.GetValueOrDefault(t.Id.ToString());
-        back.IsEnabled=state?.CanGoBack==true; forward.IsEnabled=state?.CanGoForward==true; reload.IsEnabled=t!=null;
+        back.IsEnabled=state?.CanGoBack==true; forward.IsEnabled=state?.CanGoForward==true; reload.IsEnabled=t!=null&&!IsNewTab(t);
         reload.Content=Glyph(state?.IsLoading==true?"Close":"Reload");
         var info=t==null?default:LocalDetails(t);
         RefreshAddressChrome(t);
@@ -646,7 +712,7 @@ public partial class MainWindow : Window
         dest.Tabs.Insert(0,t);
         ProfileChanged();_=ShowActive();
     }
-    private void SetKind(TabState t,TabKind kind){if(!CanWriteWindowSpace(Space.Id)||!profile.Windows.CanAccess(cursor,Space.Id,t.Id))return;t.Kind=kind;t.SavedUrl=kind==TabKind.Normal?null:t.SavedUrl??LocalDetails(t).Url;ProfileChanged();}
+    private void SetKind(TabState t,TabKind kind){if(IsNewTab(t)||!CanWriteWindowSpace(Space.Id)||!profile.Windows.CanAccess(cursor,Space.Id,t.Id))return;t.Kind=kind;t.SavedUrl=kind==TabKind.Normal?null:t.SavedUrl??LocalDetails(t).Url;ProfileChanged();}
     private void RemoveSpace(SpaceState s){
         if(HasManagedPersistentLatch||!CanWriteWindowSpace(s.Id))return;
         if(!CanDeleteSpaceWithExtensions(s.Id))
@@ -660,7 +726,7 @@ public partial class MainWindow : Window
         session.Spaces.Remove(s);ProfileChanged();_=ShowActive();
     }
     private void EditAddress(){
-        if(Active==null){OpenLauncher();return;}
+        if(IsHomePage(Active)){FocusHomeSearch();return;}
         CloseLauncher();
         if(FloatingAddressOpen||DockedAddressVisible){BeginInlineAddressEdit();return;}
         if(!OpenFloatingAddress(edit:true))OpenLauncher(edit:true);

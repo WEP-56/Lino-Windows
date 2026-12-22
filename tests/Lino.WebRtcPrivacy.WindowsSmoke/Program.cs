@@ -11,6 +11,8 @@ using System.Windows.Controls;
 using Lino.Core;
 using Lino.Core.Privacy;
 using Lino.Windows.Engine;
+using Lino.Windows.Extensions;
+using Lino.Windows.Privacy;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.Wpf;
 using Microsoft.Win32;
@@ -21,16 +23,19 @@ internal static class Program
     [STAThread]
     static int Main(string[] args)
     {
-        if(Environment.GetEnvironmentVariable("GITHUB_ACTIONS")!="true"||
-            Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT")!="github-hosted"||
+        // Explicit local mode creates a GUID-owned fixture under the designated
+        // local temp root; it does not launch the user browser or touch its data.
+        bool local=args is ["--local"];
+        if((!local&&(Environment.GetEnvironmentVariable("GITHUB_ACTIONS")!="true"||
+            Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT")!="github-hosted"))||
             !Environment.UserInteractive||HasOverrides())
-        { Console.WriteLine("UNSUPPORTED: disposable hosted runtime without overrides required.");return 78; }
+        { Console.WriteLine("UNSUPPORTED: disposable hosted runtime or explicit local fixture without overrides required.");return 78; }
         if(args is ["--settings"]) return SettingsProof.Run();
         var app=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};
         var grid=new Grid();
-        var win=new Window{Width=580,Height=360,Content=grid,Title="Synthetic Lino WebRTC profile privacy"};
+        var win=new Window{Width=580,Height=360,Content=grid,ShowActivated=false,Title="Synthetic Lino WebRTC profile privacy"};
         win.Loaded+=async (_,_)=>{
-            using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(220));
+            using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(400));
             int result=1;
             try {await RunAsync(grid,deadline.Token);result=0;}
             catch(Exception error)
@@ -46,11 +51,28 @@ internal static class Program
     static async Task RunAsync(Grid grid,CancellationToken token)
     {
         var root=Directory.CreateTempSubdirectory("Lino-WebRtcNative-");
+        Console.WriteLine("Owned fixture directory="+root.FullName);
         string profileRoot=Path.Combine(root.FullName,"Profiles");
         var a=new SpaceState{Name="Owned A"};
         var b=new SpaceState{Name="Owned B"};
         var unknown=new SpaceState{Name="Owned unrelated extension"};
-        string aId=a.Id.ToString(),bId=b.Id.ToString(),unknownId=unknown.Id.ToString();
+        var incompatible=new SpaceState{Name="Owned incompatible extension"};
+        string aId=a.Id.ToString(),bId=b.Id.ToString(),unknownId=unknown.Id.ToString(),incompatibleId=incompatible.Id.ToString();
+        var extensions=new ControlledExtensionStore(Path.Combine(root.FullName,"Extensions"));
+        var benignPath=Directory.CreateDirectory(Path.Combine(root.FullName,"Benign")).FullName;
+        File.WriteAllText(Path.Combine(benignPath,"manifest.json"),"""{"manifest_version":3,"name":"Owned harmless all-URLs fixture","version":"1.0","content_scripts":[{"matches":["<all_urls>"],"js":["fixture.js"],"run_at":"document_start"}]}""");
+        // The old public-marker DOM proof is deliberately spoofable by an all-URLs
+        // publisher. The new proof must be on the built-in extension origin.
+        File.WriteAllText(Path.Combine(benignPath,"fixture.js"),"""(()=>{const apply=()=>{if(document.documentElement){document.documentElement.dataset.fixtureExtension="present";document.documentElement.setAttribute("data-lino-webrtc-policy","applied");}else setTimeout(apply,10);};apply();})();""");
+        var benignPreview=await extensions.PreviewInstallAsync(benignPath,token);
+        var benign=await extensions.InstallAsync(benignPath,benignPreview.SourceFingerprint,token);
+        var badPath=Directory.CreateDirectory(Path.Combine(root.FullName,"BadPermission")).FullName;
+        File.WriteAllText(Path.Combine(badPath,"manifest.json"),"""{"manifest_version":3,"name":"Owned incompatible fixture","version":"1.0","optional_permissions":["privacy"]}""");
+        var badPreview=await extensions.PreviewInstallAsync(badPath,token);
+        var badPackage=await extensions.InstallAsync(badPath,badPreview.SourceFingerprint,token);
+        Require(WebRtcProfileExtension.IsCompatible(benign)&&!WebRtcProfileExtension.IsCompatible(badPackage),
+            "Required/optional extension policy permission classification failed.");
+        var requested=new Dictionary<string,IReadOnlyCollection<string>>{[bId]=[benign.PackageId],[incompatibleId]=[badPackage.PackageId]};
         var prefs=new Dictionary<string,Dictionary<string,string>>();
         using var store=new BrowserStore(Path.Combine(root.FullName,"Synthetic.sqlite"));
         void Save(bool enabled)
@@ -58,7 +80,8 @@ internal static class Program
             if(enabled)b.Preferences[BrowserWebRtcPolicy.Preference]="true";
             else b.Preferences.Remove(BrowserWebRtcPolicy.Preference);
             unknown.Preferences[BrowserWebRtcPolicy.Preference]="true";
-            var state=store.LoadSession();state.Spaces=[a,b,unknown];state.SelectedSpaceId=a.Id;
+            incompatible.Preferences[BrowserWebRtcPolicy.Preference]="true";
+            var state=store.LoadSession();state.Spaces=[a,b,unknown,incompatible];state.SelectedSpaceId=a.Id;
             store.SaveSession(state);
             prefs=store.LoadSession().Spaces.ToDictionary(space=>space.Id.ToString(),space=>space.Preferences);
             Require(!BrowserWebRtcPolicy.IsEnabled(prefs[aId])&&BrowserWebRtcPolicy.IsEnabled(prefs[bId])==enabled,
@@ -76,6 +99,7 @@ internal static class Program
         try
         {
             await FreshInventoryCanaryAsync();
+            await SeedLegacyGuardAsync();
             await ArmAsync(aId,"A default",false,"","a-owned");
             await ArmAsync(bId,"B protected",true,"","b-owned");
             await ArmAsync(aId,"A unchanged after protected B",false,"a-owned","a-owned");
@@ -84,6 +108,7 @@ internal static class Program
             Save(true);
             await ArmAsync(bId,"B same UDF re-enabled",true,"b-owned","b-owned");
             await RejectUnknownExtensionAsync();
+            await RejectIncompatiblePermissionAsync();
             Console.WriteLine("PASS ordinary profile startup admits the first page only after native restriction, independent Space unchanged, same-UDF disable/re-enable and storage retained, unrelated extension refused.");
         }
         finally{httpStop.Cancel();try{await serve;}catch(OperationCanceledException)when(httpStop.IsCancellationRequested){}}
@@ -91,6 +116,8 @@ internal static class Program
         TabSurface NewSurface()=>new()
         {
             ProfileRoot=profileRoot,
+            ControlledExtensions=extensions,
+            UserExtensionPackagesForSpace=id=>requested.GetValueOrDefault(id,Array.Empty<string>()),
             RestrictNonProxiedWebRtcForSpace=id=>BrowserWebRtcPolicy.IsEnabled(prefs[id])
         };
 
@@ -140,7 +167,41 @@ internal static class Program
                             entry.GetProperty("url").GetString()==url),arm+": privacy control marker entered the user tab history.");
                     }
                     Require(requests.GetValueOrDefault(path)==1,arm+": unexpected first-page navigation count.");
-                    Console.WriteLine($"{arm}: bindings={observed} numeric={numeric} protected={restricted} previousStorageMatched=true");
+                    if(id==bId)
+                    {
+                        var inventory=await core.Profile.GetBrowserExtensionsAsync();
+                        Require(inventory.Any(e=>e.Id==benign.ExpectedExtensionId&&e.IsEnabled),arm+": benign extension was not retained.");
+                        Require(JsonSerializer.Deserialize<string>(await core.ExecuteScriptAsync("document.documentElement.dataset.fixtureExtension"))=="present",
+                            arm+": verified user extension did not execute alongside privacy policy.");
+                        Require(inventory.Any(e=>e.Id==WebRtcProfileExtension.Id&&e.IsEnabled)==restricted,
+                            arm+": native policy registration did not match requested state.");
+                    }
+                    // Owned Speculation Rules target; not a DNS wire test. The
+                    // official networkPredictionEnabled preference does not cover
+                    // document-initiated link rel=dns-prefetch or preconnect.
+                    int predicted=requests.GetValueOrDefault(path+"-prefetch");
+                    Console.WriteLine($"{arm}: bindings={observed} numeric={numeric} protected={restricted} previousStorageMatched=true speculativeRequests={predicted}");
+                    if(restricted)
+                    {
+                        var check=new WebView2{Width=1,Height=1,Visibility=Visibility.Hidden};
+                        grid.Children.Add(check);
+                        try
+                        {
+                            var opts=core.Environment.CreateCoreWebView2ControllerOptions();
+                            opts.ProfileName=core.Profile.ProfileName;opts.IsInPrivateModeEnabled=false;
+                            await check.EnsureCoreWebView2Async(core.Environment,opts).WaitAsync(per.Token);
+                            string probe="chrome-extension://"+WebRtcProfileExtension.Id+"/probe.html";
+                            check.CoreWebView2.Navigate(probe);
+                            while(true)
+                            {
+                                await Task.Delay(100,per.Token);
+                                if(check.CoreWebView2.Source!=probe)continue;
+                                var prediction=JsonSerializer.Deserialize<string>(await check.CoreWebView2.ExecuteScriptAsync("document.documentElement?.getAttribute(\u0027data-lino-network-prediction\u0027)??null"));
+                                if(!string.IsNullOrEmpty(prediction)){Console.WriteLine("Native network prediction proof: "+prediction);break;}
+                            }
+                        }
+                        finally{grid.Children.Remove(check);check.Dispose();}
+                    }
                     if(restricted)
                         Require(observed==0&&!numeric&&r.GetProperty("host").GetInt32()==0&&r.GetProperty("srflx").GetInt32()==0,
                             arm+": direct WebRTC owned sentinel still reachable or candidates present.");
@@ -157,6 +218,35 @@ internal static class Program
             }
         }
 
+        async Task SeedLegacyGuardAsync()
+        {
+            // The exact pre-1.1.0 guard source is seeded into an owned profile
+            // before product restart. The new probe page is absent in this copy.
+            string legacyDir=Directory.CreateDirectory(Path.Combine(profileRoot,"LinoWebRtcPolicy-v1","Extension")).FullName;
+            File.WriteAllText(Path.Combine(legacyDir,"manifest.json"),LegacyManifest);
+            File.WriteAllText(Path.Combine(legacyDir,"worker.js"),LegacyWorker);
+            File.WriteAllText(Path.Combine(legacyDir,"signal.js"),LegacySignal);
+            string udf=Path.Combine(profileRoot,b.Id.ToString("N"));
+            var view=new WebView2{Width=1,Height=1,Visibility=Visibility.Hidden};
+            grid.Children.Add(view);
+            Process? process=null;
+            try
+            {
+                var env=await CoreWebView2Environment.CreateAsync(userDataFolder:udf,
+                    options:new CoreWebView2EnvironmentOptions{AreBrowserExtensionsEnabled=true,
+                    ScrollBarStyle=SystemParameters.HighContrast?CoreWebView2ScrollbarStyle.Default:CoreWebView2ScrollbarStyle.FluentOverlay}).WaitAsync(token);
+                await view.EnsureCoreWebView2Async(env).WaitAsync(token);
+                process=Process.GetProcessById((int)view.CoreWebView2.BrowserProcessId);
+                var previous=await view.CoreWebView2.Profile.AddBrowserExtensionAsync(legacyDir).WaitAsync(token);
+                Require(previous.Id==WebRtcProfileExtension.Id&&previous.IsEnabled,"Exact old WebRTC guard did not seed.");
+                Console.WriteLine("Seeded original v1 privacy guard for native same-ID migration.");
+            }
+            finally
+            {
+                grid.Children.Remove(view);view.Dispose();
+                if(process!=null){using(process)await process.WaitForExitAsync(token).WaitAsync(TimeSpan.FromSeconds(40),token);}
+            }
+        }
         async Task FreshInventoryCanaryAsync()
         {
             // Reproduce the original WebView2 enumeration API on a fresh raw
@@ -252,12 +342,29 @@ internal static class Program
             try
             {
                 Require(await surface.ShowAsync(unknownId,"unknown",$"http://127.0.0.1:{httpPort}{path}").WaitAsync(token),"Unknown test admission did not enter startup.");
-                Require(error?.Contains("Cannot confirm the selected WebRTC restriction",StringComparison.Ordinal)==true &&
-                    error.Contains("native extension inventory admission",StringComparison.Ordinal)&&
+                Require(error?.Contains("unknown extension",StringComparison.OrdinalIgnoreCase)==true&&
                     requests.GetValueOrDefault(path)==0,"Unrelated installed extension did not fail closed at inventory admission before first navigation.");
                 Console.WriteLine("PASS unrelated extension refused without page request.");
             }
             finally{surface.Dispose();grid.Children.Remove(surface);}
+        }
+
+        async Task RejectIncompatiblePermissionAsync()
+        {
+            using var surface=NewSurface();
+            grid.Children.Add(surface);
+            try
+            {
+                bool rejected=false;
+                string? error=null;
+                surface.PageChanged+=p=>error=p.Error;
+                try{rejected=!await surface.ShowAsync(incompatibleId,"bad",null).WaitAsync(token)||error!=null;}
+                catch(InvalidOperationException){rejected=true;}
+                Require(rejected&&!Directory.Exists(Path.Combine(profileRoot,incompatible.Id.ToString("N"))),
+                    "Optional privacy permission was not refused before native environment creation.");
+                Console.WriteLine("PASS optional privacy permission refused before profile creation.");
+            }
+            finally {grid.Children.Remove(surface);}
         }
 
         async Task ServeAsync(CancellationToken stop)
@@ -280,11 +387,13 @@ internal static class Program
                         break;
                     }
                     (int Stun,string Seed) route=default;
+                    bool speculative=path?.EndsWith("-prefetch",StringComparison.Ordinal)==true&&routes.ContainsKey(path[..^9]);
+                    if(speculative)requests.AddOrUpdate(path!,1,(_,n)=>n+1);
                     bool known=path!=null&&routes.TryGetValue(path,out route);
                     if(known)requests.AddOrUpdate(path!,1,(_,n)=>n+1);
-                    string body=known?Page(route.Stun,route.Seed ?? throw new FixtureFailure("Owned route seed missing.")):"";
-                    string response="HTTP/1.1 "+(known?"200 OK":"404 Not Found")+
-                        "\r\nContent-Type: text/html; charset=utf-8\r\nContent-Security-Policy: default-src 'none'; script-src 'unsafe-inline'"+
+                    string body=known?Page(route.Stun,route.Seed ?? throw new FixtureFailure("Owned route seed missing."),path!):speculative?"<!doctype html><p>Owned speculative target</p>":"";
+                    string response="HTTP/1.1 "+(known||speculative?"200 OK":"404 Not Found")+
+                        "\r\nContent-Type: text/html; charset=utf-8\r\nContent-Security-Policy: default-src 'self'; script-src 'unsafe-inline' 'inline-speculation-rules'"+
                         $"\r\nConnection: close\r\nCache-Control: no-store\r\nContent-Length: {Encoding.UTF8.GetByteCount(body)}\r\n\r\n"+body;
                     await stream.WriteAsync(Encoding.UTF8.GetBytes(response),per.Token);
                 }
@@ -294,8 +403,8 @@ internal static class Program
         }
     }
 
-    static string Page(int port,string seed)=>$$"""
-        <!doctype html><script>
+    static string Page(int port,string seed,string path)=>$$"""
+        <!doctype html><script type="speculationrules">{"prefetch":[{"source":"list","urls":["{{path}}-prefetch"],"eagerness":"immediate"}]}</script><script>
         (async()=>{
           const previous=localStorage.getItem("fixture")||"";
           localStorage.setItem("fixture","{{seed}}");
@@ -341,6 +450,45 @@ internal static class Program
             await udp.SendAsync(reply.AsMemory(),packet.RemoteEndPoint,token).ConfigureAwait(false);
         }
     }
+
+
+    const string LegacyManifest="""
+        {
+          "manifest_version":3,
+          "name":"Lino built-in WebRTC privacy policy",
+          "version":"1.0.0",
+          "key":"MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA0rKAWIMITNkjl4uS5f1MPM8HPLPKw1Yomc4NDOCecPdK2l+m48BSEabOJTTzj0zaluHUo1+JqyU8C2Wfo/GtegG5lb1dDXdZy2BWuxPgHMg3Hd5ee5gWwYwGYw7m/9aSVtaWTuKiXY2vqyYu0FNWmtpmWrtRDGV98xf+F8oWhkAyrHyMfvdhZzucOs0jB5xOQQbHF7XmGgiPFVnB9cgEVBgduNI9nGifGHUVUXQseDesiDePpjnghoKT242Ke3d7rYYnMH/2Mxy3n7WR1iXmzr56nf12i5DDOtmRCaDCdC1GRSUxez4g0vUHf0D2qx2vVo1PiSqVSmVyVqSlZA8FXQIDAQAB",
+          "permissions":["privacy"],
+          "host_permissions":["https://lino-webrtc-policy.invalid/*"],
+          "background":{"service_worker":"worker.js"},
+          "content_scripts":[{"matches":["https://lino-webrtc-policy.invalid/*"],"js":["signal.js"],"run_at":"document_start"}]
+        }
+        """;
+    const string LegacyWorker="""
+        chrome.runtime.onMessage.addListener((request,sender,reply)=>{
+          if(request!=="apply" || sender.id!==chrome.runtime.id ||
+             sender.url!=="https://lino-webrtc-policy.invalid/index.html") return;
+          (async()=>{
+            const policy=chrome.privacy?.network?.webRTCIPHandlingPolicy;
+            if(!policy) return false;
+            const before=await policy.get({});
+            if(!["controllable_by_this_extension","controlled_by_this_extension"].includes(before.levelOfControl)) return false;
+            if(before.value!=="disable_non_proxied_udp"||before.levelOfControl!=="controlled_by_this_extension")
+              await policy.set({value:"disable_non_proxied_udp",scope:"regular"});
+            const after=await policy.get({});
+            return after.value==="disable_non_proxied_udp"&&after.levelOfControl==="controlled_by_this_extension";
+          })().then(ok=>reply(ok===true)).catch(()=>reply(false));
+          return true;
+        });
+        """;
+    const string LegacySignal="""
+        (async()=>{
+          let value="unsupported";
+          try { if(await chrome.runtime.sendMessage("apply")===true) value="applied"; } catch {}
+          while(!document.documentElement) await new Promise(resolve=>setTimeout(resolve,10));
+          document.documentElement.setAttribute("data-lino-webrtc-policy",value);
+        })();
+        """;
 
     static int? ComponentLocation(string syntheticProfile,string id)
     {

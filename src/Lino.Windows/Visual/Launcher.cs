@@ -22,6 +22,7 @@ public partial class MainWindow
         homeLauncher=CreateLauncher(embedded:true,editTarget:null,initial:"");
         HomeLauncherHost.Content=homeLauncher.Card;
         KeyboardNavigation.SetIsTabStop(Home,false);
+        InitializeNewTabPage();
         Viewport.SizeChanged+=(_,_)=>UpdatePopupPosition();
         PreviewMouseDown+=(_,_)=>{
             if(homeLauncher.Editor.IsKeyboardFocusWithin&&!homeLauncher.Card.IsMouseOver)
@@ -30,14 +31,14 @@ public partial class MainWindow
         UpdatePopupPosition();
     }
 
-    private void OpenLauncher()=>OpenLauncher(false);
+    private void OpenLauncher()=>OpenNewTab();
     private void OpenLauncher(bool edit,string? addressDraft=null,Func<bool>? draftCurrent=null)
     {
         if(launcher?.IsOpen==true){modalLauncher?.Editor.Focus();return;}
         CloseFloatingAddress();CloseFloatingRail();
         EndAddressEdit();
         var tab=Active;
-        if(tab is null && draftCurrent is null)
+        if(IsHomePage(tab) && draftCurrent is null)
         {
             // Home owns a persistent editor, rather than a button that spawns
             // or replaces that editor in a modal. No overlay is needed.
@@ -102,32 +103,35 @@ public partial class MainWindow
         // The TextBox owns the only visible input border (and keeps Fluent's
         // focus, selection and caret). Leading content is noninteractive ink
         // drawn inside that same field, never a separately boxed control.
-        const double searchInset=36, engineInset=120;
-        var input=new TextBox{Text=initial,FontSize=14,IsReadOnly=draftCurrent is not null,
-            MinHeight=40,Padding=new Thickness(searchInset,5,12,5),VerticalContentAlignment=VerticalAlignment.Center};
+        double searchInset=embedded?58:36, engineInset=120;
+        var input=new TextBox{Text=initial,FontSize=embedded?16:14,IsReadOnly=draftCurrent is not null,
+            MinHeight=embedded?48:40,Padding=new Thickness(searchInset,5,12,5),VerticalContentAlignment=VerticalAlignment.Center};
         input.SetResourceReference(ForegroundProperty,"LinoTextPrimary");
-        input.SetResourceReference(BackgroundProperty,"LinoSurfaceCard");
-        var field=new Grid{MinHeight=40};
+        input.SetResourceReference(BackgroundProperty,embedded?"LinoHomeSearch":"LinoSurfaceCard");
+        var field=new Grid{MinHeight=embedded?48:40};
         field.Children.Add(input);
         var symbol=Glyph("Search",16,"LinoTextSecondary");
         symbol.HorizontalAlignment=HorizontalAlignment.Left;
-        symbol.Margin=new Thickness(12,0,0,0);field.Children.Add(symbol);
+        symbol.Margin=new Thickness(embedded?19:12,0,0,0);field.Children.Add(symbol);
         var engineLabel=Label("",12);engineLabel.FontWeight=FontWeights.SemiBold;
         var badge=Rounded(engineLabel,"LinoStateHover",4);
         badge.Padding=new Thickness(6,3,6,3);badge.Margin=new Thickness(10,0,0,0);
         badge.MaxWidth=100;badge.HorizontalAlignment=HorizontalAlignment.Left;
         badge.VerticalAlignment=VerticalAlignment.Center;badge.IsHitTestVisible=false;
         field.Children.Add(badge);
-        var guide=Label(placeholder,14,"LinoTextSecondary");
+        var guide=Label(placeholder,embedded?16:14,"LinoTextSecondary");
         guide.IsHitTestVisible=false;field.Children.Add(guide);
         var resultList=new StackPanel();
         var scroll=new ScrollViewer{Content=resultList,Focusable=false,MaxHeight=320,
-            Margin=new Thickness(0,8,0,0),Padding=new Thickness(4),
+            Padding=new Thickness(0),
             VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled};
-        scroll.SetResourceReference(BackgroundProperty,"LinoSurfaceRaised");
-        scroll.SetResourceReference(BorderBrushProperty,"LinoCardStroke");
-        scroll.BorderThickness=new Thickness(1);
-        var stack=new StackPanel();stack.Children.Add(field);stack.Children.Add(scroll);
+        // WPF ScrollViewer templates need not paint Background. This is a real, opaque face.
+        var resultSurface=new Border{Child=scroll,CornerRadius=new CornerRadius(6),
+            Margin=new Thickness(0,8,0,0),Padding=new Thickness(4),BorderThickness=new Thickness(1),
+            SnapsToDevicePixels=true};
+        resultSurface.SetResourceReference(Border.BackgroundProperty,"LinoSurfaceFlyout");
+        resultSurface.SetResourceReference(Border.BorderBrushProperty,"LinoCardStroke");
+        var stack=new StackPanel();stack.Children.Add(field);stack.Children.Add(resultSurface);
         if(draftCurrent is not null)
         {
             var note=Label(L("Agent address draft. Enter to open yourself, Esc to dismiss.",
@@ -164,7 +168,7 @@ public partial class MainWindow
         }
         void UpdateField()
         {
-            string hint=engine==null?placeholder:L("Type your query…","输入搜索词…");
+            string hint=engine==null?(embedded?HomeSearchHint():placeholder):L("Type your query…","输入搜索词…");
             guide.Text=hint;guide.Visibility=input.Text.Length==0?Visibility.Visible:Visibility.Collapsed;
             symbol.Visibility=engine==null?Visibility.Visible:Visibility.Collapsed;
             badge.Visibility=engine==null?Visibility.Collapsed:Visibility.Visible;
@@ -172,22 +176,22 @@ public partial class MainWindow
             double leading=engine==null?searchInset:engineInset;
             input.Padding=new Thickness(leading,5,12,5);
             guide.Margin=new Thickness(leading+1,0,12,0);
-            AutomationProperties.SetName(input,draftCurrent is not null ? L("Agent address draft","Agent 网址草稿") : engine==null?placeholder:L("Search on ","搜索 ")+engine);
+            AutomationProperties.SetName(input,embedded&&engine==null?HomeSearchHint():draftCurrent is not null ? L("Agent address draft","Agent 网址草稿") : engine==null?placeholder:L("Search on ","搜索 ")+engine);
         }
         void Navigate(string url)
         {
             if(editTarget is {} target&&(Active?.Id!=target.Tab||Space.Id!=target.Space)){CloseModalLauncher();return;}
-            if(embedded&&Active!=null){CollapseHomeLauncher(moveFocus:false);return;}
+            if(embedded&&!IsHomePage(Active)){CollapseHomeLauncher(moveFocus:false);return;}
             if(embedded)CollapseHomeLauncher(moveFocus:false);else CloseModalLauncher();
-            if(editTarget.HasValue)Surface.Navigate(url);else OpenUrl(url);
+            if(embedded)NavigateHome(url);else if(editTarget.HasValue)Surface.Navigate(url);else OpenUrl(url);
         }
         void Refresh()
         {
             UpdateField();
             if(resetting || draftCurrent is not null)return;
-            bool wasVisible=scroll.Visibility==Visibility.Visible;
+
             suggestions.Clear();resultList.Children.Clear();selection=0;
-            if((embedded&&!input.IsKeyboardFocusWithin)||!ready){scroll.Visibility=Visibility.Collapsed;return;}
+            if((embedded&&(!input.IsKeyboardFocusWithin||string.IsNullOrWhiteSpace(input.Text)))||!ready){resultSurface.Visibility=Visibility.Collapsed;return;}
             var query=input.Text.Trim();
             var uri=AddressBar.Resolve(input.Text,settings,Space,engine);
             if(query.Length>0&&uri!=null)
@@ -212,9 +216,7 @@ public partial class MainWindow
                     if(target!=uri&&urls.Add(target.AbsoluteUri))
                         AddRow("Search",L("Ask ","问 ")+name,query,()=>Navigate(target.AbsoluteUri));
             }
-            scroll.Visibility=suggestions.Count>0?Visibility.Visible:Visibility.Collapsed;
-            if(!wasVisible&&scroll.Visibility==Visibility.Visible)
-                LinoMotion.RevealOpacity(scroll,.35,LinoMotion.Control);
+            resultSurface.Visibility=suggestions.Count>0?Visibility.Visible:Visibility.Collapsed;
             PaintSelection();
         }
         void Reset()
@@ -223,7 +225,7 @@ public partial class MainWindow
             engine=null;matchedText=null;input.Clear();
             resetting=false;
             suggestions.Clear();resultList.Children.Clear();selection=0;
-            scroll.Visibility=Visibility.Collapsed;UpdateField();
+            resultSurface.Visibility=Visibility.Collapsed;UpdateField();
         }
         input.GotKeyboardFocus+=(_,_)=>Refresh();
         if(embedded)input.LostKeyboardFocus+=(_,_)=>Dispatcher.BeginInvoke(DispatcherPriority.Input,new Action(()=>{
@@ -270,7 +272,7 @@ public partial class MainWindow
                 e.Handled=true;
             }
         };
-        scroll.Visibility=Visibility.Collapsed;UpdateField();
+        resultSurface.Visibility=Visibility.Collapsed;UpdateField();
         if(!embedded)Refresh();
         return new LauncherView(card,input,scroll,Reset);
     }
@@ -278,12 +280,7 @@ public partial class MainWindow
     private void UpdatePopupPosition()
     {
         if(homeLauncher is {} homeSearch){
-            var home=LauncherLayout.Measure(Viewport.ActualWidth,Viewport.ActualHeight,true);
-            HomeLauncherHost.Margin=new Thickness(home.Inset,home.Top,home.Inset,0);
-            HomeLauncherHost.Width=home.Width>0?home.Width:double.NaN;
-            homeSearch.ResultScroll.MaxHeight=home.ResultsHeight;
-            Hero.Margin=new Thickness(16,home.HeroTop,16,0);
-            ShortcutTiles.Margin=new Thickness(16,home.ShortcutsTop,16,16);
+            LayoutNewTabPage(homeSearch);
         }
         if(modalLayer==null||modalLauncher==null)return;
         var layout=LauncherLayout.Measure(Viewport.ActualWidth,Viewport.ActualHeight,false);

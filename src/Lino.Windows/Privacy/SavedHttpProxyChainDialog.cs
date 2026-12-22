@@ -19,12 +19,12 @@ internal static class SavedHttpProxyChainDialog
         ToolWindowAppearance.Apply(window);
         var body=new StackPanel();
         window.Content=ToolWindow.DialogContent(body);
-        body.Children.Add(ToolWindow.Label(title,24,true));
+        body.Children.Add(ToolWindow.Label(title,19,true));
         var hint=ToolWindow.Label(L("For managed Temporary Spaces only. Changing or removing a proxy can make its pair unavailable.",
             "仅用于托管临时空间。修改或删除代理可能导致组合不可用。"),13,muted:true);
         hint.TextWrapping=TextWrapping.Wrap;
         body.Children.Add(hint);
-        var list=new ComboBox {MinHeight=32};
+        var list=ToolWindow.CompactList(210);list.Margin=new Thickness(0,8,0,5);
         AutomationProperties.SetName(list,title);
         body.Children.Add(list);
         SavedHttpProxyChain[] shown=[];
@@ -41,19 +41,20 @@ internal static class SavedHttpProxyChainDialog
         remove.IsEnabled=false;
         list.SelectionChanged+=(_,_)=>remove.IsEnabled=list.SelectedIndex>=0;
         body.Children.Add(remove);
+        var editor=new StackPanel{Margin=new Thickness(0,6,0,4)};
         ComboBox Picker(string label)
         {
-            body.Children.Add(ToolWindow.Label(label,13,true));
+            editor.Children.Add(ToolWindow.Label(label,13,true));
             var picker=new ComboBox {MinHeight=32};
             AutomationProperties.SetName(picker,label);
-            body.Children.Add(picker);
+            editor.Children.Add(picker);
             return picker;
         }
         string nameLabel=L("Name the new pair","为新组合命名");
-        body.Children.Add(ToolWindow.Label(nameLabel,13,true));
+        editor.Children.Add(ToolWindow.Label(nameLabel,13,true));
         var name=ToolWindow.Entry(nameLabel,"");
         name.MaxLength=60;
-        body.Children.Add(name);
+        editor.Children.Add(name);
         var first=Picker(L("Entry proxy (first)","入口代理（第一跳）"));
         var second=Picker(L("Exit proxy (second)","出口代理（第二跳）"));
         var eligible=nodes().Where(p=>p.Endpoint.StartsWith("http://",StringComparison.Ordinal)).ToArray();
@@ -86,7 +87,8 @@ internal static class SavedHttpProxyChainDialog
         add.IsEnabled=false;
         first.SelectionChanged+=(_,_)=>add.IsEnabled=first.SelectedIndex>=0 && second.SelectedIndex>=0;
         second.SelectionChanged+=(_,_)=>add.IsEnabled=first.SelectedIndex>=0 && second.SelectedIndex>=0;
-        body.Children.Add(add);
+        editor.Children.Add(add);
+        body.Children.Add(new Expander{Header=L("New chain","新建链式代理"),Content=editor,IsExpanded=true,Margin=new Thickness(0,8,0,6)});
         body.Children.Add(notice);
         var done=ToolWindow.Button(L("Done","完成"),()=>window.Close());
         done.IsCancel=true;

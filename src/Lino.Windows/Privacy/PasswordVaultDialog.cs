@@ -74,11 +74,11 @@ internal static class PasswordVaultDialog
         Button add=null!, edit=null!, import=null!, export=null!, reveal=null!, delete=null!, fill=null!;
         bool filling=false;
         add=ToolWindow.Button(L("Add…","添加…"),()=>EditRecord(false));
-        edit=ToolWindow.Button(L("Edit…","编辑…"),()=>EditRecord(true));
+        edit=ToolWindow.CompactAction("✎",L("Edit…","编辑…"),()=>EditRecord(true));
         import=ToolWindow.Button(L("Import CSV…","导入 CSV…"),Import);
         export=ToolWindow.Button(L("Export Space CSV…","导出空间 CSV…"),Export);
         reveal=ToolWindow.Button(L("Reveal password…","显示密码…"),Reveal);
-        delete=ToolWindow.Button(L("Delete…","删除…"),Delete);
+        delete=ToolWindow.CompactAction("−",L("Delete…","删除…"),Delete);
         fill=ToolWindow.Button(L("Fill current page…","填充当前网页…"),()=>_ = Fill());
         AutomationProperties.SetAutomationId(fill,"VaultFillCurrentPage");
         var close=ToolWindow.Button(L("Close","关闭"),()=>dialog.DialogResult=false);close.IsCancel=true;

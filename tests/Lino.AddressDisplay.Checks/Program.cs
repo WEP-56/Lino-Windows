@@ -33,6 +33,10 @@ try{
 }finally{Directory.Delete(path,true);}
 var browserWide=AddressCapsuleLayout.Insets(1120,130,40,158);
 Check(browserWide.Left==158+browserWide.Right,"wide toolbar centers the combined navigation and address against caption reserve");
+var expanded=AddressCapsuleLayout.Insets(1120,96,40,158,expandedSidebar:true);
+Check(expanded==(6,6),"expanded sidebar centers in visible content lane without caption compensation");
+Check(AddressCapsuleLayout.MaxAddressWidth(true)==560&&AddressCapsuleLayout.MaxAddressWidth(false)==620,
+    "expanded sidebar narrows the field cap while hidden sidebar retains existing width");
 var floating=AddressCapsuleLayout.Insets(720,128,36,0);
 Check(floating.Left==floating.Right,"floating toolbar centers the combined group without a caption reserve");
 Check(AddressCapsuleLayout.Insets(360,128,40,158)==(6,6),"compact row gives the field all available space");

@@ -13,7 +13,7 @@ internal sealed class ToolWindow : Window
 {
     internal readonly StackPanel Rail = new();
     internal readonly DockPanel Body = new();
-    private readonly TextBlock title = Label("",30,true), subtitle = Label("",13,muted:true);
+    private readonly TextBlock title = Label("",19,true), subtitle = Label("",12.5,muted:true);
     private readonly Dictionary<Button,Border> indicators = [];
 
     internal ToolWindow(MainWindow owner, string name)
@@ -34,7 +34,7 @@ internal sealed class ToolWindow : Window
         var details = new DockPanel { Margin=new Thickness(24,20,24,18), MaxWidth=868, ClipToBounds=true };
         var header = new StackPanel();
         header.Children.Add(title); subtitle.Margin = new Thickness(0,4,0,0); header.Children.Add(subtitle);
-        header.Margin = new Thickness(0,0,0,20);
+        header.Margin = new Thickness(0,0,0,14);
         AutomationProperties.SetHeadingLevel(title,AutomationHeadingLevel.Level1);
         TextOptions.SetTextFormattingMode(title,TextFormattingMode.Ideal);
         DockPanel.SetDock(header, Dock.Top);
@@ -157,7 +157,7 @@ internal sealed class ToolWindow : Window
 
     internal static Border SettingsCard(UIElement title, FrameworkElement? trailing = null, string? glyph = null)
     {
-        var row = new DockPanel { LastChildFill=true,MinHeight=30 };
+        var row = new DockPanel { LastChildFill=true,MinHeight=26 };
         if (trailing is not null)
         {
             trailing.VerticalAlignment=VerticalAlignment.Center;
@@ -172,9 +172,9 @@ internal sealed class ToolWindow : Window
         }
         if(title is FrameworkElement label) label.VerticalAlignment=VerticalAlignment.Center;
         row.Children.Add(title);
-        var card=new Border { Child=row, Padding=new Thickness(14,8,14,8), Margin=new Thickness(0,0,0,4),
+        var card=new Border { Child=row, Padding=new Thickness(8,4,8,4), Margin=new Thickness(0,0,0,1),
             CornerRadius=new CornerRadius(6) };
-        card.SetResourceReference(Border.BackgroundProperty,"LinoSurfaceCard");
+        card.Background=Brushes.Transparent;
         // Tonal grouping collapses to the same system surface in a contrast theme.
         if (SystemParameters.HighContrast)
         {
@@ -223,6 +223,73 @@ internal sealed class ToolWindow : Window
         var b = new Button { Content=caption, MinHeight=32 };
         AutomationProperties.SetName(b, caption);
         b.Click += (_, _) => action(); return b;
+    }
+
+    // Keep management lists native selectors, but use the browser's neutral
+    // selection palette rather than the OS's large accent-filled item chrome.
+    internal static ListBox CompactList(double maxHeight=280)
+    {
+        var list=new ListBox { MinHeight=28,MaxHeight=maxHeight,HorizontalContentAlignment=HorizontalAlignment.Stretch,
+            Padding=new Thickness(3),BorderThickness=new Thickness(1) };
+        list.SetResourceReference(Control.BackgroundProperty,"LinoSurfaceCard");
+        list.SetResourceReference(Control.BorderBrushProperty,"LinoSeparator");
+        list.ItemContainerStyle=(Style)System.Windows.Markup.XamlReader.Parse("""
+            <Style xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                   xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" TargetType="ListBoxItem">
+                <Setter Property="Padding" Value="8,4"/>
+                <Setter Property="MinHeight" Value="30"/>
+                <Setter Property="Margin" Value="0,1"/>
+                <Setter Property="Foreground" Value="{DynamicResource LinoTextPrimary}"/>
+                <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="ListBoxItem">
+                            <Border x:Name="Row" Background="Transparent" BorderBrush="Transparent"
+                                    BorderThickness="1" CornerRadius="5" Padding="{TemplateBinding Padding}">
+                                <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                                  VerticalAlignment="Center"/>
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter TargetName="Row" Property="Background" Value="{DynamicResource LinoStateHover}"/>
+                                </Trigger>
+                                <Trigger Property="IsSelected" Value="True">
+                                    <Setter TargetName="Row" Property="Background" Value="{DynamicResource LinoStateSelected}"/>
+                                    <Setter TargetName="Row" Property="BorderBrush" Value="{DynamicResource LinoSeparator}"/>
+                                    <Setter Property="Foreground" Value="{DynamicResource ActiveTabInk}"/>
+                                </Trigger>
+                                <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                                    <Setter TargetName="Row" Property="BorderBrush" Value="{DynamicResource LinoFocus}"/>
+                                </Trigger>
+                                <Trigger Property="IsEnabled" Value="False">
+                                    <Setter TargetName="Row" Property="Opacity" Value=".55"/>
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+            """);
+        return list;
+    }
+    // Compact row commands stay native, keyboard accessible, and carry a
+    // readable UI Automation name even when the visible button is a glyph.
+    internal static Button CompactAction(string glyph,string caption,Action action)
+    {
+        var b=Button(caption,action);
+        b.Content=glyph; b.ToolTip=caption; b.Width=36; b.Height=30; b.MinHeight=0;
+        b.Padding=new Thickness(4,2,4,2); b.Margin=new Thickness(0,0,5,0);
+        b.HorizontalAlignment=HorizontalAlignment.Left;
+        b.SetResourceReference(Control.BackgroundProperty,"LinoSurfaceInset");
+        return b;
+    }
+
+    internal static Border NavigationRow(string caption,string description,Action action,string? glyph=null)
+    {
+        var content=new StackPanel();
+        content.Children.Add(Label(caption,13,true));
+        if(!string.IsNullOrEmpty(description))content.Children.Add(Label(description,12,muted:true));
+        return SettingsCard(content,CompactAction("›",caption,action),glyph);
     }
 
     // The native owned window is the dialog surface: no inset second window.

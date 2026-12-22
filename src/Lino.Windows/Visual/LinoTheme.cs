@@ -33,6 +33,33 @@ internal static class LinoTheme
         Set(p.Canvas, SystemColors.WindowColor, "LinoSurfaceCanvas", "Canvas");
         Set(p.Raised, SystemColors.WindowColor, "LinoSurfaceRaised", "Panel");
         Set(p.Inset, SystemColors.WindowColor, "LinoSurfaceInset", "AddressWell");
+        // Address chrome is a recessed translucent neutral wash, not a raised opaque card.
+        // Its tint follows the real Mica (and also composes correctly over solid fallback).
+        SetColorBrush("LinoAddressRecessFill", highContrast ? SystemColors.WindowColor :
+            Color.FromArgb(IsDark ? (byte)52 : (byte)17, 0, 0, 0));
+        SetColorBrush("LinoAddressRecessHover", highContrast ? SystemColors.WindowColor :
+            Color.FromArgb(IsDark ? (byte)38 : (byte)10, 0, 0, 0));
+        SetColorBrush("LinoAddressRecessFocus", highContrast ? SystemColors.WindowColor :
+            Color.FromArgb(IsDark ? (byte)28 : (byte)7, 0, 0, 0));
+        if (highContrast) SetColorBrush("LinoAddressRecessEdge", SystemColors.WindowTextColor);
+        else
+        {
+            // Dark inner lip, light lower rim: a one-pixel inset edge, no external effect.
+            var top = Color.FromArgb(IsDark ? (byte)101 : (byte)53, 0, 0, 0);
+            var middle = Color.FromArgb(IsDark ? (byte)27 : (byte)19, 0, 0, 0);
+            var bottom = Color.FromArgb(IsDark ? (byte)27 : (byte)154, 255, 255, 255);
+            if (resources["LinoAddressRecessEdge"] is not LinearGradientBrush old ||
+                old.GradientStops.Count != 3 || old.GradientStops[0].Color != top ||
+                old.GradientStops[1].Color != middle || old.GradientStops[2].Color != bottom)
+            {
+                var edge = new LinearGradientBrush { StartPoint = new Point(.5, 0), EndPoint = new Point(.5, 1) };
+                edge.GradientStops.Add(new GradientStop(top, 0));
+                edge.GradientStops.Add(new GradientStop(middle, .52));
+                edge.GradientStops.Add(new GradientStop(bottom, 1));
+                edge.Freeze();
+                resources["LinoAddressRecessEdge"] = edge;
+            }
+        }
         Set(p.Card, SystemColors.WindowColor, "LinoSurfaceCard");
         Set(p.Flyout, SystemColors.WindowColor, "LinoSurfaceFlyout");
         LinoMenuMaterial.Apply(resources,p,highContrast);
@@ -62,6 +89,14 @@ internal static class LinoTheme
             resources.Remove("LinoOverlayShadow");
             resources.Remove("LinoWorkspaceShadow");
             resources.Remove("LinoHighContrastAliases");
+        }
+
+        void SetColorBrush(string key, Color color)
+        {
+            if (resources[key] is SolidColorBrush current && current.Color == color) return;
+            var brush = new SolidColorBrush(color);
+            brush.Freeze();
+            resources[key] = brush;
         }
 
         void Set(int rgb, Color contrast, params string[] keys)

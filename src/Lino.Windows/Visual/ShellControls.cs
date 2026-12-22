@@ -169,44 +169,17 @@ public partial class MainWindow
 
     private ContextMenu TabMenu(TabState t){
         var m=new ContextMenu();
-        if(audio.TryGetValue(t.Id,out var sound))AddMenu(m,sound.Muted?L("Unmute","取消静音"):L("Mute","静音"),()=>Surface.SetMuted(t.Id.ToString(),!sound.Muted));
-        if(!privateMode)AddMenu(m,t.Kind==TabKind.Pinned?L("Unpin tab","取消固定"):L("Pin tab","固定标签页"),()=>{if(CanActOnShellTab(t))SetKind(t,t.Kind==TabKind.Pinned?TabKind.Normal:TabKind.Pinned);});
-        if(t.Kind!=TabKind.Normal&&t.SavedUrl is {} original&&original!=t.Url)AddMenu(m,L("Restore original address","恢复原始网址"),()=>{if(!CanActOnShellTab(t))return;SelectTab(t);Surface.Navigate(original);});
+        if(!privateMode&&!IsNewTab(t))AddMenu(m,t.Kind==TabKind.Pinned?L("Unpin tab","取消固定"):L("Pin tab","固定标签页"),()=>{if(CanActOnShellTab(t))SetKind(t,t.Kind==TabKind.Pinned?TabKind.Normal:TabKind.Pinned);});
         if(!privateMode)AddMenu(m,L("Add to favorites","加入收藏"),()=>{
             if(!CanActOnShellTab(t))return;
             AddTabToFavorites(t,null);
         },IsWebUrl(LocalDetails(t).Url));
-        AddMenu(m,L("Duplicate tab","复制标签页"),()=>{if(CanActOnShellTab(t))OpenUrl(t.Url);});
+        AddMenu(m,L("Duplicate tab","复制标签页"),()=>{if(CanActOnShellTab(t)){if(IsNewTab(t))OpenNewTab();else OpenUrl(t.Url);}});
+        m.Items.Add(new Separator());
         if(!HasManagedPersistentLatch&&session.Spaces.Count>1){var move=new MenuItem{Header=L("Move to Space","移至空间")};foreach(var dest in session.Spaces.Where(x=>x.Id!=Space.Id)){var s=new MenuItem{Header=dest.Icon+"  "+dest.Name};s.Click+=(_,_)=>MoveTab(t,dest);move.Items.Add(s);}m.Items.Add(move);}
+        if(audio.TryGetValue(t.Id,out var sound))AddMenu(m,sound.Muted?L("Unmute","取消静音"):L("Mute","静音"),()=>Surface.SetMuted(t.Id.ToString(),!sound.Muted));
+        if(t.Kind!=TabKind.Normal&&t.SavedUrl is {} original&&original!=t.Url)AddMenu(m,L("Restore original address","恢复原始网址"),()=>{if(!CanActOnShellTab(t))return;SelectTab(t);Surface.Navigate(original);});
         m.Items.Add(new Separator());AddMenu(m,L("Close tab","关闭标签页"),()=>CloseTab(t));return m;
-    }
-    private void DrawShortcuts(){
-        if(Active!=null)return;
-        ShortcutTiles.Children.Clear();if(ExcludesPublicIntegrations)return;
-        foreach(var entry in settings.HomeShortcuts){
-            var tile=Shortcut("Globe",entry.Title,()=>OpenUrl(entry.Url));
-            var m=new ContextMenu();AddMenu(m,L("Remove shortcut","移除快捷方式"),()=>{if(HasManagedPersistentLatch)return;settings.HomeShortcuts.Remove(entry);SaveSettings();});tile.ContextMenu=m;tile.ToolTip=entry.Url;ShortcutTiles.Children.Add(tile);
-        }
-        ShortcutTiles.Children.Add(Shortcut("Add",L("Add Shortcut","添加快捷方式"),AddShortcut));
-    }
-    private Button Shortcut(string icon,string label,Action run){
-        var col=new StackPanel{VerticalAlignment=VerticalAlignment.Center};
-        var badge=Rounded(Glyph(icon,20,"LinoTextPrimary"),"LinoStateHover",4);
-        badge.Width=36;badge.Height=36;badge.HorizontalAlignment=HorizontalAlignment.Center;col.Children.Add(badge);
-        var name=Label(label,12,"LinoTextSecondary");name.Margin=new Thickness(4,6,4,0);
-        name.TextAlignment=TextAlignment.Center;col.Children.Add(name);
-        var b=new Button{Content=col,Width=104,Height=64,Margin=new Thickness(4,0,4,4),Padding=new Thickness(0),
-            HorizontalContentAlignment=HorizontalAlignment.Stretch,VerticalContentAlignment=VerticalAlignment.Stretch};
-        b.SetResourceReference(StyleProperty,"ChromeButton");
-        AutomationProperties.SetName(b,label);b.Click+=(_,_)=>run();return b;
-    }
-
-    private void AddShortcut(){
-        if(HasManagedPersistentLatch)return;
-        var result=EditFields(L("Add Shortcut","添加快捷方式"),(L("Name","名称"),""),(L("Website address","网站地址"),""));
-        if(result==null||HasManagedPersistentLatch)return;
-        var u=AddressBar.Resolve(result[1]);if(u==null||!Uri.TryCreate(result[1].Contains("://")?result[1]:"https://"+result[1],UriKind.Absolute,out var link)||link.Scheme is not ("http" or "https")||string.IsNullOrWhiteSpace(link.Host)||link.UserInfo.Length!=0||link!=u){LinoContentDialog.Notice(this,L("Invalid shortcut address","快捷方式地址无效"),L("Enter an HTTP or HTTPS address.","请输入 HTTP 或 HTTPS 地址。"));return;}
-        settings.HomeShortcuts.Add(new HomeShortcut{Url=link.AbsoluteUri,Title=string.IsNullOrWhiteSpace(result[0])?link.Host:result[0].Trim()});SaveSettings();
     }
     private void SpaceEditor(SpaceState? s){
         if(HasManagedPersistentLatch || SpaceEditDialog.Show(this,s) is not {} value || HasManagedPersistentLatch)return;

@@ -53,6 +53,8 @@ public sealed class BrowserSettings
     public string AIEngine { get; set; } = "ChatGPT";
     public List<CustomSearchEngine> CustomSearchEngines { get; set; } = [];
     public List<HomeShortcut> HomeShortcuts { get; set; } = [];
+    public bool HomeShortcutsInitialized { get; set; }
+    public string HomeTheme { get; set; } = "System";
     public bool OnboardingComplete { get; set; }
     public bool SidebarRight { get; set; }
     public string Language { get; set; } = "System";

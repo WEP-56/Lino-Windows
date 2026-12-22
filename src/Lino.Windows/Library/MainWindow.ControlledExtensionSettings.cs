@@ -16,6 +16,11 @@ public partial class MainWindow
     {
         if(privateMode)return;
         Surface.ControlledExtensions=profile.ControlledExtensions;
+        Surface.WebRtcPolicyVerificationFailed=raw=>{
+            if(!Guid.TryParse(raw,out var id))return;
+            profile.BlockFailedExtensionLifecycle(id);
+            foreach(var window in ExtensionLifecycleWindows())window.Surface.FailExtensionLifecycle(raw);
+        };
         Surface.UserExtensionsEnabledForSpace=raw=>!ExcludesPublicIntegrations &&
             Guid.TryParse(raw,out var id)&&profile.ExtensionPackageIdsAtStartup(id).Count>0&&!profile.IsManagedSpaceReserved(id);
         Surface.UserExtensionPackagesForSpace=raw=>!ExcludesPublicIntegrations &&
@@ -32,13 +37,17 @@ public partial class MainWindow
     MainWindow[] ExtensionLifecycleWindows()=>Application.Current.Windows.OfType<MainWindow>()
         .Where(window=>window.profile==profile&&!window.ExcludesPublicIntegrations).ToArray();
 
-    bool TryCollectExtensionLifecycleTarget(Guid id,out TabSurface.ExtensionLifecycleTarget? target)
+    bool TryCollectExtensionLifecycleTarget(Guid id,out TabSurface.ExtensionLifecycleTarget? target,bool protectedCleanup=false)
     {
         target=null;
         if(profile.HasPendingNativeSpaceWork(id))return false;
         foreach(var window in ExtensionLifecycleWindows())
         {
-            if(!window.Surface.TryGetExtensionLifecycleTarget(id.ToString(),out var candidate))return false;
+            TabSurface.ExtensionLifecycleTarget? candidate;
+            bool collected=protectedCleanup?
+                window.Surface.TryGetExtensionLifecycleTargetForCleanup(id.ToString(),out candidate):
+                window.Surface.TryGetExtensionLifecycleTarget(id.ToString(),out candidate);
+            if(!collected)return false;
             if(candidate==null)continue;
             if(target!=null&&(candidate.BrowserProcessId!=target.BrowserProcessId||
                 !StringComparer.OrdinalIgnoreCase.Equals(candidate.ProfilePath,target.ProfilePath)))return false;
@@ -59,7 +68,8 @@ public partial class MainWindow
     {
         VerifyAccess();
         if(!CanChangeControlledExtension(target)||ExtensionStore is not { } store)return ExtensionChangeResult.Failed;
-        if(enabled&&(BrowserWebRtcPolicy.IsEnabled(target.Preferences)||store.GetInstalledExtension(packageId) is null))
+        if(enabled&&(store.GetInstalledExtension(packageId) is not { } candidate||
+            BrowserWebRtcPolicy.IsEnabled(target.Preferences)&&!Lino.Windows.Privacy.WebRtcProfileExtension.IsCompatible(candidate)))
             return ExtensionChangeResult.Failed;
         var id=target.Id;
         var key=id.ToString();
@@ -72,7 +82,8 @@ public partial class MainWindow
         bool SaveIntent()
         {
             if(!CanChangeControlledExtension(target)||!beforeIntent.SetEquals(BrowserControlledExtensions.EnabledPackageIds(target.Preferences))||
-                desired.Count>0&&BrowserWebRtcPolicy.IsEnabled(target.Preferences))return false;
+                BrowserWebRtcPolicy.IsEnabled(target.Preferences)&&
+                !store.CanProtectWebRtc(Path.Combine(Surface.ProfileRoot,id.ToString("N")),desired))return false;
             BrowserControlledExtensions.SetEnabled(target.Preferences,packageId,enabled);
             profile.Flush();
             if(profile.IsCurrentForManagedStartup)return true;
@@ -179,16 +190,16 @@ public partial class MainWindow
         bool gate=false;
         try
         {
-            if(!TryCollectExtensionLifecycleTarget(id,out var native)||native==null)
+            if(!TryCollectExtensionLifecycleTarget(id,out var native,protectedCleanup:true)||native==null)
                 return ExtensionChangeResult.RestartRequired; // Open this Space with extensions-capable native environment and retry.
             foreach(var window in ExtensionLifecycleWindows())window.Surface.CloseExtensionPresentation(key);
             gate=await TabSurface.WaitExtensionActionGateAsync(CancellationToken.None);
             if(!gate||!CanChangeControlledExtension(target)||BrowserControlledExtensions.IsEnabled(target.Preferences,packageId)||
                 IsExtensionActiveSinceStartup(id,packageId))return ExtensionChangeResult.Failed;
-            if(!TryCollectExtensionLifecycleTarget(id,out var recaptured)||recaptured==null||
+            if(!TryCollectExtensionLifecycleTarget(id,out var recaptured,protectedCleanup:true)||recaptured==null||
                 recaptured.BrowserProcessId!=native.BrowserProcessId||
                 !StringComparer.OrdinalIgnoreCase.Equals(recaptured.ProfilePath,native.ProfilePath))return ExtensionChangeResult.Failed;
-            var work=store.RemoveDisabledProfileExtensionAsync(recaptured.Profile,packageId,CancellationToken.None);
+            var work=store.RemoveDisabledProfileExtensionAsync(recaptured.Profile,packageId,CancellationToken.None,allowWebRtcGuard:BrowserWebRtcPolicy.IsEnabled(target.Preferences));
             profile.TrackNativeSpaceWork(id,work);
             await work;
             return store.HasPackageBinding(Path.Combine(Surface.ProfileRoot,id.ToString("N")),packageId)?
